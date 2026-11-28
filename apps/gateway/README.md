@@ -45,11 +45,12 @@ Ed25519 key. The contract is in
 | `GET /v1/statement?month=` | The copies reported that month and their debits.                                       |
 
 Errors the gateway answers itself (`400` bad refs or a refused call, `401`
-bad key, `404`, `408` body not received in time, `413` body too large,
-`429` too many calls in flight, `500` gateway failure, `502` provider
-unreachable, `503` provider not configured, `504` provider timeout) are
-JSON: `{"error": {"type": "…", "message": "…"}}`. Provider errors are
-relayed as they are.
+bad key, `403` an operation or model the key may not use, or a model
+without a price, `404`, `408` body not received in time, `413` body too
+large, `429` too many calls in flight or a safety cap reached, `500`
+gateway failure, `502` provider unreachable, `503` provider not configured,
+`504` provider timeout) are JSON: `{"error": {"type": "…", "message":
+"…"}}`. Provider errors are relayed as they are.
 
 The gateway refuses with a `400`, before sending anything, a call that
 would hide its usage or add a cost the price list does not hold
@@ -57,10 +58,23 @@ would hide its usage or add a cost the price list does not hold
 query except `alt=sse` on a Gemini stream, `X-Goog-FieldMask`, a body that
 is not a JSON object, and on OpenAI Responses `background`, a non-standard
 `service_tier`, a stored `prompt` or a hosted tool; on Gemini, grounding
-and search tools; on Mistral OCR, annotations. It forwards only
+and search tools; on Mistral OCR, annotations; and a body that names no
+`model` (OpenAI, Mistral). It forwards only
 `content-type`, `accept` and `openai-beta` (OpenAI) with the operator's
 credentials, and returns only `content-type`, `cache-control`,
 `retry-after`, `retry-after-ms`, `x-should-retry` and `x-request-id`.
+
+Each app key has limits, checked before the call is sent
+([ADR 0024](../../docs/adr/0024-safety-caps-and-allowed-operations-and-models-per-app-key.md)):
+the operations it may call (`openai/responses`, `openai/embeddings`,
+`gemini/generateContent`, `gemini/streamGenerateContent`, `mistral/ocr`,
+`mistral/embeddings`), the models it may use (`<provider>/<model>`, the
+model of the path for Gemini, of the body's `model` otherwise), whether it
+may use a model missing from the price list (no, by default), and two
+safety caps, over the last 24 hours and the last 30 days. A call is refused
+at a cap when the cost of the key's calls in the window, plus a reserved
+cost for each call in flight and for this one, would pass it; a call
+recorded without a cost counts at the reserved cost. See [App keys](#app-keys).
 
 A call counts against its key's concurrency limit from the moment its key
 is checked, body read included. A connection idles at most 30 seconds
@@ -71,28 +85,34 @@ until it shows a valid key; a call with a valid key is ended by
 
 All settings come from the environment, checked at start: see
 [`.env.example`](.env.example). The gateway refuses to start on a missing
-or invalid setting, naming the variable, never its value.
+or invalid setting, naming the variable, never its value. Each secret
+(`OPENAI_API_KEY`, `MISTRAL_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`) may
+instead be read from the file its `_FILE` variable names, such as
+`OPENAI_API_KEY_FILE=/run/secrets/metered/openai-api-key`, out of the
+container's environment
+([ADR 0025](../../docs/adr/0025-secrets-from-files-and-rotation.md)); set
+one form, not both.
 
-| Variable                       | Default                     | What                                                              |
-| ------------------------------ | --------------------------- | ----------------------------------------------------------------- |
-| `DATA_DIR`                     | required                    | The data volume; the SQLite file is `gateway.sqlite` there.       |
-| `PRICE_LIST_PATH`              | required                    | The operator's price list (below).                                |
-| `PORT`                         | `8080`                      |                                                                   |
-| `OPENAI_API_KEY`               |                             | Enables the OpenAI routes.                                        |
-| `OPENAI_BASE_URL`              | `https://api.openai.com/v1` |                                                                   |
-| `MISTRAL_API_KEY`              |                             | Enables the Mistral routes.                                       |
-| `MISTRAL_BASE_URL`             | `https://api.mistral.ai`    |                                                                   |
-| `GOOGLE_SERVICE_ACCOUNT_JSON`  |                             | A service account key, the whole JSON; enables the Gemini routes. |
-| `VERTEX_PROJECT`               | the key's project           |                                                                   |
-| `VERTEX_LOCATION`              | `eu`                        | `eu`, `us`, `global` or a region.                                 |
-| `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                |
-| `VERTEX_BASE_URL`              | from the location           |                                                                   |
-| `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                   |
-| `MAX_BODY_BYTES`               | `67108864`                  | Larger requests get `413`.                                        |
-| `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                        |
-| `ADMIN_PUBLIC_KEY`             |                             | The admin's Ed25519 public key; enables the internal API.         |
-| `INTERNAL_PORT`                | `8081`                      | The internal API's port, for the admin alone.                     |
-| `INTERNAL_HOST`                | every address               | The internal API's address, or a host name resolved at start.     |
+| Variable                       | Default                     | What                                                                                                  |
+| ------------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `DATA_DIR`                     | required                    | The data volume; the SQLite file is `gateway.sqlite` there.                                           |
+| `PRICE_LIST_PATH`              | required                    | The operator's price list (below).                                                                    |
+| `PORT`                         | `8080`                      |                                                                                                       |
+| `OPENAI_API_KEY`               |                             | Enables the OpenAI routes.                                                                            |
+| `OPENAI_BASE_URL`              | `https://api.openai.com/v1` |                                                                                                       |
+| `MISTRAL_API_KEY`              |                             | Enables the Mistral routes.                                                                           |
+| `MISTRAL_BASE_URL`             | `https://api.mistral.ai`    |                                                                                                       |
+| `GOOGLE_SERVICE_ACCOUNT_JSON`  |                             | A service account key, the whole JSON; enables the Gemini routes.                                     |
+| `VERTEX_PROJECT`               | the key's project           |                                                                                                       |
+| `VERTEX_LOCATION`              | `eu`                        | `eu`, `us`, `global` or a region.                                                                     |
+| `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                                                    |
+| `VERTEX_BASE_URL`              | from the location           |                                                                                                       |
+| `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                                                       |
+| `MAX_BODY_BYTES`               | `67108864`                  | Larger requests get `413`.                                                                            |
+| `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                                                            |
+| `ADMIN_PUBLIC_KEY`             |                             | The admin's Ed25519 public key, or two, comma-separated, during a rotation; enables the internal API. |
+| `INTERNAL_PORT`                | `8081`                      | The internal API's port, for the admin alone.                                                         |
+| `INTERNAL_HOST`                | every address               | The internal API's address, or a host name resolved at start.                                         |
 
 At least one provider must be configured. The service account needs the
 Vertex AI User role (`aiplatform.endpoints.predict`) on the project.
@@ -120,8 +140,11 @@ prices and model ids are fictitious:
 4. Give the file a new `version` on any price change, mount it read-only
    and restart the gateway.
 
-A call to a model missing from the list is still relayed and recorded with
-its counters, without a cost, and logged as `price missing`. A call with
+A call that asks for a model missing from the list is refused (`403
+model_not_priced`), unless its app key allows unpriced models; then it is
+relayed and recorded with its counters, without a cost. A response whose
+model is missing from the list (an alias not listed) is recorded the same
+way and logged as `price missing`. A call with
 unknown usage (a success without usage, or a call cut before its end) is
 recorded with what was read, without a cost, and logged as
 `usage unknown`.
@@ -148,9 +171,12 @@ The admin reads usage and the price list and manages app keys through an
 API the gateway serves on `INTERNAL_PORT`, only when `ADMIN_PUBLIC_KEY` is
 set ([ADR 0015](../../docs/adr/0015-gateway-internal-api-for-the-admin.md)).
 Every request must carry the admin's Ed25519 signature (HTTP Message
-Signatures, valid 60 seconds, each nonce once, made after the gateway
-started), checked before the body is read, which may then hold 1 MiB at
-most; anything else gets `401`.
+Signatures over the method, host, path, query and body digest, tagged
+`metered-internal`, valid 60 seconds, each nonce once even across
+restarts, made after the gateway started;
+[ADR 0026](../../docs/adr/0026-signatures-bound-to-their-api-and-host.md)),
+checked before the body is read, which may then hold 1 MiB at most;
+anything else gets `401`.
 It answers at most 600 requests a minute, all callers together (`429`
 beyond). Reach that port only from a network shared with the admin; never
 publish it. `INTERNAL_HOST` set to the gateway's alias on that network
@@ -166,6 +192,8 @@ the gateway logs `internal API not started` and relays anyway.
 | `GET /v1/app-keys`                      | The keys, never the keys themselves.                                            |
 | `POST /v1/app-keys`                     | `{ "app": "…" }`: a new key, returned once.                                     |
 | `POST /v1/app-keys/{id}/revoke`         | Revokes a key.                                                                  |
+| `GET /v1/app-keys/{id}/limits`          | The key's limits (safety caps, reserved cost, operations, models).              |
+| `PUT /v1/app-keys/{id}/limits`          | Replaces the key's limits, every field given.                                   |
 | `GET /v1/price-list`                    | The price list in force.                                                        |
 | `GET /v1/consumption-reports?after=`    | The consumption reports after an id, 500 at most a page.                        |
 | `POST /v1/consumption-reports/debits`   | What the admin debited per report.                                              |
@@ -185,14 +213,28 @@ run the command next to the gateway, on the same `DATA_DIR`
 bun run key:add sample-app-preprod   # shows the key once
 bun run key:list
 bun run key:revoke 3
+bun run key:limits 3                 # shows the key's limits
+bun run key:limits 3 --cap-per-day 15 --cap-per-30-days 150 \
+  --reserved-cost 0.5 --operations openai/responses,mistral/ocr \
+  --models openai/example-model,mistral/example-ocr-model
 ```
 
 In a container: `docker compose exec gateway bun apps/gateway/src/key-cli.ts add sample-app-preprod`.
 
+`key:limits` changes only the options it is given: `--cap-per-day`,
+`--cap-per-30-days` and `--reserved-cost` in USD (at most six decimals,
+stored as integer micro-dollars), `--operations` and `--models` as
+comma-separated lists or `all`, `--unpriced-models allowed` or `refused`.
+A key never given limits has the defaults: 20 USD over 24 hours, 200 USD
+over 30 days, 1 USD reserved per call, every operation, every priced
+model. The app name `admin` is reserved.
+
 Each key added or revoked, by the command or the internal API, is logged
 as `app key added` or `app key revoked`: key id, app and `origin` (`cli`
-or `internal-api`), never the key. The command writes the line to the
-container's log as well as to stderr.
+or `internal-api`), never the key; each change of limits as `app key
+limits set`, with the limits. A call refused at a cap is logged as
+`safety cap reached` (app, key id, window `24h` or `30d`). The command
+writes its lines to the container's log as well as to stderr.
 
 ## Running
 

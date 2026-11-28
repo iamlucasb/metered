@@ -39,7 +39,9 @@ Rules that follow:
   so a cost can be recomputed with another list.
 - **A missing price is not an error.** A call to a model missing from the
   list is relayed and recorded with its counters and no cost, and the
-  gateway logs a "price missing" line (metadata only).
+  gateway logs a "price missing" line (metadata only). Since ADR 0024, the
+  gateway refuses a call whose requested model has no price, unless its
+  app key allows unpriced models.
 - **USD only.** The gateway never converts to credits or another currency:
   that is the admin's job, later (ADR 0004).
 

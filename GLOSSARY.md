@@ -64,9 +64,20 @@ reads with; the gateway holds only its public half.
 _Avoid_: App secret, client key
 
 **Safety cap**:
-The spending limit attached to an app key, a guard against runaway loops,
-never a billing limit.
-_Avoid_: Budget, quota
+The spending limit attached to an app key, over the last 24 hours and the
+last 30 days, a guard against runaway loops and stolen keys, never a
+billing limit.
+_Avoid_: Budget, quota, spend cap
+
+**Reserved cost**:
+The worst-case cost counted against an app key's safety cap for each call
+in flight and each call recorded without a cost, set per key.
+_Avoid_: Hold, estimate
+
+**Operation**:
+What a call asks of its provider, such as `responses` on OpenAI or `ocr` on
+Mistral; an app key's limits name it with its provider, `openai/responses`.
+_Avoid_: Route (that is the gateway or direct path), endpoint
 
 **Route**:
 The path a consuming app's calls take for one provider family: through the
