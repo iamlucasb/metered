@@ -36,7 +36,7 @@ export type BillingRouteTools = {
   render(
     c: Context<AdminEnv>,
     content: Child,
-    status?: 200 | 404,
+    status?: 200 | 400 | 404,
   ): Response | Promise<Response>;
   pageSession(c: Context<AdminEnv>): PageSession;
   /** A redirect to the passkey check when the last one is not recent. */

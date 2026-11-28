@@ -10,12 +10,15 @@ import { createSmtpMailer } from "./billing/mailer";
 import { createReminders } from "./billing/reminders";
 import { loadConfig } from "./config";
 import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
+import { createModelsDevSource } from "./prices/models-dev";
+import { createPriceBook } from "./prices/price-book";
 import { createAdminApp, MAX_REQUEST_BODY_BYTES } from "./web/admin-app";
 
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
 // pulls the gateway's consumption reports into the ledger, sends back the
-// balances, and sends the reminders due. Any setup error stops it at once.
+// balances, and sends the reminders due; once a day it checks the price list
+// against models.dev, an alert only. Any setup error stops it at once.
 // Logs are JSON lines: no session token, no key, no content.
 
 type LogLine = {
@@ -49,13 +52,8 @@ const gateway = createGatewayClient({
   signer: readRequestSigner(config.signingKey),
 });
 const clients = createClients({ db, auditLog });
-const reminders = createReminders({
-  db,
-  auditLog,
-  clients,
-  mailer: config.mail === null ? null : createSmtpMailer(config.mail),
-  log,
-});
+const mailer = config.mail === null ? null : createSmtpMailer(config.mail);
+const reminders = createReminders({ db, auditLog, clients, mailer, log });
 const ledger = createLedger({
   db,
   auditLog,
@@ -64,6 +62,14 @@ const ledger = createLedger({
   maxMovementHundredths: config.maxMovementHundredths,
 });
 const sync = createLedgerSync({ gateway, ledger });
+const prices = createPriceBook({
+  db,
+  auditLog,
+  gateway,
+  catalog: createModelsDevSource(config.modelsDev),
+  mailer,
+  log,
+});
 
 /** The gateway's status, or the kind of error: never a value or a mail. */
 const reason = (error: unknown) =>
@@ -100,9 +106,35 @@ const BILLING_TICK_MS = 30_000;
 const billingTimer = setInterval(() => void billingTick(true), BILLING_TICK_MS);
 void billingTick(true);
 
+/** The daily check of the price list against models.dev: it only alerts. */
+async function priceCheckTick() {
+  try {
+    const check = await prices.checkDriftIfDue();
+    if (check?.outcome === "failed") {
+      log({ level: "error", msg: "price check failed", reason: check.reason });
+    } else if (check !== null) {
+      log({
+        level: "info",
+        msg: "price check done",
+        commit: check.commit,
+        findings: check.findings.length,
+      });
+    }
+  } catch (error) {
+    log({ level: "error", msg: "price check failed", reason: reason(error) });
+  }
+}
+const PRICE_CHECK_TICK_MS = 60 * 60 * 1000;
+const priceCheckTimer = setInterval(
+  () => void priceCheckTick(),
+  PRICE_CHECK_TICK_MS,
+);
+void priceCheckTick();
+
 const app = createAdminApp({
   auth,
   auditLog,
+  prices,
   gateway,
   billing: {
     clients,
@@ -132,6 +164,7 @@ log({
 async function shutdown(signal: string) {
   log({ level: "info", msg: "admin stopping", signal });
   clearInterval(billingTimer);
+  clearInterval(priceCheckTimer);
   await server.stop();
   db.close();
   process.exit(0);

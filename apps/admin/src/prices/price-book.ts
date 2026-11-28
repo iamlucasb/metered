@@ -138,6 +138,8 @@ export type DriftCheck = {
 };
 
 export type PriceBook = {
+  /** The commit at the head of the catalog's branch, to pin an import to. */
+  latestCommit(): Promise<string>;
   overrides(): PriceOverride[];
   /** Sets the operator's price of a model's field, replacing the last one. */
   setOverride(input: PriceOverrideInput, actor?: AuditActor): PriceOverride;
@@ -685,6 +687,7 @@ export function createPriceBook(dependencies: {
   }
 
   const book: PriceBook = {
+    latestCommit: () => catalog.latestCommit(),
     overrides: () => listOverrides.all().map(overrideOf),
 
     setOverride(input, actor = "operator") {

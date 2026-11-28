@@ -2,13 +2,11 @@
 import type {
   AppKeyListing,
   AppSigningKeyListing,
-  ModelPrice,
   NewAppKey,
-  PriceList,
 } from "@metered/protocol";
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
-import { formatDateTime, formatPrice } from "./format";
+import { formatDateTime } from "./format";
 import {
   ActionForm,
   type Notice,
@@ -16,7 +14,6 @@ import {
   type PageSession,
   Panel,
 } from "./layout";
-import { PROVIDER_LABELS } from "./usage-totals";
 
 function RecentCheckHint(props: { session: PageSession }) {
   return (
@@ -258,107 +255,6 @@ export function NewKeyView(props: {
   );
 }
 
-function PriceCells(props: { price: ModelPrice }) {
-  const tokens = props.price.perMillionTokens;
-  if (tokens === undefined) {
-    return (
-      <>
-        <td class="num" colspan={4} />
-        <td class="num">{formatPrice(props.price.perUnit?.price ?? 0)}</td>
-      </>
-    );
-  }
-  return (
-    <>
-      <td class="num">{formatPrice(tokens.input)}</td>
-      <td class="num">
-        {tokens.cachedInput === undefined
-          ? "="
-          : formatPrice(tokens.cachedInput)}
-      </td>
-      <td class="num">
-        {tokens.cacheWrite === undefined ? "=" : formatPrice(tokens.cacheWrite)}
-      </td>
-      <td class="num">{formatPrice(tokens.output)}</td>
-      <td class="num">
-        {props.price.perUnit === undefined
-          ? ""
-          : formatPrice(props.price.perUnit.price)}
-      </td>
-    </>
-  );
-}
-
-export function PricesView(props: {
-  session: PageSession;
-  priceList: PriceList;
-}) {
-  const toConfirm = props.priceList.models.filter((m) => m.toConfirm).length;
-  return (
-    <Page title="Grille de prix" screen="prices" session={props.session}>
-      <Panel
-        title="Grille en service"
-        meta={
-          <span>
-            {props.priceList.version}, {props.priceList.currency},{" "}
-            {props.priceList.models.length} modèles
-            {toConfirm > 0 && `, dont ${toConfirm} à confirmer`}
-          </span>
-        }
-      >
-        <p class="panel-note hint">
-          Lecture seule : la grille se modifie dans le fichier de l'opérateur (
-          <code>PRICE_LIST_PATH</code>), sous une nouvelle version, puis la
-          passerelle redémarre. Prix en USD par million de tokens, ou par page ;
-          « = » : au prix de l'entrée.
-        </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Modèle</th>
-              <th class="num">Entrée</th>
-              <th class="num">En cache</th>
-              <th class="num">Écriture cache</th>
-              <th class="num">Sortie</th>
-              <th class="num">Par page</th>
-              <th>Source, relevé le</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.priceList.models.map((price) => (
-              <tr>
-                <td class="wrap">
-                  <span class="dim">{PROVIDER_LABELS[price.provider]}</span>{" "}
-                  <code>{price.model}</code>
-                  {price.toConfirm && (
-                    <span class="badge badge-warn">à confirmer</span>
-                  )}
-                  {(price.aliases ?? []).map((alias) => (
-                    <div class="alias">
-                      <code>{alias}</code>
-                    </div>
-                  ))}
-                </td>
-                <PriceCells price={price} />
-                <td class="wrap">
-                  <a
-                    href={price.source}
-                    rel="noreferrer noopener"
-                    target="_blank"
-                  >
-                    {new URL(price.source).hostname}
-                  </a>{" "}
-                  <span class="mono dim">{price.checkedOn}</span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Panel>
-    </Page>
-  );
-}
-
 const ACTION_LABELS: Record<string, string> = {
   "setup.token_issued": "Jeton de mise en service émis",
   "setup.completed": "Mise en service",
@@ -396,6 +292,11 @@ const ACTION_LABELS: Record<string, string> = {
   "reminder.sent": "Relance envoyée",
   "mail.test_sent": "Mail de test envoyé",
   "statement.exported": "Export d'un relevé client",
+  "price_list.drafted": "Brouillon de grille de prix créé",
+  "price_list.approved": "Grille de prix approuvée (nouvelle version active)",
+  "price_list.draft_discarded": "Brouillon de grille de prix écarté",
+  "price_override.set": "Prix fixé par l'opérateur",
+  "price_override.removed": "Prix de l'opérateur retiré",
 };
 
 const ACTOR_LABELS: Record<string, string> = {

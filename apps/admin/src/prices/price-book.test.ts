@@ -1,9 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
 import {
   generateRequestSigningKeys,
-  type PriceList,
-  priceListSchema,
   readRequestSigner,
 } from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +9,13 @@ import { type AuditLog, createAuditLog } from "../audit-log";
 import type { Mailer, OutgoingMail } from "../billing/mailer";
 import { createGatewayClient } from "../gateway-client";
 import { createFakeGateway, type FakeGateway } from "../testing/fake-gateway";
+import {
+  LIST_OF_RECORDED_MODELS as ACTIVE,
+  RECORDED_COMMIT as COMMIT,
+  createFakeModelsDev,
+  type FakeModelsDev,
+  recordedCatalogFiles,
+} from "../testing/fake-models-dev";
 import { createModelsDevSource } from "./models-dev";
 import { createPriceBook, type DraftEntry, type PriceBook } from "./price-book";
 
@@ -19,68 +23,16 @@ import { createPriceBook, type DraftEntry, type PriceBook } from "./price-book";
 // catalog's, so that each difference below is one the test chose. The
 // catalog is the recorded one (test/fixtures/models-dev).
 
-const COMMIT = "fabb3f5de3d6505ada8e3b0ca95e820aa8544201";
 const LATER_COMMIT = "1111111111111111111111111111111111111111";
-const RAW = "https://raw.githubusercontent.com/anomalyco/models.dev";
 const TODAY = Date.UTC(2026, 10, 28, 9, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
-
-function fixture(name: string): string {
-  return readFileSync(
-    new URL(`../../test/fixtures/models-dev/${name}.toml`, import.meta.url),
-    "utf8",
-  );
-}
-
-const CATALOG: Record<string, string> = {
-  "openai/models/gpt-6-luna": fixture("openai--gpt-6-luna"),
-  "google-vertex/models/gemini-3.8-flash": fixture(
-    "google-vertex--gemini-3.8-flash",
-  ),
-  "mistral/models/mistral-embed": fixture("mistral--mistral-embed"),
-  "mistral/models/mistral-ocr-4-1": fixture("mistral--mistral-ocr-4-1"),
-};
-
-const ACTIVE: PriceList = priceListSchema.parse({
-  version: "operator-7",
-  currency: "USD",
-  models: [
-    {
-      provider: "openai",
-      model: "gpt-6-luna",
-      toConfirm: false,
-      source: "https://provider.example/openai-pricing",
-      checkedOn: "2026-10-01",
-      region: "global",
-      perMillionTokens: { input: 0.1, cachedInput: 0.01, output: 0.5 },
-    },
-    {
-      provider: "gemini",
-      model: "gemini-3.8-flash",
-      toConfirm: false,
-      source: "https://provider.example/vertex-pricing",
-      checkedOn: "2026-10-01",
-      region: "eu",
-      perMillionTokens: { input: 0.75, cachedInput: 0.075, output: 3.75 },
-    },
-    {
-      provider: "mistral",
-      model: "mistral-ocr-4-1",
-      toConfirm: true,
-      source: "https://provider.example/mistral-pricing",
-      checkedOn: "2026-10-01",
-      perUnit: { unit: "page", price: 0.004 },
-    },
-  ],
-});
 
 let db: Database;
 let auditLog: AuditLog;
 let gateway: FakeGateway;
 let book: PriceBook;
 let now: number;
-let catalogHead: string;
-let catalogDown: number | null;
+let catalog: FakeModelsDev;
 let mails: OutgoingMail[];
 
 function setUp(options: { mailer: boolean } = { mailer: true }) {
@@ -102,26 +54,7 @@ function setUp(options: { mailer: boolean } = { mailer: true }) {
       signer: readRequestSigner(keys.privateKey),
       fetch: gateway.fetch,
     }),
-    catalog: createModelsDevSource({
-      fetch: async (request) => {
-        if (catalogDown !== null) {
-          return new Response("down", { status: catalogDown });
-        }
-        if (request.url.startsWith("https://api.github.com/")) {
-          return new Response(catalogHead);
-        }
-        const path = /\/[0-9a-f]{40}\/providers\/(.+)\.toml$/.exec(
-          request.url,
-        )?.[1];
-        const body =
-          path === undefined || !request.url.startsWith(RAW)
-            ? undefined
-            : CATALOG[path];
-        return body === undefined
-          ? new Response("404: Not Found", { status: 404 })
-          : new Response(body);
-      },
-    }),
+    catalog: createModelsDevSource({ fetch: catalog.fetch }),
     mailer: options.mailer ? mailer : null,
     now: () => now,
   });
@@ -131,8 +64,7 @@ beforeEach(() => {
   db = openAdminDatabase(":memory:");
   now = TODAY;
   auditLog = createAuditLog(db, () => now);
-  catalogHead = COMMIT;
-  catalogDown = null;
+  catalog = createFakeModelsDev(recordedCatalogFiles());
   mails = [];
   setUp();
 });
@@ -293,7 +225,7 @@ describe("price book: drafts from models.dev", () => {
   });
 
   it("fails whole when the catalog cannot be read, and drafts nothing", async () => {
-    catalogDown = 503;
+    catalog.failWith = 503;
     await expect(
       book.importDraft({ commit: COMMIT, added: [] }),
     ).rejects.toMatchObject({ reason: "status 503" });
@@ -471,7 +403,7 @@ describe("price book: drift check", () => {
   });
 
   it("records a check it could not make, such as GitHub's limit, and changes nothing", async () => {
-    catalogDown = 403;
+    catalog.failWith = 403;
     const check = await book.checkDrift();
     expect(check).toMatchObject({
       outcome: "failed",
@@ -492,15 +424,12 @@ describe("price book: drift check", () => {
     now += DAY;
     await book.checkDrift();
     expect(mails).toHaveLength(1);
-    catalogHead = LATER_COMMIT;
-    CATALOG["mistral/models/mistral-ocr-4-1"] =
+    catalog.head = LATER_COMMIT;
+    catalog.files["mistral/models/mistral-ocr-4-1"] =
       "schema = 2\n[cost.text.input]\nprice = 1\n[cost.text.output]\nprice = 1\n";
     now += DAY;
     await book.checkDrift();
     expect(mails).toHaveLength(2);
-    CATALOG["mistral/models/mistral-ocr-4-1"] = fixture(
-      "mistral--mistral-ocr-4-1",
-    );
   });
 
   it("runs once a day", async () => {

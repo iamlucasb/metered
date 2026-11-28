@@ -10,6 +10,18 @@ const USAGE =
 const ADDED_MODEL =
   /^([a-z]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:@([a-z][a-z0-9-]{1,30}))?$/;
 
+/** `provider/model[@region]`, as typed by the operator; null otherwise. */
+export function parseAddedModel(text: string): AddedModel | null {
+  const match = ADDED_MODEL.exec(text.trim());
+  const provider = match?.[1] as Provider | undefined;
+  if (match === null || !PROVIDERS.includes(provider as Provider)) return null;
+  return {
+    provider: provider as Provider,
+    model: match[2] ?? "",
+    region: match[3] ?? null,
+  };
+}
+
 /** Micro-dollars as plain USD, for the console. */
 const usd = (micro: number | null) =>
   micro === null ? "-" : String(micro / 1_000_000);
@@ -20,8 +32,7 @@ function describeDraft(draft: PriceDraft): string {
   ];
   for (const entry of draft.entries) {
     const region = entry.region === null ? "" : ` (${entry.region})`;
-    const absent =
-      entry.catalog === "absent" ? ", not in the catalog" : "";
+    const absent = entry.catalog === "absent" ? ", not in the catalog" : "";
     const incomplete = entry.incomplete ? ", incomplete: left out" : "";
     lines.push(
       `${entry.provider} ${entry.model}${region}: ${entry.status}${absent}${incomplete}`,
@@ -66,16 +77,9 @@ export async function runPricesImport(
       commit = value;
       continue;
     }
-    const match = name === "--add" ? ADDED_MODEL.exec(value) : null;
-    const provider = match?.[1] as Provider | undefined;
-    if (match === null || !PROVIDERS.includes(provider as Provider)) {
-      return { exitCode: 1, output: USAGE };
-    }
-    added.push({
-      provider: provider as Provider,
-      model: match[2] ?? "",
-      region: match[3] ?? null,
-    });
+    const model = name === "--add" ? parseAddedModel(value) : null;
+    if (model === null) return { exitCode: 1, output: USAGE };
+    added.push(model);
   }
   if (commit === null) return { exitCode: 1, output: USAGE };
   try {

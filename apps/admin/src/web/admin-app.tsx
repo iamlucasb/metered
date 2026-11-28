@@ -11,6 +11,7 @@ import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { PriceBook } from "../prices/price-book";
 import type { AdminEnv } from "./admin-env";
 import {
   ReauthView,
@@ -33,10 +34,10 @@ import {
   AuditView,
   KeysView,
   NewKeyView,
-  PricesView,
   SecurityView,
 } from "./operation-views";
 import { paletteItems } from "./palette";
+import { addPriceRoutes } from "./price-routes";
 import { createRateLimiter } from "./rate-limit";
 import { type AppClient, OverviewView, UsageView } from "./usage-views";
 
@@ -46,6 +47,8 @@ export type AdminAppDependencies = {
   readonly gateway: GatewayClient;
   /** The clients, their credit ledger and the reminders. */
   readonly billing: Billing;
+  /** Drafts, own prices and checks of the gateway's price list (ADR 0028). */
+  readonly prices: PriceBook;
   /** The origin the operator opens; every change must come from it. */
   readonly origin: string;
   readonly now?: () => number;
@@ -393,6 +396,7 @@ export function createAdminApp(
     "/keys",
     "/keys/*",
     "/prices",
+    "/prices/*",
     "/audit",
     "/palette",
     "/security",
@@ -472,6 +476,16 @@ export function createAdminApp(
           trend={trend}
           unpaid={ledger.unpaidInvoices()}
           waiting={ledger.waitingReports()}
+          priceCheck={dependencies.prices.lastCheck()}
+          openDrafts={
+            dependencies.prices
+              .drafts()
+              .filter(
+                (draft) =>
+                  draft.status === "draft" &&
+                  draft.baseVersion === priceList.version,
+              ).length
+          }
           today={new Date(now()).toISOString().slice(0, 10)}
         />,
       ),
@@ -669,17 +683,6 @@ export function createAdminApp(
     return c.redirect(`/keys?revoked=${id}`, 303);
   });
 
-  app.get("/prices", async (c) =>
-    c.html(
-      document(
-        <PricesView
-          session={pageSession(signedInSession(c))}
-          priceList={await gateway.priceList()}
-        />,
-      ),
-    ),
-  );
-
   app.get("/audit", (c) => {
     const before = Number(c.req.query("before"));
     return c.html(
@@ -775,17 +778,23 @@ export function createAdminApp(
     );
   });
 
+  const routeTools = {
+    render: (
+      c: Context<AdminEnv>,
+      content: Child,
+      status: 200 | 400 | 404 = 200,
+    ) => c.html(document(content), status),
+    pageSession: (c: Context<AdminEnv>) => pageSession(signedInSession(c)),
+    recentCheckRedirect: (c: Context<AdminEnv>, next: string) =>
+      recentCheckRedirect(c, signedInSession(c), next),
+    now,
+  };
   addBillingRoutes(
     app,
     { billing: dependencies.billing, gateway, auditLog },
-    {
-      render: (c, content, status = 200) => c.html(document(content), status),
-      pageSession: (c) => pageSession(signedInSession(c)),
-      recentCheckRedirect: (c, next) =>
-        recentCheckRedirect(c, signedInSession(c), next),
-      now,
-    },
+    routeTools,
   );
+  addPriceRoutes(app, { prices: dependencies.prices, gateway }, routeTools);
 
   app.notFound((c) => {
     const session = c.get("session");

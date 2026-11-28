@@ -21,7 +21,9 @@ const DRAFT: PriceDraft = {
       status: "changed",
       catalog: "found",
       incomplete: false,
-      notes: ["Recherche web facturée à part : la passerelle ne la mesure pas."],
+      notes: [
+        "Recherche web facturée à part : la passerelle ne la mesure pas.",
+      ],
       upcoming: [{ effectiveOn: "2027-01-01", fields: { input: 1_650_000 } }],
       fields: [
         {
@@ -65,9 +67,10 @@ const DRAFT: PriceDraft = {
   ],
 };
 
-function bookThat(
-  answer: () => Promise<PriceDraft>,
-): { book: Pick<PriceBook, "importDraft">; calls: unknown[] } {
+function bookThat(answer: () => Promise<PriceDraft>): {
+  book: Pick<PriceBook, "importDraft">;
+  calls: unknown[];
+} {
   const calls: unknown[] = [];
   return {
     calls,

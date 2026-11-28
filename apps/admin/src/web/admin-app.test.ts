@@ -12,12 +12,21 @@ import { type Clients, createClients } from "../billing/clients";
 import { createLedger, type Ledger } from "../billing/ledger";
 import { createReminders, type Reminders } from "../billing/reminders";
 import { createGatewayClient } from "../gateway-client";
+import { createModelsDevSource } from "../prices/models-dev";
+import { createPriceBook, type PriceBook } from "../prices/price-book";
 import {
   createFakeGateway,
   FAKE_COPY_REF,
   FAKE_SUMMARY,
   type FakeGateway,
 } from "../testing/fake-gateway";
+import {
+  createFakeModelsDev,
+  type FakeModelsDev,
+  LIST_OF_RECORDED_MODELS,
+  RECORDED_COMMIT,
+  recordedCatalogFiles,
+} from "../testing/fake-models-dev";
 import {
   createSoftAuthenticator,
   type SoftAuthenticator,
@@ -40,6 +49,8 @@ let clients: Clients;
 let ledger: Ledger;
 let reminders: Reminders;
 let syncs: number;
+let catalog: FakeModelsDev;
+let prices: PriceBook;
 
 beforeEach(() => {
   logs = [];
@@ -66,9 +77,24 @@ beforeEach(() => {
     balanceAlerts: reminders,
     now: () => now,
   });
+  const gatewayClient = createGatewayClient({
+    baseUrl: "http://gateway.example:8081",
+    signer: readRequestSigner(keys.privateKey),
+    fetch: gateway.fetch,
+  });
+  catalog = createFakeModelsDev(recordedCatalogFiles());
+  prices = createPriceBook({
+    db,
+    auditLog,
+    gateway: gatewayClient,
+    catalog: createModelsDevSource({ fetch: catalog.fetch }),
+    mailer: null,
+    now: () => now,
+  });
   app = createAdminApp({
     auth,
     auditLog,
+    prices,
     billing: {
       clients,
       ledger,
@@ -77,11 +103,7 @@ beforeEach(() => {
         syncs += 1;
       },
     },
-    gateway: createGatewayClient({
-      baseUrl: "http://gateway.example:8081",
-      signer: readRequestSigner(keys.privateKey),
-      fetch: gateway.fetch,
-    }),
+    gateway: gatewayClient,
     origin: ORIGIN,
     now: () => now,
     authRequestsPerMinute: 10,
@@ -642,6 +664,222 @@ describe("admin: price list, audit log, security", () => {
     expect(
       page.match(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/g),
     ).toHaveLength(10);
+  });
+});
+
+describe("admin: price list from models.dev", () => {
+  const OWN_PRICE = {
+    provider: "mistral",
+    model: "mistral-ocr-4-1",
+    field: "page",
+    price: "0,005",
+    aboveInputTokens: "",
+    source: "https://provider.example/mistral-pricing",
+    checkedOn: "2030-01-14",
+    note: "Read on the official page.",
+  };
+
+  beforeEach(() => {
+    gateway.priceLists.push(LIST_OF_RECORDED_MODELS);
+  });
+
+  it("shows the version active on the gateway, its prices to confirm highlighted, and how to change it", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/prices");
+    expect(page).toContain("operator-7");
+    expect(page).toContain("active sur la passerelle");
+    expect(page).toMatch(
+      /<tr class="to-confirm">\s*<td[^>]*>[\s\S]*?mistral-ocr-4-1/,
+    );
+    expect(page).toContain("Fixer ce prix moi-même");
+    expect(page).toContain("Importer un brouillon");
+  });
+
+  it("imports a draft from the latest commit, and shows its differences field by field", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/import", {
+      commit: "",
+      added: "mistral/mistral-embed@eu",
+    });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/prices/drafts/1");
+    const page = await browser.page("/prices/drafts/1");
+    expect(page).toContain(RECORDED_COMMIT.slice(0, 12));
+    expect(page).toContain("gemini-3.8-flash");
+    expect(page).toContain("modifié");
+    expect(page).toContain("mistral-embed");
+    expect(page).toContain("nouveau");
+    expect(page).toContain("absent du catalogue");
+    expect(page).toContain("Approuver");
+    expect(gateway.priceLists.at(-1)).toEqual(LIST_OF_RECORDED_MODELS);
+  });
+
+  it("refuses a commit that is not a full hash", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/import", {
+      commit: "fabb3f5",
+      added: "",
+    });
+    expect(response.headers.get("location")).toBe("/prices?error=commit");
+    expect(prices.drafts()).toEqual([]);
+  });
+
+  it("says when models.dev cannot be read, and drafts nothing", async () => {
+    catalog.failWith = 403;
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/import", {
+      commit: "",
+      added: "",
+    });
+    expect(response.headers.get("location")).toBe("/prices?error=catalog");
+    expect(await browser.page("/prices?error=catalog")).toContain(
+      "models.dev n&#39;a pas pu être lu",
+    );
+  });
+
+  it("approves a draft after a recent passkey check: a new version on the gateway, journaled", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    await browser.form("/prices/import", {
+      commit: RECORDED_COMMIT,
+      added: "",
+    });
+    await browser.page("/prices/drafts/1");
+    const response = await browser.form("/prices/drafts/1/approve");
+    expect(response.headers.get("location")).toBe(
+      "/prices?ok=approved&version=2030-01-15.1",
+    );
+    expect(gateway.priceLists.at(-1)?.version).toBe("2030-01-15.1");
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      action: "price_list.approved",
+      details: { draftId: 1, version: "2030-01-15.1" },
+    });
+    expect(
+      await browser.page("/prices?ok=approved&version=2030-01-15.1"),
+    ).toContain("2030-01-15.1");
+  });
+
+  it("asks for a passkey check before approving when the last one is older than 15 minutes", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    await browser.form("/prices/import", {
+      commit: RECORDED_COMMIT,
+      added: "",
+    });
+    now += 16 * MINUTE;
+    await browser.page("/prices/drafts/1");
+    const response = await browser.form("/prices/drafts/1/approve");
+    expect(response.headers.get("location")).toBe(
+      "/reauth?next=%2Fprices%2Fdrafts%2F1",
+    );
+    expect(gateway.priceLists.at(-1)).toEqual(LIST_OF_RECORDED_MODELS);
+  });
+
+  it("discards a draft, journaled", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    await browser.form("/prices/import", {
+      commit: RECORDED_COMMIT,
+      added: "",
+    });
+    await browser.page("/prices/drafts/1");
+    await browser.form("/prices/drafts/1/discard");
+    expect(prices.draft(1)?.status).toBe("discarded");
+    expect(auditLog.entries({ limit: 1 })[0]?.action).toBe(
+      "price_list.draft_discarded",
+    );
+  });
+
+  it("lets the operator fix a price himself, kept over every import", async () => {
+    const browser = await signedInBrowser();
+    const form = await browser.page(
+      "/prices/own?provider=mistral&model=mistral-ocr-4-1",
+    );
+    expect(form).toContain('value="mistral-ocr-4-1"');
+    const response = await browser.form("/prices/own", OWN_PRICE);
+    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(prices.overrides()).toMatchObject([
+      { model: "mistral-ocr-4-1", field: "page", microUsd: 5_000 },
+    ]);
+    const page = await browser.page("/prices");
+    expect(page).toContain("Read on the official page.");
+    await browser.form("/prices/import", {
+      commit: RECORDED_COMMIT,
+      added: "",
+    });
+    expect(await browser.page("/prices/drafts/1")).toContain("votre prix");
+  });
+
+  it("fixes a tier's price from the input size it starts above", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices/own");
+    await browser.form("/prices/own", {
+      ...OWN_PRICE,
+      provider: "openai",
+      model: "gpt-6-luna",
+      field: "input",
+      aboveInputTokens: "272000",
+      price: "0.2",
+    });
+    expect(prices.overrides()).toMatchObject([
+      { field: "tiers.272000.input", microUsd: 200_000 },
+    ]);
+  });
+
+  it("refuses an own price that is not one, and keeps nothing", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices/own");
+    const response = await browser.form("/prices/own", {
+      ...OWN_PRICE,
+      source: "http://provider.example/pricing",
+    });
+    expect(response.status).toBe(400);
+    expect(prices.overrides()).toEqual([]);
+  });
+
+  it("removes an own price", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices/own");
+    await browser.form("/prices/own", OWN_PRICE);
+    await browser.page("/prices");
+    const [own] = prices.overrides();
+    await browser.form(`/prices/own/${own?.id}/remove`);
+    expect(prices.overrides()).toEqual([]);
+  });
+
+  it("drafts the operator's own prices alone, without models.dev", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices/own");
+    await browser.form("/prices/own", OWN_PRICE);
+    await browser.page("/prices");
+    const response = await browser.form("/prices/drafts");
+    expect(response.headers.get("location")).toBe("/prices/drafts/1");
+    expect(prices.draft(1)?.commit).toBeNull();
+  });
+
+  it("checks the active list against models.dev now, and the overview lists what to look at", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/check");
+    expect(response.headers.get("location")).toBe("/prices?ok=checked");
+    const page = await browser.page("/prices");
+    expect(page).toContain("Contrôle models.dev");
+    expect(page).toContain("gemini-3.8-flash");
+    const overview = await browser.page("/");
+    expect(overview).toMatch(/\d+ prix diffèrent de models\.dev/);
+  });
+
+  it("lists a check it could not make among what to look at, and changes nothing", async () => {
+    catalog.failWith = 403;
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    await browser.form("/prices/check");
+    const overview = await browser.page("/");
+    expect(overview).toContain("Contrôle de la grille impossible");
+    expect(gateway.priceLists.at(-1)).toEqual(LIST_OF_RECORDED_MODELS);
   });
 });
 
