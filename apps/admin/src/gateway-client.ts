@@ -1,7 +1,13 @@
 import {
   type AppKeyListing,
+  type AppSigningKeyListing,
   appKeyListingsSchema,
+  appSigningKeyListingsSchema,
+  type ConsumptionDebits,
+  type ConsumptionReportPage,
   type CopyUsageList,
+  type CreditBalances,
+  consumptionReportPageSchema,
   copyUsageListSchema,
   INTERNAL_API_PATHS,
   type MonthUsage,
@@ -14,7 +20,7 @@ import {
   type UsageMonth,
   usageMonthsSchema,
 } from "@metered/protocol";
-import type { z } from "zod";
+import { z } from "zod";
 
 /**
  * The gateway's internal API, as the admin calls it (ADR 0015): every
@@ -36,7 +42,23 @@ export type GatewayClient = {
   /** False when no active key has this id. */
   revokeAppKey(id: number): Promise<boolean>;
   priceList(): Promise<PriceList>;
+  /** The consumption reports after the id `after`, oldest first. */
+  consumptionReports(after: number): Promise<ConsumptionReportPage>;
+  /** Returns how many reports the gateway knew. */
+  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): Promise<number>;
+  replaceCreditBalances(balances: CreditBalances): Promise<void>;
+  appSigningKeys(): Promise<AppSigningKeyListing[]>;
+  /** Null when the gateway refuses the key (not an Ed25519 public key). */
+  addAppSigningKey(
+    app: string,
+    publicKey: string,
+  ): Promise<{ readonly id: number } | null>;
+  /** False when no active signing key has this id. */
+  revokeAppSigningKey(id: number): Promise<boolean>;
 };
+
+const recordedSchema = z.object({ recorded: z.number().int() });
+const createdSigningKeySchema = z.object({ id: z.number().int().positive() });
 
 /** The gateway could not be reached, refused the admin, or answered oddly. */
 export class GatewayUnavailableError extends Error {
@@ -167,6 +189,57 @@ export function createGatewayClient(options: {
         await call("GET", INTERNAL_API_PATHS.priceList),
         priceListSchema,
       );
+    },
+    async consumptionReports(after) {
+      return read(
+        await call(
+          "GET",
+          `${INTERNAL_API_PATHS.consumptionReports}${query({ after: String(after) })}`,
+        ),
+        consumptionReportPageSchema,
+      );
+    },
+    async recordConsumptionDebits(debits) {
+      const answer = await read(
+        await call("POST", INTERNAL_API_PATHS.consumptionDebits, { debits }),
+        recordedSchema,
+      );
+      return answer.recorded;
+    },
+    async replaceCreditBalances(balances) {
+      const response = await call(
+        "POST",
+        INTERNAL_API_PATHS.creditBalances,
+        balances,
+      );
+      if (!response.ok) {
+        throw new GatewayUnavailableError(`status ${response.status}`);
+      }
+    },
+    async appSigningKeys() {
+      return read(
+        await call("GET", INTERNAL_API_PATHS.appSigningKeys),
+        appSigningKeyListingsSchema,
+      );
+    },
+    async addAppSigningKey(app, publicKey) {
+      const response = await call("POST", INTERNAL_API_PATHS.appSigningKeys, {
+        app,
+        publicKey,
+      });
+      if (response.status === 400) return null;
+      return read(response, createdSigningKeySchema);
+    },
+    async revokeAppSigningKey(id) {
+      const response = await call(
+        "POST",
+        INTERNAL_API_PATHS.revokeAppSigningKey(id),
+      );
+      if (response.status === 404) return false;
+      if (!response.ok) {
+        throw new GatewayUnavailableError(`status ${response.status}`);
+      }
+      return true;
     },
   };
 }

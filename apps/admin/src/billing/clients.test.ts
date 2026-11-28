@@ -1,0 +1,159 @@
+import type { Database } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openAdminDatabase } from "../admin-database";
+import { type AuditLog, createAuditLog } from "../audit-log";
+import { type ClientInput, type Clients, createClients } from "./clients";
+
+const DAY = 24 * 60 * 60 * 1000;
+const START = Date.UTC(2030, 0, 1, 9, 0, 0);
+
+const SAMPLE: ClientInput = {
+  name: "Atelier Exemple",
+  billingEmail: "billing@client.example",
+  notes: "",
+  lowBalanceThresholdHundredths: 5_000,
+  active: true,
+};
+
+let db: Database;
+let auditLog: AuditLog;
+let clients: Clients;
+let now: number;
+
+beforeEach(() => {
+  db = openAdminDatabase(":memory:");
+  now = START;
+  auditLog = createAuditLog(db, () => now);
+  clients = createClients({ db, auditLog, now: () => now });
+});
+
+afterEach(() => db.close());
+
+const actions = () => auditLog.entries().map((entry) => entry.action);
+
+describe("clients", () => {
+  it("creates a client and lists it, names unique", () => {
+    const created = clients.create(SAMPLE);
+    expect(created).toEqual({ kind: "created", id: 1 });
+    expect(clients.list()).toEqual([
+      {
+        id: 1,
+        ...SAMPLE,
+        apps: [],
+        createdAt: "2030-01-01T09:00:00.000Z",
+      },
+    ]);
+    expect(clients.create({ ...SAMPLE, billingEmail: "x@y.example" })).toEqual({
+      kind: "name_taken",
+    });
+    expect(actions()).toEqual(["client.created"]);
+  });
+
+  it("updates a client's details", () => {
+    clients.create(SAMPLE);
+    expect(
+      clients.update(1, {
+        ...SAMPLE,
+        notes: "Paid by transfer",
+        active: false,
+      }),
+    ).toBe("updated");
+    expect(clients.get(1)).toMatchObject({
+      notes: "Paid by transfer",
+      active: false,
+    });
+    expect(clients.update(2, SAMPLE)).toBe("unknown");
+    expect(actions()).toEqual(["client.updated", "client.created"]);
+  });
+
+  it("gives an app to one client only", () => {
+    clients.create(SAMPLE);
+    clients.create({ ...SAMPLE, name: "Démo Formation" });
+    expect(clients.attachApp(1, "sample-app-prod")).toBe("attached");
+    expect(clients.attachApp(2, "sample-app-prod")).toBe("taken");
+    expect(clients.attachApp(3, "other-app")).toBe("unknown");
+    expect(clients.clientOfApp("sample-app-prod")).toBe(1);
+    expect(clients.get(1)?.apps).toEqual(["sample-app-prod"]);
+    expect(clients.detachApp(1, "sample-app-prod")).toBe(true);
+    expect(clients.clientOfApp("sample-app-prod")).toBeNull();
+    expect(clients.attachApp(2, "sample-app-prod")).toBe("attached");
+    expect(actions()).toContain("client.app_attached");
+    expect(actions()).toContain("client.app_detached");
+  });
+});
+
+describe("pricing versions", () => {
+  beforeEach(() => {
+    clients.create(SAMPLE);
+  });
+
+  it("prices a time with the client's version and the rate in force then", () => {
+    expect(clients.pricingAt(1, new Date(START).toISOString())).toBeNull();
+    clients.setExchangeRate(800_000);
+    expect(clients.pricingAt(1, new Date(START).toISOString())).toBeNull();
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    now = START + 10 * DAY;
+    clients.setExchangeRate(900_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 4_000,
+      creditPriceMicroEur: 2_000_000,
+    });
+    expect(
+      clients.pricingAt(1, new Date(START + 5 * DAY).toISOString()),
+    ).toEqual({
+      microEurPerUsd: 800_000,
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    expect(
+      clients.pricingAt(1, new Date(START + 10 * DAY).toISOString()),
+    ).toEqual({
+      microEurPerUsd: 900_000,
+      costMultipleThousandths: 4_000,
+      creditPriceMicroEur: 2_000_000,
+    });
+  });
+
+  it("keeps every version, newest first, dated when it was set", () => {
+    clients.setExchangeRate(800_000);
+    now = START + DAY;
+    clients.setExchangeRate(850_000);
+    expect(clients.exchangeRates()).toEqual([
+      { id: 2, fromAt: "2030-01-02T09:00:00.000Z", microEurPerUsd: 850_000 },
+      { id: 1, fromAt: "2030-01-01T09:00:00.000Z", microEurPerUsd: 800_000 },
+    ]);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    expect(clients.prices(1)).toEqual([
+      {
+        id: 1,
+        fromAt: "2030-01-02T09:00:00.000Z",
+        costMultipleThousandths: 2_500,
+        creditPriceMicroEur: 500_000,
+      },
+    ]);
+    expect(() =>
+      db.run("UPDATE exchange_rates SET micro_eur_per_usd = 1"),
+    ).toThrow("append-only");
+    expect(actions()).toEqual([
+      "client.price_set",
+      "exchange_rate.set",
+      "exchange_rate.set",
+      "client.created",
+    ]);
+  });
+
+  it("refuses a price for an unknown client", () => {
+    expect(
+      clients.setPrice(9, {
+        costMultipleThousandths: 1_000,
+        creditPriceMicroEur: 1,
+      }),
+    ).toBe(false);
+  });
+});

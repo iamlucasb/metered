@@ -1,0 +1,910 @@
+import type { Database } from "bun:sqlite";
+import type {
+  ConsumptionDebits,
+  ConsumptionReportRecord,
+  CreditBalances,
+} from "@metered/protocol";
+import type { AuditLog } from "../audit-log";
+import { migrateBilling } from "./billing-schema";
+import type { Clients } from "./clients";
+import { debitOf, eurosOfCredits, eurosOfUsd } from "./credit-math";
+
+export type MovementKind =
+  | "grant"
+  | "debit"
+  | "refund"
+  | "adjustment"
+  | "credit_note";
+
+/** One movement of a client's credits: positive enters, negative leaves. */
+export type Movement = {
+  readonly id: number;
+  readonly kind: MovementKind;
+  readonly hundredths: number;
+  /** When it counts: a debit counts when its copy was reported. */
+  readonly at: string;
+  readonly recordedAt: string;
+  readonly note: string | null;
+  readonly invoiceNumber: string | null;
+  readonly creditNoteNumber: string | null;
+  /** A debit's report, or the report of the debit a refund gives back. */
+  readonly reportId: number | null;
+  readonly app: string | null;
+  readonly copyRef: string | null;
+  readonly attemptRef: string | null;
+  readonly costMicroUsd: number | null;
+  /** A refund: the debit it gives back. */
+  readonly refundedMovementId: number | null;
+  /** A debit: it was given back. */
+  readonly refunded: boolean;
+};
+
+/** A reference to an invoice issued in the e-invoicing platform (ADR 0020). */
+export type InvoiceInput = {
+  readonly number: string;
+  /** `YYYY-MM-DD`. */
+  readonly issuedOn: string;
+  readonly amountCents: number;
+  readonly creditsHundredths: number;
+};
+export type Invoice = InvoiceInput & {
+  readonly id: number;
+  readonly paidOn: string | null;
+  readonly recordedAt: string;
+};
+
+/** A credit note of the platform: credits paid back, taken out. */
+export type CreditNoteInput = InvoiceInput & { readonly note: string };
+export type CreditNote = CreditNoteInput & {
+  readonly id: number;
+  readonly recordedAt: string;
+};
+
+/** A line of a client's statement: one debited copy. */
+export type StatementLine = {
+  readonly movementId: number;
+  readonly at: string;
+  readonly app: string;
+  readonly copyRef: string;
+  readonly attemptRef: string;
+  readonly finishedAt: string;
+  readonly costMicroUsd: number;
+  readonly calls: number;
+  readonly callsWithoutPrice: number;
+  readonly microEurPerUsd: number;
+  readonly costMicroEur: number;
+  readonly costMultipleThousandths: number;
+  readonly creditPriceMicroEur: number;
+  readonly debitedHundredths: number;
+  /** What the debited credits are worth at the client's credit price. */
+  readonly valueMicroEur: number;
+  readonly refunded: boolean;
+};
+
+/** A client's debits over a month, refunds of the month deducted. */
+export type ClientMonthTotal = {
+  readonly clientId: number;
+  readonly debitedHundredths: number;
+  readonly valueMicroEur: number;
+  /** Copies debited and not given back. */
+  readonly copies: number;
+};
+
+/** Reports that cannot be debited yet, and why. */
+export type WaitingReports = {
+  readonly app: string;
+  readonly clientId: number | null;
+  readonly reports: number;
+  /** No client has the app, or no rate or client price was in force then. */
+  readonly reason: "no_client" | "no_pricing";
+};
+
+export type BalanceAlertKind = "low_balance" | "zero_balance";
+
+/** Where a balance crossing its threshold or zero is announced. */
+export type BalanceAlerts = {
+  /** Called inside the ledger's write transaction. */
+  enqueue(
+    clientId: number,
+    kind: BalanceAlertKind,
+    balanceHundredths: number,
+  ): void;
+};
+
+/**
+ * A client's credit ledger (ADR 0020): append-only movements in hundredths
+ * of a credit, the balance their sum. Each write takes the database's write
+ * lock, carries an idempotency key, goes to the audit log, and checks
+ * whether the balance crossed the client's threshold or zero.
+ */
+export type Ledger = {
+  balance(clientId: number): number;
+  /** Newest first; `before`: only movements with a smaller id. */
+  movements(
+    clientId: number,
+    page?: { readonly before?: number; readonly limit?: number },
+  ): Movement[];
+  invoices(clientId: number): Invoice[];
+  /** Records the invoice and grants its credits, once per number. */
+  recordInvoice(
+    clientId: number,
+    invoice: InvoiceInput,
+  ):
+    | { readonly kind: "recorded"; readonly invoiceId: number }
+    | { readonly kind: "duplicate" }
+    | { readonly kind: "unknown_client" };
+  markInvoicePaid(
+    invoiceId: number,
+    paidOn: string,
+  ): "marked" | "already_paid" | "unknown";
+  /** The unpaid invoices of every client, oldest first. */
+  unpaidInvoices(): (Invoice & { readonly clientId: number })[];
+  creditNotes(clientId: number): CreditNote[];
+  /** Takes the credits out, once per number; the note is required. */
+  recordCreditNote(
+    clientId: number,
+    creditNote: CreditNoteInput,
+  ): { readonly kind: "recorded" | "duplicate" | "unknown_client" };
+  /** A signed change with a required note, once per idempotency key. */
+  adjust(
+    clientId: number,
+    adjustment: {
+      readonly hundredths: number;
+      readonly note: string;
+      readonly idempotencyKey: string;
+    },
+  ): { readonly kind: "recorded" | "replayed" | "unknown_client" };
+  /** Gives a copy's debit back in full, once; the note is required. */
+  refund(
+    clientId: number,
+    debitMovementId: number,
+    note: string,
+  ): { readonly kind: "recorded" | "not_a_debit" | "already_refunded" };
+  /** The id of the last consumption report the admin holds. */
+  reportCursor(): number;
+  /** Keeps the gateway's reports; a report already held is left as is. */
+  recordReports(reports: readonly ConsumptionReportRecord[]): void;
+  /** Debits every report that can be: its app has a client, a price was in force. */
+  debitPendingReports(): { readonly debited: number };
+  waitingReports(): WaitingReports[];
+  /** The debits the gateway has not got in their current state. */
+  unpushedDebits(): ConsumptionDebits["debits"];
+  markDebitsPushed(debits: ConsumptionDebits["debits"]): void;
+  /** Every app with a client, and that client's balance and threshold. */
+  appBalances(): CreditBalances["balances"];
+  /** A client's debited copies of a month (`YYYY-MM`, UTC), oldest first. */
+  statement(clientId: number, month: string): StatementLine[];
+  monthTotals(month: string): ClientMonthTotal[];
+};
+
+type MovementRow = {
+  id: number;
+  client_id: number;
+  kind: MovementKind;
+  hundredths: number;
+  at: string;
+  recorded_at: string;
+  note: string | null;
+  invoice_number: string | null;
+  credit_note_number: string | null;
+  report_id: number | null;
+  app: string | null;
+  copy_ref: string | null;
+  attempt_ref: string | null;
+  cost_micro_usd: number | null;
+  refunded_movement_id: number | null;
+  refunded: number;
+};
+
+type ReportRow = {
+  id: number;
+  app: string;
+  copy_ref: string;
+  attempt_ref: string;
+  finished_at: string;
+  reported_at: string;
+  cost_micro_usd: number;
+  calls: number;
+  calls_without_price: number;
+};
+
+/** The movement as written: what every kind needs, and what some add. */
+type NewMovement = {
+  readonly clientId: number;
+  readonly kind: MovementKind;
+  readonly hundredths: number;
+  readonly at: string;
+  readonly idempotencyKey: string;
+  readonly note?: string;
+  readonly invoiceId?: number;
+  readonly creditNoteId?: number;
+  readonly reportId?: number;
+  readonly refundedMovementId?: number;
+  readonly microEurPerUsd?: number;
+  readonly costMultipleThousandths?: number;
+  readonly creditPriceMicroEur?: number;
+};
+
+const MOVEMENT_SELECT = `
+SELECT m.id, m.client_id, m.kind, m.hundredths, m.at, m.recorded_at, m.note,
+  i.number AS invoice_number, n.number AS credit_note_number,
+  r.id AS report_id, r.app, r.copy_ref, r.attempt_ref, r.cost_micro_usd,
+  m.refunded_movement_id,
+  EXISTS (SELECT 1 FROM ledger_movements g WHERE g.refunded_movement_id = m.id)
+    AS refunded
+FROM ledger_movements m
+LEFT JOIN invoices i ON i.id = m.invoice_id
+LEFT JOIN credit_notes n ON n.id = m.credit_note_id
+LEFT JOIN ledger_movements d ON d.id = m.refunded_movement_id
+LEFT JOIN consumption_reports r ON r.id = COALESCE(m.report_id, d.report_id)`;
+
+function movementOf(row: MovementRow): Movement {
+  return {
+    id: row.id,
+    kind: row.kind,
+    hundredths: row.hundredths,
+    at: row.at,
+    recordedAt: row.recorded_at,
+    note: row.note,
+    invoiceNumber: row.invoice_number,
+    creditNoteNumber: row.credit_note_number,
+    reportId: row.report_id,
+    app: row.app,
+    copyRef: row.copy_ref,
+    attemptRef: row.attempt_ref,
+    costMicroUsd: row.cost_micro_usd,
+    refundedMovementId: row.refunded_movement_id,
+    refunded: row.refunded === 1,
+  };
+}
+
+function requireNote(note: string): string {
+  const trimmed = note.trim();
+  if (trimmed === "") throw new Error("a note is required");
+  return trimmed;
+}
+
+export function createLedger(dependencies: {
+  readonly db: Database;
+  readonly auditLog: AuditLog;
+  readonly clients: Pick<Clients, "get" | "pricingAt">;
+  readonly balanceAlerts: BalanceAlerts;
+  readonly now?: () => number;
+}): Ledger {
+  const { db, auditLog, clients, balanceAlerts } = dependencies;
+  const now = dependencies.now ?? Date.now;
+  migrateBilling(db);
+  const isoNow = () => new Date(now()).toISOString();
+
+  const balanceOf = db.query<{ balance: number }, [number]>(
+    "SELECT COALESCE(SUM(hundredths), 0) AS balance FROM ledger_movements WHERE client_id = ?",
+  );
+  const balance = (clientId: number) => balanceOf.get(clientId)?.balance ?? 0;
+  const keyTaken = db.query<{ id: number }, [string]>(
+    "SELECT id FROM ledger_movements WHERE idempotency_key = ?",
+  );
+  const insertMovement = db.query<
+    { id: number },
+    Record<string, string | number | null>
+  >(
+    `INSERT INTO ledger_movements (client_id, kind, hundredths, at,
+       recorded_at, idempotency_key, note, invoice_id, credit_note_id,
+       report_id, refunded_movement_id, micro_eur_per_usd,
+       cost_multiple_thousandths, credit_price_micro_eur)
+     VALUES ($client_id, $kind, $hundredths, $at, $recorded_at,
+       $idempotency_key, $note, $invoice_id, $credit_note_id, $report_id,
+       $refunded_movement_id, $micro_eur_per_usd, $cost_multiple_thousandths,
+       $credit_price_micro_eur)
+     RETURNING id`,
+  );
+
+  /**
+   * Writes a movement inside the caller's transaction and announces a
+   * crossing: under the threshold (above zero), or to zero or below.
+   */
+  function write(movement: NewMovement): number {
+    const before = balance(movement.clientId);
+    const row = insertMovement.get({
+      client_id: movement.clientId,
+      kind: movement.kind,
+      hundredths: movement.hundredths,
+      at: movement.at,
+      recorded_at: isoNow(),
+      idempotency_key: movement.idempotencyKey,
+      note: movement.note ?? null,
+      invoice_id: movement.invoiceId ?? null,
+      credit_note_id: movement.creditNoteId ?? null,
+      report_id: movement.reportId ?? null,
+      refunded_movement_id: movement.refundedMovementId ?? null,
+      micro_eur_per_usd: movement.microEurPerUsd ?? null,
+      cost_multiple_thousandths: movement.costMultipleThousandths ?? null,
+      credit_price_micro_eur: movement.creditPriceMicroEur ?? null,
+    });
+    if (row === null) throw new Error("the movement was not stored");
+    const after = before + movement.hundredths;
+    const threshold =
+      clients.get(movement.clientId)?.lowBalanceThresholdHundredths ?? 0;
+    if (before > 0 && after <= 0) {
+      balanceAlerts.enqueue(movement.clientId, "zero_balance", after);
+    } else if (before >= threshold && after < threshold && after > 0) {
+      balanceAlerts.enqueue(movement.clientId, "low_balance", after);
+    }
+    return row.id;
+  }
+
+  const recordInvoice = db.transaction(
+    (clientId: number, invoice: InvoiceInput) => {
+      if (clients.get(clientId) === null) {
+        return { kind: "unknown_client" } as const;
+      }
+      const known = db
+        .query<{ id: number }, [string]>(
+          "SELECT id FROM invoices WHERE number = ?",
+        )
+        .get(invoice.number);
+      if (known !== null) return { kind: "duplicate" } as const;
+      const row = db
+        .query<
+          { id: number },
+          [number, string, string, number, number, string]
+        >(
+          `INSERT INTO invoices (client_id, number, issued_on, amount_cents,
+             credits_hundredths, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          clientId,
+          invoice.number,
+          invoice.issuedOn,
+          invoice.amountCents,
+          invoice.creditsHundredths,
+          isoNow(),
+        );
+      if (row === null) throw new Error("the invoice was not stored");
+      const movementId = write({
+        clientId,
+        kind: "grant",
+        hundredths: invoice.creditsHundredths,
+        at: isoNow(),
+        idempotencyKey: `grant:invoice:${invoice.number}`,
+        invoiceId: row.id,
+      });
+      auditLog.append("operator", "invoice.recorded", {
+        clientId,
+        invoiceId: row.id,
+        number: invoice.number,
+        amountCents: invoice.amountCents,
+        creditsHundredths: invoice.creditsHundredths,
+        movementId,
+      });
+      return { kind: "recorded", invoiceId: row.id } as const;
+    },
+  );
+
+  const markInvoicePaid = db.transaction(
+    (invoiceId: number, paidOn: string) => {
+      const invoice = db
+        .query<
+          { number: string; client_id: number; paid_on: string | null },
+          [number]
+        >("SELECT number, client_id, paid_on FROM invoices WHERE id = ?")
+        .get(invoiceId);
+      if (invoice === null) return "unknown" as const;
+      if (invoice.paid_on !== null) return "already_paid" as const;
+      db.query("UPDATE invoices SET paid_on = ? WHERE id = ?").run(
+        paidOn,
+        invoiceId,
+      );
+      auditLog.append("operator", "invoice.paid", {
+        clientId: invoice.client_id,
+        invoiceId,
+        number: invoice.number,
+        paidOn,
+      });
+      return "marked" as const;
+    },
+  );
+
+  const recordCreditNote = db.transaction(
+    (clientId: number, creditNote: CreditNoteInput) => {
+      const note = requireNote(creditNote.note);
+      if (clients.get(clientId) === null) {
+        return { kind: "unknown_client" } as const;
+      }
+      const known = db
+        .query<{ id: number }, [string]>(
+          "SELECT id FROM credit_notes WHERE number = ?",
+        )
+        .get(creditNote.number);
+      if (known !== null) return { kind: "duplicate" } as const;
+      const row = db
+        .query<
+          { id: number },
+          [number, string, string, number, number, string]
+        >(
+          `INSERT INTO credit_notes (client_id, number, issued_on, amount_cents,
+             credits_hundredths, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          clientId,
+          creditNote.number,
+          creditNote.issuedOn,
+          creditNote.amountCents,
+          creditNote.creditsHundredths,
+          isoNow(),
+        );
+      if (row === null) throw new Error("the credit note was not stored");
+      const movementId = write({
+        clientId,
+        kind: "credit_note",
+        hundredths: -creditNote.creditsHundredths,
+        at: isoNow(),
+        idempotencyKey: `credit-note:${creditNote.number}`,
+        creditNoteId: row.id,
+        note,
+      });
+      auditLog.append("operator", "credit_note.recorded", {
+        clientId,
+        creditNoteId: row.id,
+        number: creditNote.number,
+        amountCents: creditNote.amountCents,
+        creditsHundredths: creditNote.creditsHundredths,
+        movementId,
+      });
+      return { kind: "recorded" } as const;
+    },
+  );
+
+  const adjust = db.transaction(
+    (
+      clientId: number,
+      adjustment: { hundredths: number; note: string; idempotencyKey: string },
+    ) => {
+      const note = requireNote(adjustment.note);
+      if (clients.get(clientId) === null) {
+        return { kind: "unknown_client" } as const;
+      }
+      const key = `adjustment:${adjustment.idempotencyKey}`;
+      if (keyTaken.get(key) !== null) return { kind: "replayed" } as const;
+      const movementId = write({
+        clientId,
+        kind: "adjustment",
+        hundredths: adjustment.hundredths,
+        at: isoNow(),
+        idempotencyKey: key,
+        note,
+      });
+      auditLog.append("operator", "ledger.adjusted", {
+        clientId,
+        movementId,
+        hundredths: adjustment.hundredths,
+      });
+      return { kind: "recorded" } as const;
+    },
+  );
+
+  const refund = db.transaction(
+    (clientId: number, debitMovementId: number, noteText: string) => {
+      const note = requireNote(noteText);
+      const debit = db
+        .query<
+          {
+            kind: MovementKind;
+            hundredths: number;
+            report_id: number | null;
+            micro_eur_per_usd: number | null;
+            cost_multiple_thousandths: number | null;
+            credit_price_micro_eur: number | null;
+          },
+          [number, number]
+        >(
+          `SELECT kind, hundredths, report_id, micro_eur_per_usd,
+             cost_multiple_thousandths, credit_price_micro_eur
+           FROM ledger_movements WHERE id = ? AND client_id = ?`,
+        )
+        .get(debitMovementId, clientId);
+      if (debit === null || debit.kind !== "debit") {
+        return { kind: "not_a_debit" } as const;
+      }
+      const key = `refund:${debitMovementId}`;
+      if (keyTaken.get(key) !== null) {
+        return { kind: "already_refunded" } as const;
+      }
+      const movementId = write({
+        clientId,
+        kind: "refund",
+        hundredths: -debit.hundredths,
+        at: isoNow(),
+        idempotencyKey: key,
+        note,
+        refundedMovementId: debitMovementId,
+        ...(debit.micro_eur_per_usd !== null && {
+          microEurPerUsd: debit.micro_eur_per_usd,
+        }),
+        ...(debit.cost_multiple_thousandths !== null && {
+          costMultipleThousandths: debit.cost_multiple_thousandths,
+        }),
+        ...(debit.credit_price_micro_eur !== null && {
+          creditPriceMicroEur: debit.credit_price_micro_eur,
+        }),
+      });
+      auditLog.append("operator", "ledger.refunded", {
+        clientId,
+        movementId,
+        debitMovementId,
+        hundredths: -debit.hundredths,
+      });
+      return { kind: "recorded" } as const;
+    },
+  );
+
+  const insertReport = db.query(
+    `INSERT OR IGNORE INTO consumption_reports (id, app, copy_ref, attempt_ref,
+       finished_at, reported_at, cost_micro_usd, calls, calls_without_price)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const recordReports = db.transaction(
+    (reports: readonly ConsumptionReportRecord[]) => {
+      for (const report of reports) {
+        insertReport.run(
+          report.id,
+          report.app,
+          report.copyRef,
+          report.attemptRef,
+          report.finishedAt,
+          report.reportedAt,
+          report.costMicroUsd,
+          report.calls,
+          report.callsWithoutPrice,
+        );
+      }
+    },
+  );
+
+  const pendingReports = db.query<ReportRow & { client_id: number }, []>(
+    `SELECT r.*, a.client_id FROM consumption_reports r
+     JOIN client_apps a ON a.app = r.app
+     WHERE NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
+     ORDER BY r.id`,
+  );
+  const debitReport = db.transaction(
+    (report: ReportRow & { client_id: number }) => {
+      const pricing = clients.pricingAt(report.client_id, report.reported_at);
+      if (pricing === null) return false;
+      const key = `debit:${report.app}:${report.copy_ref}`;
+      if (keyTaken.get(key) !== null) return false;
+      const hundredths = -debitOf(report.cost_micro_usd, pricing);
+      const movementId = write({
+        clientId: report.client_id,
+        kind: "debit",
+        hundredths,
+        at: report.reported_at,
+        idempotencyKey: key,
+        reportId: report.id,
+        ...pricing,
+      });
+      auditLog.append("system", "ledger.debited", {
+        clientId: report.client_id,
+        app: report.app,
+        reportId: report.id,
+        movementId,
+        hundredths,
+      });
+      return true;
+    },
+  );
+
+  const debitState = (debitedHundredths: number, refunded: boolean) =>
+    `${debitedHundredths}:${refunded ? 1 : 0}`;
+
+  return {
+    balance,
+    movements(clientId, { before, limit = 200 } = {}) {
+      return db
+        .query<MovementRow, [number, number | null, number]>(
+          `${MOVEMENT_SELECT}
+           WHERE m.client_id = ?1 AND (?2 IS NULL OR m.id < ?2)
+           ORDER BY m.id DESC LIMIT ?3`,
+        )
+        .all(clientId, before ?? null, limit)
+        .map(movementOf);
+    },
+    invoices(clientId) {
+      return db
+        .query<
+          {
+            id: number;
+            number: string;
+            issued_on: string;
+            amount_cents: number;
+            credits_hundredths: number;
+            paid_on: string | null;
+            recorded_at: string;
+          },
+          [number]
+        >(
+          `SELECT id, number, issued_on, amount_cents, credits_hundredths,
+             paid_on, recorded_at
+           FROM invoices WHERE client_id = ? ORDER BY issued_on DESC, id DESC`,
+        )
+        .all(clientId)
+        .map((row) => ({
+          id: row.id,
+          number: row.number,
+          issuedOn: row.issued_on,
+          amountCents: row.amount_cents,
+          creditsHundredths: row.credits_hundredths,
+          paidOn: row.paid_on,
+          recordedAt: row.recorded_at,
+        }));
+    },
+    recordInvoice: (clientId, invoice) =>
+      recordInvoice.immediate(clientId, invoice),
+    markInvoicePaid: (invoiceId, paidOn) =>
+      markInvoicePaid.immediate(invoiceId, paidOn),
+    unpaidInvoices() {
+      return db
+        .query<
+          {
+            id: number;
+            client_id: number;
+            number: string;
+            issued_on: string;
+            amount_cents: number;
+            credits_hundredths: number;
+            recorded_at: string;
+          },
+          []
+        >(
+          `SELECT id, client_id, number, issued_on, amount_cents,
+             credits_hundredths, recorded_at
+           FROM invoices WHERE paid_on IS NULL ORDER BY issued_on, id`,
+        )
+        .all()
+        .map((row) => ({
+          id: row.id,
+          clientId: row.client_id,
+          number: row.number,
+          issuedOn: row.issued_on,
+          amountCents: row.amount_cents,
+          creditsHundredths: row.credits_hundredths,
+          paidOn: null,
+          recordedAt: row.recorded_at,
+        }));
+    },
+    creditNotes(clientId) {
+      return db
+        .query<
+          {
+            id: number;
+            number: string;
+            issued_on: string;
+            amount_cents: number;
+            credits_hundredths: number;
+            recorded_at: string;
+            note: string | null;
+          },
+          [number]
+        >(
+          `SELECT n.id, n.number, n.issued_on, n.amount_cents,
+             n.credits_hundredths, n.recorded_at, m.note
+           FROM credit_notes n
+           LEFT JOIN ledger_movements m ON m.credit_note_id = n.id
+           WHERE n.client_id = ? ORDER BY n.issued_on DESC, n.id DESC`,
+        )
+        .all(clientId)
+        .map((row) => ({
+          id: row.id,
+          number: row.number,
+          issuedOn: row.issued_on,
+          amountCents: row.amount_cents,
+          creditsHundredths: row.credits_hundredths,
+          note: row.note ?? "",
+          recordedAt: row.recorded_at,
+        }));
+    },
+    recordCreditNote: (clientId, creditNote) =>
+      recordCreditNote.immediate(clientId, creditNote),
+    adjust: (clientId, adjustment) => adjust.immediate(clientId, adjustment),
+    refund: (clientId, debitMovementId, note) =>
+      refund.immediate(clientId, debitMovementId, note),
+    reportCursor() {
+      return (
+        db
+          .query<{ last: number | null }, []>(
+            "SELECT MAX(id) AS last FROM consumption_reports",
+          )
+          .get()?.last ?? 0
+      );
+    },
+    recordReports: (reports) => recordReports.immediate(reports),
+    debitPendingReports() {
+      let debited = 0;
+      for (const report of pendingReports.all()) {
+        if (debitReport.immediate(report)) debited += 1;
+      }
+      return { debited };
+    },
+    waitingReports() {
+      const waiting = new Map<string, WaitingReports>();
+      for (const row of db
+        .query<
+          { app: string; reported_at: string; client_id: number | null },
+          []
+        >(
+          `SELECT r.app, r.reported_at, a.client_id FROM consumption_reports r
+           LEFT JOIN client_apps a ON a.app = r.app
+           WHERE NOT EXISTS
+             (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
+           ORDER BY r.app, r.id`,
+        )
+        .all()) {
+        const reason =
+          row.client_id === null
+            ? "no_client"
+            : clients.pricingAt(row.client_id, row.reported_at) === null
+              ? "no_pricing"
+              : null;
+        if (reason === null) continue;
+        const key = `${row.app}\n${reason}`;
+        const known = waiting.get(key);
+        waiting.set(key, {
+          app: row.app,
+          clientId: row.client_id,
+          reports: (known?.reports ?? 0) + 1,
+          reason,
+        });
+      }
+      return [...waiting.values()];
+    },
+    unpushedDebits() {
+      return db
+        .query<
+          {
+            report_id: number;
+            hundredths: number;
+            refunded: number;
+            pushed_state: string | null;
+          },
+          []
+        >(
+          `SELECT r.id AS report_id, m.hundredths, r.pushed_state,
+             EXISTS (SELECT 1 FROM ledger_movements g
+                     WHERE g.refunded_movement_id = m.id) AS refunded
+           FROM consumption_reports r
+           JOIN ledger_movements m ON m.report_id = r.id
+           ORDER BY r.id`,
+        )
+        .all()
+        .filter(
+          (row) =>
+            row.pushed_state !==
+            debitState(-row.hundredths, row.refunded === 1),
+        )
+        .map((row) => ({
+          reportId: row.report_id,
+          debitedHundredths: -row.hundredths,
+          refunded: row.refunded === 1,
+        }));
+    },
+    markDebitsPushed(debits) {
+      const mark = db.query(
+        "UPDATE consumption_reports SET pushed_state = ? WHERE id = ?",
+      );
+      db.transaction(() => {
+        for (const debit of debits) {
+          mark.run(
+            debitState(debit.debitedHundredths, debit.refunded),
+            debit.reportId,
+          );
+        }
+      }).immediate();
+    },
+    appBalances() {
+      return db
+        .query<
+          {
+            app: string;
+            balance: number;
+            low_balance_threshold_hundredths: number;
+          },
+          []
+        >(
+          `SELECT a.app, c.low_balance_threshold_hundredths,
+             COALESCE((SELECT SUM(hundredths) FROM ledger_movements m
+                       WHERE m.client_id = c.id), 0) AS balance
+           FROM client_apps a JOIN clients c ON c.id = a.client_id
+           ORDER BY a.app`,
+        )
+        .all()
+        .map((row) => ({
+          app: row.app,
+          balanceHundredths: row.balance,
+          lowBalanceThresholdHundredths: row.low_balance_threshold_hundredths,
+        }));
+    },
+    statement(clientId, month) {
+      return db
+        .query<
+          ReportRow & {
+            movement_id: number;
+            at: string;
+            hundredths: number;
+            micro_eur_per_usd: number;
+            cost_multiple_thousandths: number;
+            credit_price_micro_eur: number;
+            refunded: number;
+          },
+          [number, string]
+        >(
+          `SELECT m.id AS movement_id, m.at, m.hundredths, m.micro_eur_per_usd,
+             m.cost_multiple_thousandths, m.credit_price_micro_eur, r.*,
+             EXISTS (SELECT 1 FROM ledger_movements g
+                     WHERE g.refunded_movement_id = m.id) AS refunded
+           FROM ledger_movements m
+           JOIN consumption_reports r ON r.id = m.report_id
+           WHERE m.client_id = ? AND m.kind = 'debit'
+             AND substr(m.at, 1, 7) = ?
+           ORDER BY m.at, m.id`,
+        )
+        .all(clientId, month)
+        .map((row) => ({
+          movementId: row.movement_id,
+          at: row.at,
+          app: row.app,
+          copyRef: row.copy_ref,
+          attemptRef: row.attempt_ref,
+          finishedAt: row.finished_at,
+          costMicroUsd: row.cost_micro_usd,
+          calls: row.calls,
+          callsWithoutPrice: row.calls_without_price,
+          microEurPerUsd: row.micro_eur_per_usd,
+          costMicroEur: eurosOfUsd(row.cost_micro_usd, row.micro_eur_per_usd),
+          costMultipleThousandths: row.cost_multiple_thousandths,
+          creditPriceMicroEur: row.credit_price_micro_eur,
+          debitedHundredths: -row.hundredths,
+          valueMicroEur: eurosOfCredits(
+            -row.hundredths,
+            row.credit_price_micro_eur,
+          ),
+          refunded: row.refunded === 1,
+        }));
+    },
+    monthTotals(month) {
+      const totals = new Map<number, ClientMonthTotal>();
+      for (const row of db
+        .query<
+          {
+            client_id: number;
+            kind: MovementKind;
+            hundredths: number;
+            credit_price_micro_eur: number;
+          },
+          [string]
+        >(
+          `SELECT client_id, kind, hundredths, credit_price_micro_eur
+           FROM ledger_movements
+           WHERE kind IN ('debit', 'refund') AND substr(at, 1, 7) = ?
+           ORDER BY client_id, id`,
+        )
+        .all(month)) {
+        const known = totals.get(row.client_id) ?? {
+          clientId: row.client_id,
+          debitedHundredths: 0,
+          valueMicroEur: 0,
+          copies: 0,
+        };
+        totals.set(row.client_id, {
+          clientId: row.client_id,
+          debitedHundredths: known.debitedHundredths - row.hundredths,
+          valueMicroEur:
+            known.valueMicroEur -
+            eurosOfCredits(row.hundredths, row.credit_price_micro_eur),
+          copies: known.copies + (row.kind === "debit" ? 1 : -1),
+        });
+      }
+      return [...totals.values()];
+    },
+  };
+}

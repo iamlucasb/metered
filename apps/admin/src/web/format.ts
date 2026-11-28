@@ -1,7 +1,8 @@
-// How the admin shows numbers, amounts and dates: French conventions,
-// amounts computed in integers from micro-dollars (ADR 0004), times in UTC.
+// How the admin shows and reads numbers, amounts and dates: French
+// conventions, amounts computed in integers (ADR 0004), times in UTC.
 
 const NARROW_SPACE = "\u202f";
+const NO_BREAK_SPACE = "\u00a0";
 
 /** An integer with its thousands grouped: `1 234 567`. */
 export function formatCount(value: number): string {
@@ -64,4 +65,63 @@ export function monthLabel(month: string): string {
 /** The UTC month of a time, `YYYY-MM`. */
 export function monthOf(timeMs: number): string {
   return new Date(timeMs).toISOString().slice(0, 7);
+}
+
+/** An integer of `decimals`-scaled units, signed, as `-1 234,56`. */
+function scaled(units: number, decimals: number): string {
+  const sign = units < 0 ? "-" : "";
+  const magnitude = Math.abs(units);
+  const scale = 10 ** decimals;
+  const fraction = String(magnitude % scale).padStart(decimals, "0");
+  return `${sign}${formatCount(Math.floor(magnitude / scale))},${fraction}`;
+}
+
+/** Hundredths of a credit as credits: `1 234,56`. */
+export function formatCredits(hundredths: number): string {
+  return scaled(hundredths, 2);
+}
+
+/** Cents as euros: `1 234,56 €`. */
+export function formatCents(cents: number): string {
+  return `${scaled(cents, 2)}${NO_BREAK_SPACE}€`;
+}
+
+/** Micro-euros as euros, rounded half away from zero to the cent. */
+export function formatEuros(microEur: number): string {
+  const cents =
+    Math.sign(microEur) * Math.floor((Math.abs(microEur) + 5_000) / 10_000);
+  return formatCents(cents);
+}
+
+/** `2030-01-10` as `10/01/2030`. */
+export function formatDay(day: string): string {
+  return `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
+}
+
+/** A cost multiple in thousandths as `× 2,5`. */
+export function formatMultiple(thousandths: number): string {
+  return `×${NO_BREAK_SPACE}${scaled(thousandths, 3).replace(/,?0+$/, "")}`;
+}
+
+/** A rate in micro-euros per dollar, at least two decimals: `0,80`. */
+export function formatRate(microEurPerUsd: number): string {
+  return scaled(microEurPerUsd, 6).replace(/(,\d\d\d*?)0+$/, "$1");
+}
+
+/**
+ * A decimal typed by the operator (`1 234,56`, `12.5`, `-3`) as an integer
+ * of `decimals`-scaled units; null when it is not one or has more decimals.
+ */
+export function parseDecimal(text: string, decimals: number): number | null {
+  const match = /^(-?)(\d+)(?:[,.](\d+))?$/.exec(
+    text.replace(/[\s\u00a0\u202f]/g, ""),
+  );
+  if (match === null) return null;
+  const [, sign, whole = "", fraction = ""] = match;
+  if (fraction.length > decimals) return null;
+  const value =
+    Number(whole) * 10 ** decimals +
+    Number(fraction.padEnd(decimals, "0") || 0);
+  if (!Number.isSafeInteger(value)) return null;
+  return sign === "-" ? -value : value;
 }
