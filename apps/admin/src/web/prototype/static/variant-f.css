@@ -312,6 +312,8 @@ kbd {
 
 .theme {
   display: flex;
+  min-width: 0;
+  margin: 0;
   padding: 2px;
   background: var(--panel-2);
   border: 1px solid var(--line);

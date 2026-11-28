@@ -140,7 +140,7 @@ function Shell(props: {
             ))}
           </nav>
           <div class="side-foot">
-            <div class="theme" role="group" aria-label="Thème">
+            <fieldset class="theme" aria-label="Thème">
               <button type="button" data-theme-set="system" aria-pressed="true">
                 Auto
               </button>
@@ -150,7 +150,7 @@ function Shell(props: {
               <button type="button" data-theme-set="dark" aria-pressed="false">
                 Sombre
               </button>
-            </div>
+            </fieldset>
             <p class="muted small">Passkey vérifiée à 09:41</p>
             <a class="muted small" href={href(frame, "/sign-in")}>
               Se déconnecter
@@ -486,6 +486,7 @@ function DaysChart(props: {
   height?: number;
   showValues?: boolean;
   average?: number;
+  ariaLabel: string;
 }) {
   const W = 520;
   const H = props.height ?? 200;
@@ -505,7 +506,12 @@ function DaysChart(props: {
     return wd === 0 || wd === 6;
   };
   return (
-    <svg class="chart" viewBox={`0 0 ${W} ${H}`} role="img">
+    <svg
+      class="chart"
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label={props.ariaLabel}
+    >
       <line class="grid" x1={left} x2={W} y1={y(max)} y2={y(max)} />
       <text class="axis" x={left - 8} y={y(max) + 4} text-anchor="end">
         {props.label(max)}
@@ -1191,6 +1197,7 @@ export const variantF: Variant = {
               month={props.month}
               value={(d) => d.costMicroUsd}
               tone="cost-day"
+              ariaLabel="Coût fournisseurs par jour"
               label={(v) => `${formatUsd(v).replace(/,\d+$/, "")} $`}
               average={meanDay}
             />
@@ -1222,6 +1229,7 @@ export const variantF: Variant = {
               month={props.month}
               value={(d) => d.failedCalls}
               tone="failed"
+              ariaLabel="Appels en échec par jour"
               label={(v) => formatCount(v)}
               height={120}
             />
@@ -1230,6 +1238,7 @@ export const variantF: Variant = {
               month={props.month}
               value={(d) => d.callsWithoutPrice}
               tone="unpriced"
+              ariaLabel="Appels sans prix par jour"
               label={(v) => formatCount(v)}
               height={90}
               showValues
