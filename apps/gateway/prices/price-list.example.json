@@ -7,31 +7,58 @@
       "model": "example-openai-text-model",
       "aliases": ["example-openai-text-model-2030-01-01"],
       "toConfirm": true,
-      "perMillionTokens": { "input": 1, "cachedInput": 0.1, "output": 8 }
+      "source": "https://openai.com/api/pricing/",
+      "checkedOn": "2030-01-01",
+      "perMillionTokens": {
+        "input": 1,
+        "cachedInput": 0.1,
+        "output": 8
+      }
     },
     {
       "provider": "openai",
       "model": "example-openai-embedding-model",
       "toConfirm": true,
-      "perMillionTokens": { "input": 0.01, "output": 0 }
+      "source": "https://openai.com/api/pricing/",
+      "checkedOn": "2030-01-01",
+      "perMillionTokens": {
+        "input": 0.01,
+        "output": 0
+      }
     },
     {
       "provider": "gemini",
       "model": "example-gemini-vision-model",
       "toConfirm": true,
-      "perMillionTokens": { "input": 0.5, "cachedInput": 0.05, "output": 3 }
+      "source": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+      "checkedOn": "2030-01-01",
+      "perMillionTokens": {
+        "input": 0.5,
+        "cachedInput": 0.05,
+        "output": 3
+      }
     },
     {
       "provider": "mistral",
       "model": "example-mistral-ocr-model",
       "toConfirm": true,
-      "perUnit": { "unit": "page", "price": 0.001 }
+      "source": "https://mistral.ai/pricing",
+      "checkedOn": "2030-01-01",
+      "perUnit": {
+        "unit": "page",
+        "price": 0.001
+      }
     },
     {
       "provider": "mistral",
       "model": "example-mistral-embedding-model",
       "toConfirm": true,
-      "perMillionTokens": { "input": 0.1, "output": 0 }
+      "source": "https://mistral.ai/pricing",
+      "checkedOn": "2030-01-01",
+      "perMillionTokens": {
+        "input": 0.1,
+        "output": 0
+      }
     }
   ]
 }

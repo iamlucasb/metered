@@ -7,12 +7,16 @@ const textModel = {
   model: "text-model-a",
   aliases: ["text-model-a-2030-01-01"],
   toConfirm: true,
+  source: "https://provider.example/pricing",
+  checkedOn: "2030-01-01",
   perMillionTokens: { input: 1.5, cachedInput: 0.15, output: 6 },
 };
 const ocrModel = {
   provider: "mistral",
   model: "ocr-model-a",
   toConfirm: false,
+  source: "https://provider.example/ocr/pricing",
+  checkedOn: "2030-02-28",
   perUnit: { unit: "page", price: 0.002 },
 };
 
@@ -67,4 +71,29 @@ describe("priceListSchema", () => {
     const typo = { ...textModel, perMillionTokens: { inptu: 1, output: 1 } };
     expect(priceListSchema.safeParse(priceList([typo])).success).toBe(false);
   });
+
+  it("refuses a price without the page it was read from", () => {
+    const { source: _source, ...unsourced } = textModel;
+    expect(priceListSchema.safeParse(priceList([unsourced])).success).toBe(
+      false,
+    );
+  });
+
+  it("refuses a source that is not an https address", () => {
+    const local = { ...textModel, source: "copied from a spreadsheet" };
+    expect(priceListSchema.safeParse(priceList([local])).success).toBe(false);
+  });
+
+  it("refuses a price without the date it was checked", () => {
+    const { checkedOn: _date, ...undated } = textModel;
+    expect(priceListSchema.safeParse(priceList([undated])).success).toBe(false);
+  });
+
+  it.each(["2030-1-5", "05/01/2030", "2030-02-30"])(
+    "refuses the check date %s",
+    (checkedOn) => {
+      const wrong = { ...textModel, checkedOn };
+      expect(priceListSchema.safeParse(priceList([wrong])).success).toBe(false);
+    },
+  );
 });

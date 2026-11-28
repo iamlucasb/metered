@@ -16,6 +16,15 @@ const usdAmountSchema = z
     "at most six decimals (one micro-dollar)",
   );
 
+/** A real calendar day, `YYYY-MM-DD`. */
+const calendarDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((day) => {
+    const date = new Date(`${day}T00:00:00Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day);
+  }, "not a calendar day");
+
 const modelIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 
 const modelPriceSchema = z
@@ -27,6 +36,10 @@ const modelPriceSchema = z
     aliases: z.array(modelIdSchema).optional(),
     /** The price was not checked against the provider's list yet. */
     toConfirm: z.boolean(),
+    /** The provider's official pricing page the price was read from. */
+    source: z.url({ protocol: /^https$/ }),
+    /** The day the price was read on that page, `YYYY-MM-DD`. */
+    checkedOn: calendarDateSchema,
     /** USD per million tokens. */
     perMillionTokens: z
       .strictObject({
@@ -51,9 +64,10 @@ const modelPriceSchema = z
   );
 
 /**
- * A versioned price list: what each provider model costs the operator. Every
- * usage record keeps the version it was priced with, so a cost can be
- * recomputed; bump the version on any change.
+ * A versioned price list: what each provider model costs the operator, read
+ * by hand from each provider's official pricing page. Every usage record
+ * keeps the version it was priced with, so a cost can be recomputed; bump
+ * the version on any change.
  */
 export const priceListSchema = z
   .strictObject({
