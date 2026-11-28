@@ -11,17 +11,30 @@ import {
 
 // Requests between services signed with Ed25519, as a strict subset of HTTP
 // Message Signatures (RFC 9421) with a content digest (RFC 9530): one
-// signature, `sig1`, over the method, the path, the query and the digest of
-// the body, valid 60 seconds, with a nonce that the verifier refuses twice.
-// The signer holds the private key; the verifier only the public key. The
-// key id names the signer: `admin` for the admin, the app's name for a
-// consuming app. The verifier checks the signature on the headers before it
-// reads the body, reads at most a cap, and refuses signatures made before it
-// started: its nonces live in memory, and a restart must not make a request
-// replayable.
+// signature, `sig1`, over the method, the authority (host and port), the
+// path, the query and the digest of the body, valid 60 seconds, with a nonce
+// that the verifier refuses twice. The signer holds the private key; the
+// verifier only the public key. The key id names the signer: `admin` for the
+// admin, the app's name for a consuming app; `admin` is never an app's name.
+// The tag names the API the signature is for, so a signature for one API is
+// refused by the other: `metered-internal` for the admin's, signed by the
+// admin; `metered-consumption` for the apps'. The verifier checks the
+// signature on the headers before it reads the body, reads at most a cap,
+// and refuses signatures made before it started; the nonces it accepted may
+// be kept outside it (`SignatureNonces`), so that a restart in the same
+// second does not make a request replayable either.
 
-/** The key id of the admin's signing key. */
+/** The key id of the admin's signing key, reserved: never an app's name. */
 export const ADMIN_KEY_ID = "admin";
+
+/** The tag of each API's signatures (RFC 9421 `tag` parameter). */
+export const SIGNATURE_TAGS = {
+  /** The gateway's internal API, signed by the admin. */
+  internal: "metered-internal",
+  /** The consumption API, signed by a consuming app. */
+  consumption: "metered-consumption",
+} as const;
+type SignatureTag = (typeof SIGNATURE_TAGS)[keyof typeof SIGNATURE_TAGS];
 
 /** A key id: `admin`, or an app name (a lowercase slug). */
 const KEY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -31,10 +44,17 @@ const VALIDITY_SECONDS = 60;
 const MAX_BODY_BYTES = 1024 * 1024;
 /** How far ahead of the verifier's clock a signature may be created. */
 const CLOCK_SKEW_SECONDS = 5;
-const COMPONENTS = '("@method" "@path" "@query" "content-digest")';
+const COMPONENTS = '("@method" "@authority" "@path" "@query" "content-digest")';
 const SIGNATURE_INPUT =
-  /^sig1=\("@method" "@path" "@query" "content-digest"\);created=(\d{1,12});expires=(\d{1,12});nonce="([A-Za-z0-9_-]{22,64})";keyid="([a-z0-9][a-z0-9-]{0,62})";alg="ed25519"$/;
+  /^sig1=\("@method" "@authority" "@path" "@query" "content-digest"\);created=(\d{1,12});expires=(\d{1,12});nonce="([A-Za-z0-9_-]{22,64})";keyid="([a-z0-9][a-z0-9-]{0,62})";alg="ed25519";tag="(metered-internal|metered-consumption)"$/;
 const SIGNATURE = /^sig1=:([A-Za-z0-9+/]{86}==):$/;
+
+/** The API a key id signs for: the admin's own, or the apps'. */
+function tagOf(keyId: string): SignatureTag {
+  return keyId === ADMIN_KEY_ID
+    ? SIGNATURE_TAGS.internal
+    : SIGNATURE_TAGS.consumption;
+}
 
 /** What a request signature covers. */
 export type SignedRequestParts = {
@@ -56,6 +76,30 @@ export type SignedRequestVerifier = {
   /** Checks the signature of a request and returns its body, read once. */
   verify(request: Request): Promise<SignedRequestCheck>;
 };
+
+/**
+ * The nonces of accepted signatures, until they expire. `claim` records a
+ * nonce and returns false if it was already recorded; expired ones may be
+ * forgotten. Kept in a file, they survive a restart.
+ */
+export type SignatureNonces = {
+  claim(nonce: string, expiresAt: number, now: number): boolean;
+};
+
+/** Nonces in memory, for one process; a restart forgets them. */
+export function createMemorySignatureNonces(): SignatureNonces {
+  const seen = new Map<string, number>();
+  return {
+    claim(nonce, expiresAt, now) {
+      for (const [known, until] of seen) {
+        if (until < now) seen.delete(known);
+      }
+      if (seen.has(nonce)) return false;
+      seen.set(nonce, expiresAt);
+      return true;
+    },
+  };
+}
 
 /** A new key pair, each key as base64url DER (PKCS #8 private, SPKI public). */
 export function generateRequestSigningKeys(): {
@@ -86,6 +130,7 @@ function signatureBase(
   return Buffer.from(
     [
       `"@method": ${method.toUpperCase()}`,
+      `"@authority": ${url.host}`,
       `"@path": ${url.pathname}`,
       `"@query": ${url.search === "" ? "?" : url.search}`,
       `"content-digest": ${digest}`,
@@ -99,7 +144,7 @@ function signatureParams(
   nonce: string,
   keyId: string,
 ): string {
-  return `${COMPONENTS};created=${created};expires=${created + VALIDITY_SECONDS};nonce="${nonce}";keyid="${keyId}";alg="ed25519"`;
+  return `${COMPONENTS};created=${created};expires=${created + VALIDITY_SECONDS};nonce="${nonce}";keyid="${keyId}";alg="ed25519";tag="${tagOf(keyId)}"`;
 }
 
 function ed25519Key(
@@ -118,7 +163,8 @@ function ed25519Key(
 
 /**
  * A signer from a base64url PKCS #8 Ed25519 private key, signing as
- * `keyId`: the admin by default, or a consuming app by its name.
+ * `keyId`: the admin by default, for the internal API, or a consuming app
+ * by its name, for the consumption API.
  */
 export function readRequestSigner(
   privateKey: string,
@@ -182,26 +228,48 @@ function publicKeyOf(encoded: string): KeyObject {
   );
 }
 
+export type SignedRequestVerifierOptions = {
+  readonly now?: () => number;
+  /** The largest body read; 1 MiB by default. */
+  readonly maxBodyBytes?: number;
+  /** Where accepted nonces are kept; in memory by default. */
+  readonly nonces?: SignatureNonces;
+};
+
 /**
  * A verifier of signed requests. `publicKeys`: the admin's base64url SPKI
- * Ed25519 public key, accepted under the key id `admin` only; or a lookup
- * of the public keys of a key id (an app's active keys, several during a
- * rotation). It remembers the nonces of the signatures it accepted until
- * they expire, so a request cannot be replayed, and refuses signatures made
- * before it was created, so a restart does not reopen that window. It reads
- * at most `maxBodyBytes` of a body.
+ * Ed25519 public key, or its two keys during a rotation, accepted under the
+ * key id `admin` and the internal API's tag only; or a lookup of the public
+ * keys of an app (its active keys, several during a rotation), never asked
+ * for `admin`, under the consumption API's tag only. It remembers the
+ * nonces of the signatures it accepted until they expire, so a request
+ * cannot be replayed, and refuses signatures made before it was created, so
+ * a restart does not reopen that window.
  */
 export function createSignedRequestVerifier(
-  publicKeys: string | ((keyId: string) => readonly string[]),
-  nowMs: () => number = Date.now,
-  maxBodyBytes: number = MAX_BODY_BYTES,
+  publicKeys:
+    | string
+    | readonly string[]
+    | ((keyId: string) => readonly string[]),
+  options: SignedRequestVerifierOptions = {},
 ): SignedRequestVerifier {
-  const adminKey =
-    typeof publicKeys === "string" ? publicKeyOf(publicKeys) : null;
+  const nowMs = options.now ?? Date.now;
+  const maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
+  const nonces = options.nonces ?? createMemorySignatureNonces();
+  const adminKeys =
+    typeof publicKeys === "function"
+      ? null
+      : (typeof publicKeys === "string" ? [publicKeys] : publicKeys).map(
+          publicKeyOf,
+        );
+  if (adminKeys !== null && (adminKeys.length < 1 || adminKeys.length > 2)) {
+    throw new Error("one or two admin public keys are needed");
+  }
+  const expectedTag: SignatureTag =
+    adminKeys === null ? SIGNATURE_TAGS.consumption : SIGNATURE_TAGS.internal;
   const keysOf = (keyId: string): KeyObject[] => {
-    if (typeof publicKeys === "string") {
-      return keyId === ADMIN_KEY_ID && adminKey !== null ? [adminKey] : [];
-    }
+    if (adminKeys !== null) return keyId === ADMIN_KEY_ID ? adminKeys : [];
+    if (keyId === ADMIN_KEY_ID || typeof publicKeys !== "function") return [];
     const keys: KeyObject[] = [];
     for (const encoded of publicKeys(keyId)) {
       try {
@@ -212,8 +280,6 @@ export function createSignedRequestVerifier(
     }
     return keys;
   };
-  /** Accepted nonces and when their signature expires, in seconds. */
-  const seenNonces = new Map<string, number>();
   const startedAt = Math.floor(nowMs() / 1000);
 
   return {
@@ -233,8 +299,12 @@ export function createSignedRequestVerifier(
       const expires = Number(params[2]);
       const nonce = params[3] ?? "";
       const keyId = params[4] ?? "";
+      const tag = params[5] ?? "";
       if (expires - created !== VALIDITY_SECONDS) {
         return { ok: false, reason: "unexpected signature parameters" };
+      }
+      if (tag !== expectedTag || tag !== tagOf(keyId)) {
+        return { ok: false, reason: "signature tagged for another API" };
       }
       const now = Math.floor(nowMs() / 1000);
       if (created > now + CLOCK_SKEW_SECONDS) {
@@ -264,11 +334,9 @@ export function createSignedRequestVerifier(
       if (digest !== contentDigest(body)) {
         return { ok: false, reason: "content digest mismatch" };
       }
-      for (const [seen, until] of seenNonces) {
-        if (until < now) seenNonces.delete(seen);
+      if (!nonces.claim(nonce, expires, now)) {
+        return { ok: false, reason: "replayed nonce" };
       }
-      if (seenNonces.has(nonce)) return { ok: false, reason: "replayed nonce" };
-      seenNonces.set(nonce, expires);
       return { ok: true, body, keyId };
     },
   };

@@ -20,6 +20,7 @@ export type ConsumptionApiDependencies = {
     | "recordConsumptionReport"
     | "creditBalance"
     | "statement"
+    | "claimSignatureNonce"
   >;
   readonly log: (line: LogLine) => void;
   readonly now?: () => number;
@@ -72,9 +73,13 @@ export function createConsumptionApi(
 ): Hono<ConsumptionEnv> {
   const { store, log } = dependencies;
   const now = dependencies.now ?? Date.now;
+  // The nonces are kept in the store: a restart does not forget them.
   const verifier = createSignedRequestVerifier(
     (keyId) => store.appSigningKeys(keyId),
-    now,
+    {
+      now,
+      nonces: { claim: (...claim) => store.claimSignatureNonce(...claim) },
+    },
   );
   const app = new Hono<ConsumptionEnv>();
 

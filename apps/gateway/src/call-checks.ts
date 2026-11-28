@@ -13,9 +13,15 @@ export type CallRefusal = {
     | "unsupported_header"
     | "unsupported_body"
     | "unsupported_option"
-    | "unsupported_tool";
+    | "unsupported_tool"
+    | "missing_model";
   readonly message: string;
 };
+
+/** A body checked: refused, or accepted with the model the call asks for. */
+export type BodyCheck =
+  | { readonly kind: "refused"; readonly refusal: CallRefusal }
+  | { readonly kind: "accepted"; readonly model: string };
 
 /**
  * The query each operation accepts. Google's APIs read system parameters
@@ -179,27 +185,10 @@ function mistralOcrRefusal(body: MistralOcrFields): CallRefusal | null {
   return null;
 }
 
-/**
- * Checks made on the body, read but never changed: it must be a JSON
- * object, without the options and tools that run or bill the call outside
- * what the gateway meters.
- */
-export function refusalOfBody(
+function optionRefusal(
   call: UpstreamCall,
-  body: Uint8Array,
+  value: JsonObject,
 ): CallRefusal | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder().decode(body));
-  } catch {
-    value = undefined;
-  }
-  if (!isObject(value)) {
-    return {
-      type: "unsupported_body",
-      message: "The body must be a JSON object.",
-    };
-  }
   switch (call.operation) {
     case "responses":
       return openAiResponsesRefusal(value);
@@ -211,4 +200,45 @@ export function refusalOfBody(
     case "embeddings":
       return null;
   }
+}
+
+type ModelField = { readonly model?: unknown };
+
+/**
+ * Checks made on the body, read but never changed: it must be a JSON
+ * object, without the options and tools that run or bill the call outside
+ * what the gateway meters, and name its model, unless its path does
+ * (Gemini), so that the key's limits and the price list can be checked
+ * before the call is sent.
+ */
+export function checkBody(call: UpstreamCall, body: Uint8Array): BodyCheck {
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    value = undefined;
+  }
+  if (!isObject(value)) {
+    return {
+      kind: "refused",
+      refusal: {
+        type: "unsupported_body",
+        message: "The body must be a JSON object.",
+      },
+    };
+  }
+  const refusal = optionRefusal(call, value);
+  if (refusal !== null) return { kind: "refused", refusal };
+  const { model }: ModelField = value;
+  const named = call.model ?? (typeof model === "string" ? model : "");
+  if (named === "") {
+    return {
+      kind: "refused",
+      refusal: {
+        type: "missing_model",
+        message: "The body must name the model.",
+      },
+    };
+  }
+  return { kind: "accepted", model: named };
 }

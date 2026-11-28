@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { INTERNAL_USAGE_REF } from "@metered/protocol";
+import {
+  type AppKeyLimits,
+  DEFAULT_APP_KEY_LIMITS,
+  INTERNAL_USAGE_REF,
+} from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chunkedResponse,
@@ -604,6 +608,223 @@ describe("limits", () => {
     expect(second.status).toBe(429);
     release();
     expect((await first).status).toBe(200);
+  });
+});
+
+describe("app key limits", () => {
+  const gemini =
+    "/genai/v1beta/models/example-gemini-vision-model:generateContent";
+
+  function keyId(): number {
+    return gateway.store.listAppKeys()[0]?.id ?? 0;
+  }
+
+  function limit(limits: Partial<AppKeyLimits>): void {
+    gateway.store.setAppKeyLimits(keyId(), {
+      ...DEFAULT_APP_KEY_LIMITS,
+      ...limits,
+    });
+  }
+
+  function pastCall(at: Date, costMicroUsd: number | null) {
+    gateway.store.recordUsage({
+      at: at.toISOString(),
+      app: "sample-app",
+      keyId: keyId(),
+      copyRef: REFS["X-Copy-Ref"],
+      attemptRef: REFS["X-Attempt-Ref"],
+      provider: "openai",
+      operation: "responses",
+      model: "example-openai-text-model",
+      status: 200,
+      outcome: "completed",
+      durationMs: 10,
+      usage: {
+        inputTokens: 1,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 1,
+        units: 0,
+      },
+      usageUnknown: costMicroUsd === null,
+      costMicroUsd,
+      priceListVersion: "test-2030-01-01",
+    });
+  }
+
+  it("refuses an operation the key may not call with 403, forwarding nothing", async () => {
+    limit({ operations: ["openai/embeddings"] });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: {
+        type: "operation_not_allowed",
+        message: "This app key may not call this operation.",
+      },
+    });
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("refuses a model the key may not use, named in the body or in a Gemini path", async () => {
+    limit({ models: ["openai/example-openai-embedding-model"] });
+    for (const response of [
+      await gateway.post("/openai/responses", { headers: REFS }),
+      await gateway.post(gemini, { auth: "goog", headers: REFS }),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: {
+          type: "model_not_allowed",
+          message: "This app key may not use this model.",
+        },
+      });
+    }
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("relays a model on the key's list", async () => {
+    limit({
+      operations: ["openai/responses"],
+      models: ["openai/example-openai-text-model"],
+    });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it("refuses a model without a price, unless the key allows unpriced models", async () => {
+    const unpriced = JSON.stringify({ model: "example-unpriced-model" });
+    const refused = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: unpriced,
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({
+      error: {
+        type: "model_not_priced",
+        message: "The gateway has no price for this model.",
+      },
+    });
+    const geminiUnpriced = await gateway.post(
+      "/genai/v1beta/models/example-unpriced-model:generateContent",
+      { auth: "goog", headers: REFS },
+    );
+    expect(geminiUnpriced.status).toBe(403);
+    expect(gateway.provider.received).toHaveLength(0);
+
+    limit({ allowUnpricedModels: true });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const relayed = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: unpriced,
+    });
+    expect(relayed.status).toBe(200);
+  });
+
+  it("refuses a body that names no model with 400", async () => {
+    const response = await gateway.post("/v1/embeddings", {
+      headers: REFS,
+      body: JSON.stringify({ input: ["synthetic"] }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: {
+        type: "missing_model",
+        message: "The body must name the model.",
+      },
+    });
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("refuses a call that would pass the day's safety cap with 429, a call of unknown cost counted at the reserved cost, and logs it without content", async () => {
+    limit({
+      safetyCapPerDayMicroUsd: 10_000,
+      reservedCostPerCallMicroUsd: 3_000,
+    });
+    pastCall(new Date(Date.now() - 60 * 60 * 1000), 4_500);
+    pastCall(new Date(Date.now() - 2 * 60 * 60 * 1000), null);
+    // Long ago: outside the last 24 hours, inside the last 30 days.
+    pastCall(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000), 90_000);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: responsesRequest,
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({
+      error: {
+        type: "safety_cap_reached",
+        message:
+          "This app key has reached its safety cap for the last 24 hours.",
+      },
+    });
+    expect(gateway.provider.received).toHaveLength(0);
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "safety cap reached",
+      app: "sample-app",
+      keyId: keyId(),
+      window: "24h",
+    });
+    expect(JSON.stringify(gateway.logs)).not.toContain(REQUEST_MARKER);
+  });
+
+  it("refuses a call that would pass the 30 days' safety cap", async () => {
+    limit({
+      safetyCapPerDayMicroUsd: 10_000,
+      safetyCapPer30DaysMicroUsd: 50_000,
+      reservedCostPerCallMicroUsd: 3_000,
+    });
+    pastCall(new Date(Date.now() - 10 * 24 * 60 * 60 * 1000), 48_000);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({
+      error: {
+        type: "safety_cap_reached",
+        message:
+          "This app key has reached its safety cap for the last 30 days.",
+      },
+    });
+  });
+
+  it("counts each call in flight at the reserved cost, and frees it when the call ends", async () => {
+    limit({
+      safetyCapPerDayMicroUsd: 1_500_000,
+      reservedCostPerCallMicroUsd: 1_000_000,
+    });
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const first = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = await gateway.post("/openai/responses", { headers: REFS });
+    expect(second.status).toBe(429);
+    release();
+    await (await first).text();
+    await recordsOnceWritten();
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const third = await gateway.post("/openai/responses", { headers: REFS });
+    expect(third.status).toBe(200);
+  });
+
+  it("gives a key without limits of its own the default caps, every operation and every priced model", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    pastCall(new Date(Date.now() - 60 * 60 * 1000), 19_000_000);
+    expect(
+      (await gateway.post("/openai/responses", { headers: REFS })).status,
+    ).toBe(200);
+    await recordsOnceWritten();
+    pastCall(new Date(Date.now() - 60 * 60 * 1000), 1_000_000);
+    expect(
+      (await gateway.post("/openai/responses", { headers: REFS })).status,
+    ).toBe(429);
   });
 });
 

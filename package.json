@@ -20,6 +20,7 @@
     "key:add": "bun apps/gateway/src/key-cli.ts add",
     "key:list": "bun apps/gateway/src/key-cli.ts list",
     "key:revoke": "bun apps/gateway/src/key-cli.ts revoke",
+    "key:limits": "bun apps/gateway/src/key-cli.ts limits",
     "usage:summary": "bun apps/gateway/src/usage-cli.ts",
     "admin:setup": "bun apps/admin/src/setup-cli.ts",
     "admin:signing-key": "bun apps/admin/src/signing-key-cli.ts",

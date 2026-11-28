@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createSignedRequestVerifier } from "@metered/protocol";
 import { z } from "zod";
 
@@ -56,9 +57,23 @@ const envSchema = z.object({
    * gateway's alias on the admin's network); absent: every address.
    */
   INTERNAL_HOST: optional(z.string().regex(/^[A-Za-z0-9.:_-]{1,253}$/)),
-  /** The admin's Ed25519 public key; absent: no internal API. */
+  /**
+   * The admin's Ed25519 public key, or two separated by a comma during a
+   * rotation; absent: no internal API.
+   */
   ADMIN_PUBLIC_KEY: optional(z.string()),
 });
+
+/**
+ * The secrets, each of which may be read from a file instead, named by the
+ * same variable with `_FILE` (Docker or compose secrets): the value then
+ * stays out of the container's environment.
+ */
+const SECRET_VARIABLES = [
+  "OPENAI_API_KEY",
+  "MISTRAL_API_KEY",
+  "GOOGLE_SERVICE_ACCOUNT_JSON",
+] as const;
 
 export type Config = {
   readonly port: number;
@@ -83,7 +98,8 @@ export type Config = {
   readonly internalApi: {
     readonly port: number;
     readonly host: string | null;
-    readonly adminPublicKey: string;
+    /** One key, or two during a rotation. */
+    readonly adminPublicKeys: readonly string[];
   } | null;
 };
 
@@ -125,9 +141,44 @@ function parseServiceAccount(json: string): ServiceAccount {
   return parsed.data;
 }
 
-/** The gateway's settings, from the environment, checked at start. */
-export function loadConfig(env: Record<string, string | undefined>): Config {
-  const parsed = envSchema.safeParse(env);
+/**
+ * The environment with each secret set by its `_FILE` variable read from
+ * that file, its final newline removed. Errors name the variable, never the
+ * path or the content.
+ */
+function withSecretFiles(
+  env: Record<string, string | undefined>,
+  readFile: (path: string) => string,
+): Record<string, string | undefined> {
+  const resolved = { ...env };
+  for (const name of SECRET_VARIABLES) {
+    const fileVariable = `${name}_FILE`;
+    const path = env[fileVariable];
+    if (path === undefined || path === "") continue;
+    if (env[name] !== undefined && env[name] !== "") {
+      throw new ConfigError([`${name} and ${fileVariable}: set one, not both`]);
+    }
+    let value: string;
+    try {
+      value = readFile(path).replace(/\r?\n$/, "");
+    } catch {
+      throw new ConfigError([`${fileVariable}: not readable`]);
+    }
+    if (value.trim() === "") throw new ConfigError([`${fileVariable}: empty`]);
+    resolved[name] = value;
+  }
+  return resolved;
+}
+
+/**
+ * The gateway's settings, from the environment and the secret files it
+ * names, checked at start.
+ */
+export function loadConfig(
+  env: Record<string, string | undefined>,
+  readFile: (path: string) => string = (path) => readFileSync(path, "utf8"),
+): Config {
+  const parsed = envSchema.safeParse(withSecretFiles(env, readFile));
   if (!parsed.success) {
     throw new ConfigError(
       parsed.error.issues.map(
@@ -141,11 +192,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       ? null
       : parseServiceAccount(e.GOOGLE_SERVICE_ACCOUNT_JSON);
   const location = e.VERTEX_LOCATION ?? "eu";
-  if (e.ADMIN_PUBLIC_KEY !== undefined) {
+  const adminPublicKeys = e.ADMIN_PUBLIC_KEY?.split(",").map((key) =>
+    key.trim(),
+  );
+  if (adminPublicKeys !== undefined) {
     try {
-      createSignedRequestVerifier(e.ADMIN_PUBLIC_KEY);
+      createSignedRequestVerifier(adminPublicKeys);
     } catch {
-      throw new ConfigError(["ADMIN_PUBLIC_KEY: not an Ed25519 public key"]);
+      throw new ConfigError([
+        "ADMIN_PUBLIC_KEY: one Ed25519 public key, or two separated by a comma",
+      ]);
     }
     if (e.INTERNAL_PORT === e.PORT) {
       throw new ConfigError(["INTERNAL_PORT: must differ from PORT"]);
@@ -180,12 +236,12 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
             account,
           },
     internalApi:
-      e.ADMIN_PUBLIC_KEY === undefined
+      adminPublicKeys === undefined
         ? null
         : {
             port: e.INTERNAL_PORT,
             host: e.INTERNAL_HOST ?? null,
-            adminPublicKey: e.ADMIN_PUBLIC_KEY,
+            adminPublicKeys,
           },
   };
   if (
@@ -194,7 +250,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     config.vertex === null
   ) {
     throw new ConfigError([
-      "at least one provider is needed: OPENAI_API_KEY, MISTRAL_API_KEY or GOOGLE_SERVICE_ACCOUNT_JSON",
+      "at least one provider is needed: OPENAI_API_KEY, MISTRAL_API_KEY or GOOGLE_SERVICE_ACCOUNT_JSON (or their _FILE variables)",
     ]);
   }
   return config;

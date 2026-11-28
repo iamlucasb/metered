@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_APP_KEY_LIMITS } from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LogLine } from "./gateway";
 import { runKeyCommand as runWithLog } from "./key-command";
@@ -66,6 +67,12 @@ describe("key add", () => {
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain("app name");
   });
+
+  it("refuses admin, reserved for the admin's signatures", () => {
+    const result = runKeyCommand(["add", "admin"], store);
+    expect(result.exitCode).toBe(1);
+    expect(store.listAppKeys()).toEqual([]);
+  });
 });
 
 describe("key list", () => {
@@ -122,6 +129,126 @@ describe("key log", () => {
       },
     ]);
     expect(JSON.stringify(logs)).not.toContain(keyIn(added));
+  });
+});
+
+describe("key limits", () => {
+  function addedId(): number {
+    const added = runKeyCommand(["add", "sample-app"], store).output;
+    return Number(added.match(/id (\d+)/)?.[1]);
+  }
+
+  it("shows a key's limits, the defaults until it is given its own", () => {
+    const id = addedId();
+    const result = runKeyCommand(["limits", String(id)], store);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toBe(
+      [
+        `Key id ${id} (sample-app):`,
+        "  safety cap, last 24 hours: 20.000000 USD",
+        "  safety cap, last 30 days: 200.000000 USD",
+        "  reserved cost per call: 1.000000 USD",
+        "  operations: all",
+        "  models: every priced model",
+        "  unpriced models: refused",
+      ].join("\n"),
+    );
+  });
+
+  it("sets the caps in USD, exactly, and the operations and models a key may use", () => {
+    const id = addedId();
+    const result = runKeyCommand(
+      [
+        "limits",
+        String(id),
+        "--cap-per-day",
+        "5.25",
+        "--cap-per-30-days",
+        "50",
+        "--reserved-cost",
+        "0.000001",
+        "--operations",
+        "openai/responses,mistral/ocr",
+        "--models",
+        "openai/example-model",
+        "--unpriced-models",
+        "allowed",
+      ],
+      store,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(store.appKeyLimits(id)).toEqual({
+      safetyCapPerDayMicroUsd: 5_250_000,
+      safetyCapPer30DaysMicroUsd: 50_000_000,
+      reservedCostPerCallMicroUsd: 1,
+      operations: ["openai/responses", "mistral/ocr"],
+      models: ["openai/example-model"],
+      allowUnpricedModels: true,
+    });
+    expect(result.output).toContain(
+      "  operations: openai/responses, mistral/ocr",
+    );
+  });
+
+  it("changes only what it is given, and goes back to every operation and model with all", () => {
+    const id = addedId();
+    runKeyCommand(["limits", String(id), "--operations", "mistral/ocr"], store);
+    runKeyCommand(["limits", String(id), "--cap-per-day", "3"], store);
+    expect(store.appKeyLimits(id)).toMatchObject({
+      safetyCapPerDayMicroUsd: 3_000_000,
+      operations: ["mistral/ocr"],
+    });
+    runKeyCommand(["limits", String(id), "--operations", "all"], store);
+    expect(store.appKeyLimits(id).operations).toBeNull();
+  });
+
+  it.each([
+    [["--cap-per-day", "1.0000001"]],
+    [["--cap-per-day", "-1"]],
+    [["--cap-per-day", "300"]],
+    [["--operations", "openai/files"]],
+    [["--models", "example-model"]],
+    [["--unpriced-models", "maybe"]],
+    [["--colour", "blue"]],
+    [["--cap-per-day"]],
+  ])("refuses %j, changing nothing", (options) => {
+    const id = addedId();
+    const result = runKeyCommand(["limits", String(id), ...options], store);
+    expect(result.exitCode).toBe(1);
+    expect(store.appKeyLimits(id)).toEqual(DEFAULT_APP_KEY_LIMITS);
+    expect(logs.filter((line) => line.msg === "app key limits set")).toEqual(
+      [],
+    );
+  });
+
+  it("fails on a revoked or unknown key", () => {
+    const id = addedId();
+    runKeyCommand(["revoke", String(id)], store);
+    expect(runKeyCommand(["limits", String(id)], store).exitCode).toBe(1);
+    expect(
+      runKeyCommand(["limits", "999", "--cap-per-day", "1"], store).exitCode,
+    ).toBe(1);
+  });
+
+  it("logs the limits it sets, with the key id and the app", () => {
+    const id = addedId();
+    runKeyCommand(
+      ["limits", String(id), "--models", "openai/a-model,openai/b-model"],
+      store,
+    );
+    expect(logs.at(-1)).toEqual({
+      level: "info",
+      msg: "app key limits set",
+      keyId: id,
+      app: "sample-app",
+      origin: "cli",
+      safetyCapPerDayMicroUsd: 20_000_000,
+      safetyCapPer30DaysMicroUsd: 200_000_000,
+      reservedCostPerCallMicroUsd: 1_000_000,
+      operations: null,
+      models: "openai/a-model,openai/b-model",
+      allowUnpricedModels: false,
+    });
   });
 });
 

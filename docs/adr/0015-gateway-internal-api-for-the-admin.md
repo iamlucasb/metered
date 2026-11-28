@@ -62,7 +62,11 @@ cannot be replayed.
 - The admin is down or wrong: the gateway relays as before (ADR 0001). The
   gateway is down: the admin shows that it cannot read it.
 - Rotating the admin's key pair means setting both variables and restarting
-  both services; there is one key id, `admin`.
+  both services; there is one key id, `admin`. Since ADR 0025, the gateway
+  accepts two admin public keys during the switch.
+- Since ADR 0026, the signature also covers the host and port and carries
+  the tag `metered-internal`, `admin` is never an app's name, and the
+  gateway keeps accepted nonces in its SQLite file across restarts.
 - Settles ADR 0007's open question on how the admin reads usage. Retention
   of usage records stays open.
 - Since ADR 0019, the admin also reads the consumption reports, sends back

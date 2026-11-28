@@ -21,8 +21,8 @@ Phase 1: the gateway relays OpenAI Responses and embeddings, Gemini
 `generateContent` (mapped to Vertex AI) and Mistral OCR and embeddings, and
 meters each call. See [`apps/gateway/README.md`](apps/gateway/README.md) to
 run it, and [`docs/runbook.md`](docs/runbook.md) to deploy, back up and
-upgrade it. Not yet in the gateway: routes allowed per key and the safety
-cap (ADR 0006, ADR 0014).
+upgrade it. Each app key carries safety caps and the operations and
+models it may use (ADR 0024).
 
 Phase 2: the admin signs in with passkeys and shows usage, app keys, the
 price list (read-only) and the audit log, reading the gateway through its
@@ -51,7 +51,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md). Decisions: [`docs/adr/`](docs/adr/).
 ## Development
 
 ```sh
-bun install --frozen-lockfile
+bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run dev      # gateway, fake providers and admin, with fictitious data
 ```
@@ -95,14 +95,11 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   toward the copy ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
 - **An expensive copy alert**: a mail when a copy costs more than expected
   is not built.
-- **Safety cap** unit and window, and **routes and models per key**, not
-  enforced in phase 1 ([ADR 0006](docs/adr/0006-fixed-app-key-on-the-internal-network.md),
-  [ADR 0014](docs/adr/0014-app-keys-before-the-admin.md)); they are a
-  condition of the fixed app key
-  ([ADR 0023](docs/adr/0023-security-deviations-for-a-single-operator.md)).
-  Whether a model missing from the price list is refused rather than
-  relayed without a cost
-  ([ADR 0011](docs/adr/0011-own-price-list-cost-in-micro-dollars.md)).
+- **App key limits in the admin**: the gateway serves each key's safety
+  caps and allowed operations and models on its internal API
+  (`GET`/`PUT /v1/app-keys/{id}/limits`), and `key:limits` sets them; the
+  admin has no screen for them yet, nor a mail when a cap is reached
+  ([ADR 0024](docs/adr/0024-safety-caps-and-allowed-operations-and-models-per-app-key.md)).
 - **Provider-side storage**: whether the gateway refuses OpenAI Responses
   calls that do not set `store: false`
   ([ADR 0005](docs/adr/0005-no-content-kept.md)).
@@ -113,12 +110,12 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   by one limited to enrolling a passkey, recovery from the console, the
   private network's identity header as a required check
   ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)).
-- **Signed requests**: a tag and the authority in what the signature
-  covers, `admin` reserved as an app name, two admin keys accepted during a
-  rotation, the rate limit applied after the signature
+- **Signed requests**: the internal API's rate limit applied after the
+  signature rather than to all callers together
   ([ADR 0015](docs/adr/0015-gateway-internal-api-for-the-admin.md)).
-- **Secrets as files** rather than environment variables, out of reach of
-  `docker inspect`.
+- **The admin's secrets as files**: the gateway reads its secrets from
+  `_FILE` variables; the admin (its signing key, the SMTP password) does
+  not yet ([ADR 0025](docs/adr/0025-secrets-from-files-and-rotation.md)).
 - **Anchoring the audit log's head** off the server
   ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)).
 - **Package names.** The workspace packages are named `@metered/*` and
