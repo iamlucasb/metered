@@ -23,6 +23,16 @@ export const INTERNAL_API_PATHS = {
   revokeAppKey: (id: number) => `/v1/app-keys/${id}/revoke`,
   /** GET: the price list the gateway prices calls with. */
   priceList: "/v1/price-list",
+  /** GET `?after=<id>`: the consumption reports after that id, oldest first. */
+  consumptionReports: "/v1/consumption-reports",
+  /** POST {@link ConsumptionDebits}: what the admin debited per report. */
+  consumptionDebits: "/v1/consumption-reports/debits",
+  /** POST {@link CreditBalances}: every app's balance, replacing the last ones. */
+  creditBalances: "/v1/credit-balances",
+  /** GET: the apps' public signing keys; POST `{ app, publicKey }`: a new one. */
+  appSigningKeys: "/v1/app-signing-keys",
+  /** POST: revokes the signing key. */
+  revokeAppSigningKey: (id: number) => `/v1/app-signing-keys/${id}/revoke`,
 } as const;
 
 /** A month, `YYYY-MM`, in UTC. */
@@ -124,3 +134,83 @@ export const newAppKeySchema = z.strictObject({
   key: z.string(),
 });
 export type NewAppKey = z.infer<typeof newAppKeySchema>;
+
+/**
+ * A consumption report as the gateway keeps it: the app's report, when it
+ * came, and the cost of the reported attempt's calls at that moment, frozen
+ * (ADR 0019).
+ */
+export const consumptionReportRecordSchema = z.strictObject({
+  id: z.number().int().positive(),
+  app: z.string(),
+  copyRef: usageRefSchema,
+  attemptRef: usageRefSchema,
+  finishedAt: z.string(),
+  reportedAt: z.string(),
+  /** The cost of the attempt's priced calls. */
+  costMicroUsd: microUsd,
+  calls: count,
+  callsWithoutPrice: count,
+});
+export type ConsumptionReportRecord = z.infer<
+  typeof consumptionReportRecordSchema
+>;
+
+export const consumptionReportPageSchema = z.strictObject({
+  reports: z.array(consumptionReportRecordSchema),
+  /** More reports follow the last one. */
+  more: z.boolean(),
+});
+export type ConsumptionReportPage = z.infer<typeof consumptionReportPageSchema>;
+
+/** Integer hundredths of a credit. */
+const hundredths = z.number().int();
+
+/** What the admin debited for each report, for the apps' statements. */
+export const consumptionDebitsSchema = z.strictObject({
+  debits: z
+    .array(
+      z.strictObject({
+        reportId: z.number().int().positive(),
+        debitedHundredths: hundredths.nonnegative(),
+        refunded: z.boolean(),
+      }),
+    )
+    .max(1000),
+});
+export type ConsumptionDebits = z.infer<typeof consumptionDebitsSchema>;
+
+/**
+ * Each app's credit balance, the balance of the client it belongs to,
+ * computed by the admin at `asOf`. An app left out has no balance.
+ */
+export const creditBalancesSchema = z.strictObject({
+  asOf: z.iso.datetime(),
+  balances: z
+    .array(
+      z.strictObject({
+        app: appNameSchema,
+        balanceHundredths: hundredths,
+        lowBalanceThresholdHundredths: hundredths.nonnegative(),
+      }),
+    )
+    .max(1000),
+});
+export type CreditBalances = z.infer<typeof creditBalancesSchema>;
+
+/** An app's public signing key: what checks its consumption requests. */
+export const appSigningKeyListingSchema = z.strictObject({
+  id: z.number().int().positive(),
+  app: z.string(),
+  /** Base64url SPKI DER of an Ed25519 public key. */
+  publicKey: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().nullable(),
+});
+export type AppSigningKeyListing = z.infer<typeof appSigningKeyListingSchema>;
+export const appSigningKeyListingsSchema = z.array(appSigningKeyListingSchema);
+
+export const newAppSigningKeyRequestSchema = z.strictObject({
+  app: appNameSchema,
+  publicKey: z.string().regex(/^[A-Za-z0-9_-]{40,120}$/),
+});

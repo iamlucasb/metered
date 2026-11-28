@@ -13,17 +13,22 @@ import {
 // Message Signatures (RFC 9421) with a content digest (RFC 9530): one
 // signature, `sig1`, over the method, the path, the query and the digest of
 // the body, valid 60 seconds, with a nonce that the verifier refuses twice.
-// The signer holds the private key; the verifier only the public key.
+// The signer holds the private key; the verifier only the public key. The
+// key id names the signer: `admin` for the admin, the app's name for a
+// consuming app.
 
 /** The key id of the admin's signing key. */
 export const ADMIN_KEY_ID = "admin";
+
+/** A key id: `admin`, or an app name (a lowercase slug). */
+const KEY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const VALIDITY_SECONDS = 60;
 /** How far ahead of the verifier's clock a signature may be created. */
 const CLOCK_SKEW_SECONDS = 5;
 const COMPONENTS = '("@method" "@path" "@query" "content-digest")';
 const SIGNATURE_INPUT =
-  /^sig1=\("@method" "@path" "@query" "content-digest"\);created=(\d{1,12});expires=(\d{1,12});nonce="([A-Za-z0-9_-]{22,64})";keyid="admin";alg="ed25519"$/;
+  /^sig1=\("@method" "@path" "@query" "content-digest"\);created=(\d{1,12});expires=(\d{1,12});nonce="([A-Za-z0-9_-]{22,64})";keyid="([a-z0-9][a-z0-9-]{0,62})";alg="ed25519"$/;
 const SIGNATURE = /^sig1=:([A-Za-z0-9+/]{86}==):$/;
 
 /** What a request signature covers. */
@@ -39,7 +44,7 @@ export type RequestSigner = {
 };
 
 export type SignedRequestCheck =
-  | { readonly ok: true; readonly body: Uint8Array }
+  | { readonly ok: true; readonly body: Uint8Array; readonly keyId: string }
   | { readonly ok: false; readonly reason: string };
 
 export type SignedRequestVerifier = {
@@ -84,8 +89,12 @@ function signatureBase(
   );
 }
 
-function signatureParams(created: number, nonce: string): string {
-  return `${COMPONENTS};created=${created};expires=${created + VALIDITY_SECONDS};nonce="${nonce}";keyid="${ADMIN_KEY_ID}";alg="ed25519"`;
+function signatureParams(
+  created: number,
+  nonce: string,
+  keyId: string,
+): string {
+  return `${COMPONENTS};created=${created};expires=${created + VALIDITY_SECONDS};nonce="${nonce}";keyid="${keyId}";alg="ed25519"`;
 }
 
 function ed25519Key(
@@ -102,8 +111,15 @@ function ed25519Key(
   throw new Error(`not an Ed25519 ${kind} key`);
 }
 
-/** A signer from a base64url PKCS #8 Ed25519 private key. */
-export function readRequestSigner(privateKey: string): RequestSigner {
+/**
+ * A signer from a base64url PKCS #8 Ed25519 private key, signing as
+ * `keyId`: the admin by default, or a consuming app by its name.
+ */
+export function readRequestSigner(
+  privateKey: string,
+  keyId: string = ADMIN_KEY_ID,
+): RequestSigner {
+  if (!KEY_ID.test(keyId)) throw new Error("not a valid key id");
   const key = ed25519Key(
     privateKey,
     (der) => createPrivateKey({ key: der, format: "der", type: "pkcs8" }),
@@ -115,6 +131,7 @@ export function readRequestSigner(privateKey: string): RequestSigner {
       const params = signatureParams(
         Math.floor(nowMs / 1000),
         randomBytes(16).toString("base64url"),
+        keyId,
       );
       const base = signatureBase(
         parts.method,
@@ -131,20 +148,41 @@ export function readRequestSigner(privateKey: string): RequestSigner {
   };
 }
 
-/**
- * A verifier from a base64url SPKI Ed25519 public key. It remembers the
- * nonces of the signatures it accepted until they expire, so a request
- * cannot be replayed.
- */
-export function createSignedRequestVerifier(
-  publicKey: string,
-  nowMs: () => number = Date.now,
-): SignedRequestVerifier {
-  const key = ed25519Key(
-    publicKey,
+function publicKeyOf(encoded: string): KeyObject {
+  return ed25519Key(
+    encoded,
     (der) => createPublicKey({ key: der, format: "der", type: "spki" }),
     "public",
   );
+}
+
+/**
+ * A verifier of signed requests. `publicKeys`: the admin's base64url SPKI
+ * Ed25519 public key, accepted under the key id `admin` only; or a lookup
+ * of the public keys of a key id (an app's active keys, several during a
+ * rotation). It remembers the nonces of the signatures it accepted until
+ * they expire, so a request cannot be replayed.
+ */
+export function createSignedRequestVerifier(
+  publicKeys: string | ((keyId: string) => readonly string[]),
+  nowMs: () => number = Date.now,
+): SignedRequestVerifier {
+  const adminKey =
+    typeof publicKeys === "string" ? publicKeyOf(publicKeys) : null;
+  const keysOf = (keyId: string): KeyObject[] => {
+    if (typeof publicKeys === "string") {
+      return keyId === ADMIN_KEY_ID && adminKey !== null ? [adminKey] : [];
+    }
+    const keys: KeyObject[] = [];
+    for (const encoded of publicKeys(keyId)) {
+      try {
+        keys.push(publicKeyOf(encoded));
+      } catch {
+        // A stored key that does not read is no key.
+      }
+    }
+    return keys;
+  };
   /** Accepted nonces and when their signature expires, in seconds. */
   const seenNonces = new Map<string, number>();
 
@@ -164,6 +202,7 @@ export function createSignedRequestVerifier(
       const created = Number(params[1]);
       const expires = Number(params[2]);
       const nonce = params[3] ?? "";
+      const keyId = params[4] ?? "";
       if (expires - created !== VALIDITY_SECONDS) {
         return { ok: false, reason: "unexpected signature parameters" };
       }
@@ -172,6 +211,8 @@ export function createSignedRequestVerifier(
         return { ok: false, reason: "signature not yet valid" };
       }
       if (expires < now) return { ok: false, reason: "signature expired" };
+      const keys = keysOf(keyId);
+      if (keys.length === 0) return { ok: false, reason: "unknown key" };
 
       const body = new Uint8Array(await request.arrayBuffer());
       const base = signatureBase(
@@ -180,7 +221,8 @@ export function createSignedRequestVerifier(
         digest,
         input.slice("sig1=".length),
       );
-      if (!verify(null, base, key, Buffer.from(signatureBytes, "base64"))) {
+      const signed = Buffer.from(signatureBytes, "base64");
+      if (!keys.some((key) => verify(null, base, key, signed))) {
         return { ok: false, reason: "bad signature" };
       }
       if (digest !== contentDigest(body)) {
@@ -191,7 +233,7 @@ export function createSignedRequestVerifier(
       }
       if (seenNonces.has(nonce)) return { ok: false, reason: "replayed nonce" };
       seenNonces.set(nonce, expires);
-      return { ok: true, body };
+      return { ok: true, body, keyId };
     },
   };
 }
