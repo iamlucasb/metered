@@ -1,0 +1,41 @@
+name: Stack test
+
+# The whole platform as it is deployed, from this commit's images, with fake
+# providers and throwaway keys (deploy/test/stack-test.ts): on demand, on a
+# version tag, and on the pull requests that change the deployment. Actions
+# are pinned by commit SHA, their version in a comment.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "apps/*/Dockerfile"
+      - ".github/workflows/stack-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stack-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # No dependency's lifecycle script runs in CI.
+      - run: bun install --frozen-lockfile --ignore-scripts
+      # The runner's Chrome holds the operator's passkey, in a virtual
+      # authenticator.
+      - run: bun run test:stack
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
