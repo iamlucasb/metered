@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Restores a backup made by deploy/backup.sh into a new SQLite file, and
+# checks it: integrity, the gateway's tables, their row counts. It never
+# overwrites a file: to put a backup back under a gateway, stop the gateway
+# first and follow docs/runbook.md, "Restoring a backup".
+#
+#   restore.sh <backup.sqlite.age> <new store file>
+#
+# Needs sqlite3 and age. AGE_IDENTITY_FILE is the age private key; `-` reads
+# it from standard input, so it never touches the disk.
+set -euo pipefail
+umask 077
+
+fail() {
+  echo "restore: $*" >&2
+  exit 1
+}
+
+[ "$#" -eq 2 ] || fail "usage: restore.sh <backup.sqlite.age> <new store file>"
+backup="$1"
+target="$2"
+: "${AGE_IDENTITY_FILE:?AGE_IDENTITY_FILE: the age private key, or - for standard input}"
+[ -f "$backup" ] || fail "no such backup"
+[ ! -e "$target" ] || fail "the target exists; restore into a new file"
+command -v sqlite3 >/dev/null || fail "sqlite3 is not installed"
+command -v age >/dev/null || fail "age is not installed"
+
+partial="$target.partial"
+trap 'rm -f "$partial"' EXIT
+age --decrypt -i "$AGE_IDENTITY_FILE" -o "$partial" "$backup"
+
+check="$(sqlite3 "$partial" "PRAGMA integrity_check")"
+[ "$check" = "ok" ] || fail "the backup fails its integrity check"
+tables="$(sqlite3 "$partial" "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('app_keys', 'usage_records')")"
+[ "$tables" = "2" ] || fail "the backup is not a gateway store"
+
+mv "$partial" "$target"
+# Counts only: never a row.
+sqlite3 "$target" "SELECT 'app keys: ' || count(*) FROM app_keys" \
+  "SELECT 'usage records: ' || count(*) FROM usage_records" \
+  "SELECT 'last usage record: ' || coalesce(max(at), 'none') FROM usage_records"
