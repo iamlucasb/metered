@@ -71,10 +71,11 @@ class Browser {
       json?: unknown;
       form?: Record<string, string>;
       origin?: string | null;
+      headers?: Record<string, string>;
     } = {},
   ): Promise<Response> {
     const method = init.method ?? ((init.json ?? init.form) ? "POST" : "GET");
-    const headers = new Headers();
+    const headers = new Headers(init.headers);
     if (this.cookie !== null) headers.set("cookie", `${COOKIE}=${this.cookie}`);
     if (method !== "GET" && init.origin !== null) {
       headers.set("origin", init.origin ?? ORIGIN);
@@ -237,6 +238,28 @@ describe("admin: security of every response", () => {
     expect(
       (await browser.request("/sign-in/options", { json: {} })).status,
     ).toBe(200);
+  });
+});
+
+describe("admin: limits", () => {
+  it("counts the sign-in requests per private network user when the network names one", async () => {
+    await signedInBrowser();
+    const browser = new Browser();
+    const asUser = (login: string) =>
+      browser.request("/sign-in/options", {
+        json: {},
+        headers: { "tailscale-user-login": login },
+      });
+    for (let i = 0; i < 10; i += 1) await asUser("someone@example.test");
+    expect((await asUser("someone@example.test")).status).toBe(429);
+    expect((await asUser("operator@example.test")).status).toBe(200);
+  });
+
+  it("refuses a request body over 64 KiB with 413", async () => {
+    const response = await new Browser().request("/sign-in/recovery-code", {
+      form: { code: "x".repeat(64 * 1024 + 1) },
+    });
+    expect(response.status).toBe(413);
   });
 });
 
@@ -408,6 +431,30 @@ describe("admin: app keys", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/reauth?next=%2Fkeys");
     expect(gateway.keys).toHaveLength(1);
+  });
+
+  it.each([
+    ["//3232235777"],
+    ["//intranet-host/keys"],
+    ["//admin.example.test/keys"],
+    ["/\\example.test"],
+    ["https://example.test/"],
+    ["/keys?x=1"],
+  ])(
+    "sends back only to a page of the admin after a passkey check, not to %s",
+    async (next) => {
+      const browser = await signedInBrowser();
+      const page = await browser.page(
+        `/reauth?next=${encodeURIComponent(next)}`,
+      );
+      expect(page).toContain('data-next="/"');
+    },
+  );
+
+  it("sends back to the page asked for after a passkey check", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/reauth?next=%2Fkeys");
+    expect(page).toContain('data-next="/keys"');
   });
 
   it("creates the key once the passkey check is renewed", async () => {
