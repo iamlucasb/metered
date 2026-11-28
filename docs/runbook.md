@@ -42,17 +42,20 @@ New GHCR packages are private. Either make the package
 registry with a `read:packages` token in Dokploy (Settings, Registry).
 
 Pin the image by digest, never by a moving tag. Read the digest of a tag
-and check its signature, from any machine with
+(`docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway:main`, the
+package page on GitHub, or the `publish` job's log), then check its
+signature from any machine with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```sh
-cosign verify ghcr.io/<owner>/metered-gateway:main \
+cosign verify ghcr.io/<owner>/metered-gateway@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/<owner>/metered/\.github/workflows/images\.yml@refs/(heads/main|tags/v.+)$'
 ```
 
-The output names the signed digest (`sha256:…`). The provenance and the
-SBOM: `docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
+It succeeds only for an image signed by this repository's workflow, on
+`main` or a version tag. The provenance and the SBOM:
+`docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
 (or `.SBOM`).
 
 ### 2. Prepare the host files
