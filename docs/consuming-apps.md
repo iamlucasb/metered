@@ -104,6 +104,12 @@ Idempotency-Key: <copyRef>
   same receipt: retry freely on a timeout or a `5xx`.
 - **`409 idempotency_key_reused`**: the copy was reported already with
   another attempt or time. Do not retry; it is a bug in the app.
+- **`422 attempt_without_calls`**: the gateway has no call of that attempt
+  (a wrong attempt ref, or calls sent on a direct route). Nothing is
+  recorded; do not retry the same report.
+- A copy with calls of unknown cost (a model missing from the operator's
+  price list) is recorded but waits in the admin: its statement line stays
+  `null` until the operator decides.
 - The debit is the real cost of the **reported attempt's calls ended before
   the report**, priced by the operator. Earlier attempts and copies never
   reported (failed in the app) are not debited.

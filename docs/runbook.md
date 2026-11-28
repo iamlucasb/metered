@@ -485,9 +485,16 @@ references.
    real cost in euros and credits, exportable as TSV; « Clients » shows the
    margin of the month.
 
+Copies « au coût incomplet » on a client's page: some of their calls used
+a model missing from the price list. Add the model to the price list (the
+next copies are priced), then either « Débiter au coût connu » (the unknown
+part stays your cost) or leave them waiting.
+
 `ledger sync failed` in the admin's logs: the admin could not read or
 write the gateway's internal API; debits wait and the apps keep the last
-balance. `mail not sent` with a code: the SMTP server refused or was out of
+balance. `debits refused by the gateway`: the gateway already holds other
+amounts for some reports (one side restored from a backup, most likely);
+nothing was overwritten, compare the two stores before going on. `mail not sent` with a code: the SMTP server refused or was out of
 reach; the reminder is retried every 30 seconds.
 
 ### Rotating the admin's key pair

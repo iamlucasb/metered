@@ -19,7 +19,8 @@ pulls**:
    finishedAt }` with `Idempotency-Key: <copyRef>`. The gateway records the
    report once per app and copy ref, and **freezes the cost** of the
    reported attempt's calls at that moment. The same report again gets the
-   same answer; the same copy with another attempt or time gets `409`.
+   same answer; the same copy with another attempt or time gets `409`; an
+   attempt with no call at all gets `422` and is not recorded.
 2. Every 30 seconds, and after each change in the admin, the admin reads
    the new reports through the gateway's signed internal API (ADR 0015),
    writes one debit per copy in its ledger, and sends back each report's
@@ -27,6 +28,11 @@ pulls**:
 3. The gateway keeps the last balances and serves `GET /v1/balance` (with
    the time the admin computed it, `asOf`, and the reports not debited yet)
    and `GET /v1/statement?month=` (the month's reports and their debits).
+   It never lets a set of balances replace a newer one: balances whose
+   `asOf` is not later than the last ones are refused (`409`), so a delayed
+   or replayed send cannot bring an old balance back. A debit is written
+   once per report: another amount for the same report is refused, and a
+   refund is never undone.
 
 Every request of the app carries its app key **and** an Ed25519 signature
 by the app's own key, under the app's name as key id (HTTP Message
@@ -49,6 +55,15 @@ What a debit covers:
 - **A report whose app has no client, or that has no price in force at its
   time** (ADR 0018), waits; the admin shows it and debits it once it can,
   at the price of its time.
+- **No silent zero.** An attempt without any call is refused at the report
+  (`422 attempt_without_calls`): there is nothing to debit, and the most
+  likely cause is a wrong attempt ref, which the app must see at once. A
+  report with calls whose cost is unknown (a model missing from the price
+  list) is recorded but **not debited**: the admin shows it as waiting, and
+  the operator either completes the price list for the next copies and
+  accepts to debit these at their known cost (the unknown part stays the
+  operator's), or leaves them waiting. Refusing it instead would leave the
+  app retrying a report it cannot fix, since the cost is frozen.
 
 The app keeps the blocking threshold (it refuses new copies below it) and a
 local copy of the balance. The balance it reads is the admin's last one;
@@ -57,6 +72,11 @@ for an app is in [`docs/consuming-apps.md`](../consuming-apps.md).
 
 ## Considered options
 
+- **Computing the cost at the debit**, after a delay longer than the
+  gateway's timeout, rather than at the report. It would catch a call still
+  running at the report, but a debit would move after the app got its
+  receipt; the app reports once its attempt has ended, and a late call
+  stays the operator's cost.
 - **The app reports to the admin.** The admin would have to be reachable
   from the apps' network, or the gateway would forward to it: a new path
   into the admin, and a report would fail whenever the admin is down.
@@ -76,4 +96,5 @@ for an app is in [`docs/consuming-apps.md`](../consuming-apps.md).
 - The internal API grows: consumption reports (read), debits and balances
   (written by the admin), the apps' signing keys.
 - The consumption routes answer only with refs, times and amounts; they log
-  a `consumption reported` line with the app, the refs and the cost.
+  a `consumption reported` line with the app, the refs and the cost. They
+  read at most 16 KiB of body, whatever length the request states.

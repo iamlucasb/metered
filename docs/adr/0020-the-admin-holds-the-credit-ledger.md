@@ -30,6 +30,10 @@ ADR 0019).
   log (ADR 0017) in the same transaction: by the operator, or by the admin
   itself for debits and reminders. Every change by the operator needs a
   passkey check younger than 15 minutes (ADR 0016).
+- **A ceiling per movement.** One grant, adjustment or credit note moves at
+  most `MAX_MOVEMENT_CREDITS` credits (10 000 by default, either way); a
+  larger one is refused, against a typo or a hijacked session. Debits and
+  refunds follow from real costs and are not capped.
 - **Invoices are references.** metered never issues an invoice: in France
   invoices go through a certified e-invoicing platform (numbering, legal
   mentions, Factur-X, archiving). The admin keeps the platform's number,
