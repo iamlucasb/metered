@@ -228,7 +228,10 @@ describe("createActivePricer", () => {
     const active = createActivePricer(listOf("test-1", 1));
     const million = usage({ inputTokens: 1_000_000 });
     expect(active.costOf("openai", "text-model-a", million)).toBe(1_000_000);
+    active.activate({ ...listOf("test-empty", 2), models: [] });
+    expect(active.hasPrice("openai", "text-model-a")).toBe(false);
     active.activate(listOf("test-2", 2));
+    expect(active.hasPrice("openai", "text-model-a")).toBe(true);
     expect(active.version).toBe("test-2");
     expect(active.priceList.version).toBe("test-2");
     expect(active.costOf("openai", "text-model-a", million)).toBe(2_000_000);

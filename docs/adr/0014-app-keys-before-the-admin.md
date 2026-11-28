@@ -38,3 +38,6 @@ bun run key:revoke <id>
 Since phase 2, the admin also creates, lists and revokes app keys, through
 the gateway's internal API (ADR 0015), after a recent passkey check
 (ADR 0016). The command stays, for the console.
+
+Since ADR 0024, each key carries safety caps and the operations and models
+it may use, set with `key:limits` or through the internal API.

@@ -13,9 +13,11 @@ export {
   statementSchema,
 } from "./consumption-api";
 export {
+  type AppKeyLimits,
   type AppKeyListing,
   type AppModelUsage,
   type AppSigningKeyListing,
+  appKeyLimitsSchema,
   appKeyListingSchema,
   appKeyListingsSchema,
   appModelUsageSchema,
@@ -34,6 +36,7 @@ export {
   copyUsageListSchema,
   copyUsageSchema,
   creditBalancesSchema,
+  DEFAULT_APP_KEY_LIMITS,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthSchema,
@@ -42,6 +45,9 @@ export {
   newAppKeyRequestSchema,
   newAppKeySchema,
   newAppSigningKeyRequestSchema,
+  PROVIDER_OPERATIONS,
+  type ProviderOperation,
+  providerModelSchema,
   refSearchSchema,
   type UsageDay,
   type UsageMonth,
@@ -62,13 +68,17 @@ export {
 } from "./price-list";
 export {
   ADMIN_KEY_ID,
+  createMemorySignatureNonces,
   createSignedRequestVerifier,
   generateRequestSigningKeys,
   type RequestSigner,
   readRequestSigner,
+  SIGNATURE_TAGS,
+  type SignatureNonces,
   type SignedRequestCheck,
   type SignedRequestParts,
   type SignedRequestVerifier,
+  type SignedRequestVerifierOptions,
 } from "./signed-request";
 export {
   INTERNAL_USAGE_REF,

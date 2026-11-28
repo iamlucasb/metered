@@ -1,19 +1,22 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import type {
-  AppModelUsage,
-  AppSigningKeyListing,
-  ConsumptionDebits,
-  ConsumptionReceipt,
-  ConsumptionReport,
-  ConsumptionReportPage,
-  CopyUsageList,
-  CreditBalance,
-  CreditBalances,
-  Provider,
-  Statement,
-  UsageDay,
-  UsageMonth,
+import {
+  type AppKeyLimits,
+  type AppModelUsage,
+  type AppSigningKeyListing,
+  appKeyLimitsSchema,
+  type ConsumptionDebits,
+  type ConsumptionReceipt,
+  type ConsumptionReport,
+  type ConsumptionReportPage,
+  type CopyUsageList,
+  type CreditBalance,
+  type CreditBalances,
+  DEFAULT_APP_KEY_LIMITS,
+  type Provider,
+  type Statement,
+  type UsageDay,
+  type UsageMonth,
 } from "@metered/protocol";
 import type { Usage } from "./pricing";
 
@@ -110,6 +113,25 @@ export type Store = {
   revokeAppKey(id: number): boolean;
   /** The owner of an active key, or null. Compares hashes in constant time. */
   appOfKey(key: string): KeyOwner | null;
+  /** A key's limits: its own, or the defaults if it was never given any. */
+  appKeyLimits(keyId: number): AppKeyLimits;
+  /** Replaces the limits of an active key; false when no active key has this id. */
+  setAppKeyLimits(keyId: number, limits: AppKeyLimits): boolean;
+  /**
+   * The cost of a key's calls over the last 24 hours and the last 30 days
+   * before `nowMs`, a call without a cost counted at `reservedCostMicroUsd`.
+   */
+  keySpend(
+    keyId: number,
+    nowMs: number,
+    reservedCostMicroUsd: number,
+  ): { readonly lastDayMicroUsd: number; readonly last30DaysMicroUsd: number };
+  /**
+   * Records the nonce of an accepted signature until `expiresAt` (seconds);
+   * false when it was recorded already. Kept in the file, it survives a
+   * restart. Expired nonces are forgotten.
+   */
+  claimSignatureNonce(nonce: string, expiresAt: number, now: number): boolean;
   recordUsage(record: UsageRecord): void;
   /** The usage records, oldest first. */
   usageRecords(): UsageRecord[];
@@ -214,6 +236,22 @@ CREATE TABLE IF NOT EXISTS usage_records (
 CREATE INDEX IF NOT EXISTS usage_records_by_attempt
   ON usage_records (copy_ref, attempt_ref);
 CREATE INDEX IF NOT EXISTS usage_records_by_time ON usage_records (at);
+CREATE INDEX IF NOT EXISTS usage_records_by_key_time
+  ON usage_records (key_id, at, cost_micro_usd);
+CREATE TABLE IF NOT EXISTS app_key_limits (
+  key_id INTEGER PRIMARY KEY REFERENCES app_keys (id),
+  safety_cap_per_day_micro_usd INTEGER NOT NULL,
+  safety_cap_per_30_days_micro_usd INTEGER NOT NULL,
+  reserved_cost_per_call_micro_usd INTEGER NOT NULL,
+  operations TEXT,
+  models TEXT,
+  allow_unpriced_models INTEGER NOT NULL CHECK (allow_unpriced_models IN (0, 1)),
+  set_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS signature_nonces (
+  nonce TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS app_signing_keys (
   id INTEGER PRIMARY KEY,
   app TEXT NOT NULL,
@@ -248,6 +286,17 @@ CREATE TABLE IF NOT EXISTS credit_balances_as_of (
   as_of TEXT NOT NULL
 ) STRICT;
 `;
+
+type AppKeyLimitsRow = {
+  safety_cap_per_day_micro_usd: number;
+  safety_cap_per_30_days_micro_usd: number;
+  reserved_cost_per_call_micro_usd: number;
+  operations: string | null;
+  models: string | null;
+  allow_unpriced_models: number;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 type ReportRow = {
   id: number;
@@ -347,6 +396,47 @@ export function openStore(path: string): Store {
        $operation, $model, $status, $outcome, $duration_ms, $input_tokens,
        $cached_input_tokens, $cache_write_tokens, $output_tokens, $units,
        $usage_unknown, $cost_micro_usd, $price_list_version)`,
+  );
+
+  const limitsOf = db.query<AppKeyLimitsRow, [number]>(
+    "SELECT * FROM app_key_limits WHERE key_id = ?",
+  );
+  const upsertLimits = db.query(
+    `INSERT INTO app_key_limits (key_id, safety_cap_per_day_micro_usd,
+       safety_cap_per_30_days_micro_usd, reserved_cost_per_call_micro_usd,
+       operations, models, allow_unpriced_models, set_at)
+     SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM app_keys
+     WHERE id = ?1 AND revoked_at IS NULL
+     ON CONFLICT (key_id) DO UPDATE SET
+       safety_cap_per_day_micro_usd = excluded.safety_cap_per_day_micro_usd,
+       safety_cap_per_30_days_micro_usd = excluded.safety_cap_per_30_days_micro_usd,
+       reserved_cost_per_call_micro_usd = excluded.reserved_cost_per_call_micro_usd,
+       operations = excluded.operations,
+       models = excluded.models,
+       allow_unpriced_models = excluded.allow_unpriced_models,
+       set_at = excluded.set_at`,
+  );
+  const spendOfKey = db.query<
+    { last_day: number; last_30_days: number },
+    [number, string, string, number]
+  >(
+    `SELECT
+       COALESCE(SUM(CASE WHEN at >= ?2 THEN COALESCE(cost_micro_usd, ?4) END), 0)
+         AS last_day,
+       COALESCE(SUM(COALESCE(cost_micro_usd, ?4)), 0) AS last_30_days
+     FROM usage_records WHERE key_id = ?1 AND at >= ?3`,
+  );
+  const forgetExpiredNonces = db.query(
+    "DELETE FROM signature_nonces WHERE expires_at < ?",
+  );
+  const insertNonce = db.query(
+    "INSERT INTO signature_nonces (nonce, expires_at) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING",
+  );
+  const claimNonce = db.transaction(
+    (nonce: string, expiresAt: number, now: number): boolean => {
+      forgetExpiredNonces.run(now);
+      return insertNonce.run(nonce, expiresAt).changes === 1;
+    },
   );
 
   const reportOf = db.query<ReportRow, [string, string]>(
@@ -516,6 +606,47 @@ export function openStore(path: string): Store {
         }
       }
       return owner;
+    },
+    appKeyLimits(keyId) {
+      const row = limitsOf.get(keyId);
+      if (row === null) return DEFAULT_APP_KEY_LIMITS;
+      return appKeyLimitsSchema.parse({
+        safetyCapPerDayMicroUsd: row.safety_cap_per_day_micro_usd,
+        safetyCapPer30DaysMicroUsd: row.safety_cap_per_30_days_micro_usd,
+        reservedCostPerCallMicroUsd: row.reserved_cost_per_call_micro_usd,
+        operations: row.operations === null ? null : JSON.parse(row.operations),
+        models: row.models === null ? null : JSON.parse(row.models),
+        allowUnpricedModels: row.allow_unpriced_models === 1,
+      });
+    },
+    setAppKeyLimits(keyId, limits) {
+      return (
+        upsertLimits.run(
+          keyId,
+          limits.safetyCapPerDayMicroUsd,
+          limits.safetyCapPer30DaysMicroUsd,
+          limits.reservedCostPerCallMicroUsd,
+          limits.operations === null ? null : JSON.stringify(limits.operations),
+          limits.models === null ? null : JSON.stringify(limits.models),
+          limits.allowUnpricedModels ? 1 : 0,
+          new Date().toISOString(),
+        ).changes === 1
+      );
+    },
+    keySpend(keyId, nowMs, reservedCostMicroUsd) {
+      const row = spendOfKey.get(
+        keyId,
+        new Date(nowMs - DAY_MS).toISOString(),
+        new Date(nowMs - 30 * DAY_MS).toISOString(),
+        reservedCostMicroUsd,
+      );
+      return {
+        lastDayMicroUsd: row?.last_day ?? 0,
+        last30DaysMicroUsd: row?.last_30_days ?? 0,
+      };
+    },
+    claimSignatureNonce(nonce, expiresAt, now) {
+      return claimNonce.immediate(nonce, expiresAt, now);
     },
     recordUsage(record) {
       insertUsage.run({

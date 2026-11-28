@@ -37,6 +37,8 @@ export type Pricer = {
    * costs are rounded to the nearest micro-dollar, half up.
    */
   costOf(provider: Provider, model: string | null, usage: Usage): number | null;
+  /** Whether the price list holds the model, by its id or an alias. */
+  hasPrice(provider: Provider, model: string): boolean;
 };
 
 type MicroTokenPrices = {
@@ -127,6 +129,9 @@ export function createPricer(list: PriceList): Pricer {
         (tokenMicroTimesMillion + TOKENS_PER_PRICE / 2n) / TOKENS_PER_PRICE;
       return Number(tokenMicro + BigInt(usage.units) * price.unit);
     },
+    hasPrice(provider, model) {
+      return prices.has(`${provider}/${model}`);
+    },
   };
 }
 
@@ -152,6 +157,9 @@ export function createActivePricer(list: PriceList): ActivePricer {
     costOf(provider, model, usage) {
       return active.pricer.costOf(provider, model, usage);
     },
+    hasPrice(provider, model) {
+      return active.pricer.hasPrice(provider, model);
+    },
     activate(next) {
       active = { list: next, pricer: createPricer(next) };
     },
@@ -161,7 +169,8 @@ export function createActivePricer(list: PriceList): ActivePricer {
 /**
  * The operator's price list file, checked against the schema: the gateway
  * does not start on an invalid file. A model missing from it is not an
- * error: its calls are recorded without a cost.
+ * error: its calls are refused, unless an app key allows unpriced models,
+ * and then recorded without a cost.
  */
 export function readPriceList(path: string): PriceList {
   let value: unknown;

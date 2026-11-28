@@ -49,13 +49,16 @@ shape:
 
 ```
 Content-Digest: sha-256=:<base64 SHA-256 of the body, empty for a GET>:
-Signature-Input: sig1=("@method" "@path" "@query" "content-digest");created=<unix seconds>;expires=<created + 60>;nonce="<22 to 64 base64url chars>";keyid="<app name>";alg="ed25519"
+Signature-Input: sig1=("@method" "@authority" "@path" "@query" "content-digest");created=<unix seconds>;expires=<created + 60>;nonce="<22 to 64 base64url chars>";keyid="<app name>";alg="ed25519";tag="metered-consumption"
 Signature: sig1=:<base64 Ed25519 signature of the signature base>:
 ```
 
-The key id is the app's name, the one its app key was made for. The
-signature is valid 60 seconds (5 seconds of clock skew), and each nonce is
-accepted once: a retry is signed again. The signer of `packages/protocol`
+The key id is the app's name, the one its app key was made for (`admin` is
+never an app's name). `@authority` is the gateway's host and port as the
+app calls it, such as `metered-gateway:8080`; the tag names the
+consumption API (ADR 0026). The signature is valid 60 seconds (5 seconds
+of clock skew), and each nonce is accepted once, even after the gateway
+restarts: a retry is signed again. The signer of `packages/protocol`
 does it all:
 
 ```ts

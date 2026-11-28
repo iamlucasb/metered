@@ -1,6 +1,6 @@
 # Example only: adapt names and paths to your host. No real host, key or
-# price belongs in this file; secrets come from an env file you keep outside
-# the repository.
+# price belongs in this file; secrets come from files you keep outside the
+# repository, in ./secrets (ADR 0025).
 #
 # The consuming apps join the `ai-internal` network and set
 #   AI_GATEWAY_URL=http://gateway:8080
@@ -28,7 +28,8 @@ services:
       core:
         soft: 0
         hard: 0
-    # OPENAI_API_KEY, MISTRAL_API_KEY, GOOGLE_SERVICE_ACCOUNT_JSON…
+    # OPENAI_API_KEY_FILE=/run/secrets/metered/openai-api-key, the same for
+    # MISTRAL_API_KEY_FILE and GOOGLE_SERVICE_ACCOUNT_JSON_FILE…
     # See apps/gateway/.env.example.
     env_file: ./gateway.env
     environment:
@@ -37,6 +38,8 @@ services:
     volumes:
       - gateway-data:/data
       - ./price-list.json:/config/price-list.json:ro
+      # Readable by the group 65532 only (mode 440).
+      - ./secrets:/run/secrets/metered:ro
     networks: [ai-internal, egress]
     # No `ports:`: the gateway has no route from outside (ADR 0006).
 

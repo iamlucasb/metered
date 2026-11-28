@@ -3,13 +3,19 @@
 # compose's environment (Dokploy: the compose's "Environment" tab), never
 # from this file. See docs/runbook.md.
 #
-#   METERED_GATEWAY_IMAGE  the gateway's image, pinned by digest:
-#                          ghcr.io/<owner>/metered-gateway@sha256:<digest>
-#   METERED_ADMIN_IMAGE    the admin's image, pinned by digest:
-#                          ghcr.io/<owner>/metered-admin@sha256:<digest>
-#   GATEWAY_ENV_FILE       absolute host path of the gateway's settings and
-#                          provider secrets (apps/gateway/.env.example),
-#                          ADMIN_PUBLIC_KEY included; root-owned, mode 600
+#   METERED_GATEWAY_IMAGE  the gateway's image of a version tag, pinned by
+#                          digest: ghcr.io/<owner>/metered-gateway@sha256:<digest>
+#   METERED_ADMIN_IMAGE    the admin's image of the same version, pinned by
+#                          digest: ghcr.io/<owner>/metered-admin@sha256:<digest>
+#   GATEWAY_ENV_FILE       absolute host path of the gateway's settings
+#                          (apps/gateway/.env.example), ADMIN_PUBLIC_KEY
+#                          included, each secret named by its _FILE variable
+#                          under /run/secrets/metered; root-owned, mode 600
+#   GATEWAY_SECRETS_DIR    absolute host path of the directory of the
+#                          gateway's secret files (provider keys, service
+#                          account key); root-owned, group 65532, files of
+#                          mode 440: out of the container's environment
+#                          (ADR 0025)
 #   ADMIN_ENV_FILE         absolute host path of the admin's settings
 #                          (apps/admin/.env.example): ADMIN_ORIGIN and
 #                          ADMIN_SIGNING_KEY; root-owned, mode 600
@@ -69,6 +75,7 @@ services:
       # with deploy/backup.sh, never by copying the files.
       - gateway-data:/data
       - ${PRICE_LIST_FILE:?}:/config/price-list.json:ro
+      - ${GATEWAY_SECRETS_DIR:?}:/run/secrets/metered:ro
     networks:
       app:
         aliases: [metered-gateway]

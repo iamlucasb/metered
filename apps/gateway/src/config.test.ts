@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { generateRequestSigningKeys } from "@metered/protocol";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "./config";
 
 const serviceAccount = JSON.stringify({
@@ -107,7 +110,7 @@ describe("loadConfig", () => {
     const { publicKey } = generateRequestSigningKeys();
     expect(
       loadConfig({ ...minimal, ADMIN_PUBLIC_KEY: publicKey }).internalApi,
-    ).toEqual({ port: 8081, host: null, adminPublicKey: publicKey });
+    ).toEqual({ port: 8081, host: null, adminPublicKeys: [publicKey] });
     expect(
       loadConfig({
         ...minimal,
@@ -158,5 +161,75 @@ describe("loadConfig", () => {
         VERTEX_LOCATION: "evil.example/x",
       }),
     ).toThrow("VERTEX_LOCATION");
+  });
+
+  it("accepts two admin public keys during a rotation, and no more", () => {
+    const [first, second, third] = [1, 2, 3].map(
+      () => generateRequestSigningKeys().publicKey,
+    );
+    expect(
+      loadConfig({ ...minimal, ADMIN_PUBLIC_KEY: `${first},${second}` })
+        .internalApi?.adminPublicKeys,
+    ).toEqual([first, second]);
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ADMIN_PUBLIC_KEY: `${first},${second},${third}`,
+      }),
+    ).toThrow("ADMIN_PUBLIC_KEY");
+  });
+});
+
+describe("loadConfig, secrets from files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "metered-config-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function secretFile(name: string, content: string): string {
+    const path = join(dir, name);
+    writeFileSync(path, content);
+    return path;
+  }
+
+  it("reads each provider secret from the file its _FILE variable names, without the final newline", () => {
+    const { OPENAI_API_KEY: _key, ...withoutKey } = minimal;
+    const config = loadConfig({
+      ...withoutKey,
+      OPENAI_API_KEY_FILE: secretFile("openai", "sk-test-from-file\n"),
+      MISTRAL_API_KEY_FILE: secretFile("mistral", "test-mistral-from-file"),
+      GOOGLE_SERVICE_ACCOUNT_JSON_FILE: secretFile("account", serviceAccount),
+    });
+    expect(config.openai?.apiKey).toBe("sk-test-from-file");
+    expect(config.mistral?.apiKey).toBe("test-mistral-from-file");
+    expect(config.vertex?.project).toBe("sample-project");
+  });
+
+  it("refuses a secret set both ways", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        OPENAI_API_KEY_FILE: secretFile("both", "sk-test-other"),
+      }),
+    ).toThrow("OPENAI_API_KEY and OPENAI_API_KEY_FILE");
+  });
+
+  it("names the variable of a file it cannot read, never the path or a value", () => {
+    const path = join(dir, "missing-do-not-echo");
+    let message = "";
+    try {
+      loadConfig({ ...minimal, MISTRAL_API_KEY_FILE: path });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("MISTRAL_API_KEY_FILE: not readable");
+    expect(message).not.toContain("do-not-echo");
+  });
+
+  it("refuses an empty secret file", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        MISTRAL_API_KEY_FILE: secretFile("empty", "\n"),
+      }),
+    ).toThrow("MISTRAL_API_KEY_FILE: empty");
   });
 });

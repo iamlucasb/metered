@@ -19,12 +19,15 @@ for real.
 The provider keys, the service account key and the admin's signing key are
 files on the host, not keys in an HSM or a vault (ASVS 13.3.3).
 
-Compensations: root-owned files of mode 600, given to the containers at
-start and never in the repository or an image; startup errors name a
-variable, never its value; every app key added or revoked is logged by the
+Compensations: root-owned files of mode 600 (440, readable by the
+container's group, for the gateway's secret files), given to the containers
+at start and never in the repository or an image; the gateway's secrets
+read from files rather than its environment (ADR 0025); startup errors name
+a variable, never its value; every app key added or revoked is logged by the
 gateway, wherever the change comes from; backups are encrypted to keys
 whose private halves stay off the host; a rotation every 90 days, and at
-once on any doubt (runbook).
+once on any doubt, two admin keys accepted during the switch (runbook,
+ADR 0025).
 
 ## 2. Synced passkeys (AAL2), no hardware authenticator required
 
@@ -39,9 +42,9 @@ up.
 Already written in ADR 0006 (ASVS 13.2.1, level 2). Compensations: one key
 per app and per environment, only its hash stored, the internal network
 only, a ceiling on concurrent calls per key, every key change logged. The
-safety cap and the routes and models allowed per key that ADR 0006 asks
-for are a **condition** of this deviation: they come before clients are
-billed for real.
+safety caps and the operations and models allowed per key that ADR 0006
+asks for are a **condition** of this deviation; they are enforced since
+ADR 0024, and a model without a price is refused by default.
 
 ## 4. No mutual TLS between services on the same host
 
@@ -49,10 +52,10 @@ The admin and the gateway's internal API talk over plain HTTP on an
 internal Docker network (ASVS 12.3.5).
 
 Compensations: networks marked internal, shared by these services only;
-every request signed with Ed25519 over its method, path, query and body
-digest, valid 60 seconds, each nonce once, signatures made before the
-gateway started refused; the signature checked before the body is read
-(ADR 0015). If a service moves to another machine, the link goes through a
+every request signed with Ed25519 over its method, host, path, query and
+body digest, tagged for its API, valid 60 seconds, each nonce once, kept
+across restarts, signatures made before the gateway started refused; the
+signature checked before the body is read (ADR 0015, ADR 0026). If a service moves to another machine, the link goes through a
 private network restricted to that service and port, and this deviation is
 revisited.
 

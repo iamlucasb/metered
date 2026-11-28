@@ -5,11 +5,12 @@ import type { LogLine } from "./gateway";
 import { runKeyCommand } from "./key-command";
 import { openStore } from "./store";
 
-// `bun run key:add <app>`, `key:list`, `key:revoke <id>`: run next to the
-// gateway, on the same data volume (`DATA_DIR`).
+// `bun run key:add <app>`, `key:list`, `key:revoke <id>`, `key:limits <id>`:
+// run next to the gateway, on the same data volume (`DATA_DIR`).
 
 /**
- * Each key added or revoked is logged where the gateway logs: run with
+ * Each key added or revoked, and each change of limits, is logged where the
+ * gateway logs: run with
  * `docker exec` in the gateway's container, the line goes to the output of
  * the container's first process, which the log driver keeps. It also goes
  * to stderr, for the operator, away from the key printed on stdout.

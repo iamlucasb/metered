@@ -19,8 +19,8 @@ We accept the deviation, with these compensating controls:
   interface. Its only outbound traffic goes to the providers.
 - **One key per app and per environment**, so one leak is one revocation.
 - **Only a hash of each key is stored**, never the key.
-- **Per-key limits.** Each key lists the routes it may call and carries a
-  safety cap on spending.
+- **Per-key limits.** Each key lists the operations and models it may use
+  and carries a safety cap on spending (ADR 0024).
 - **Rotation every 90 days**, and at once on any doubt. Two keys of the same
   app are valid during a rotation.
 - **Alerts on abnormal usage** (cap reached, unusual volume).
@@ -30,11 +30,7 @@ internal network. If a service ever moves to another machine, the link goes
 through a private WireGuard-based network restricted to that service and
 port, and this ADR is revisited.
 
-## Open questions
-
-- **Cap semantics.** The unit and window of the safety cap (amount per day,
-  per month) are not set. Phase 1 enforces neither the cap nor the routes
-  per key, only a ceiling on concurrent calls per key (ADR 0014).
-
 Settled in phase 1: keys are provisioned with a command on the gateway's
-store before the admin exists (ADR 0014).
+store before the admin exists (ADR 0014). Settled since: the safety cap is
+an amount in micro-dollars over the last 24 hours and the last 30 days, and
+each key lists the operations and models it may use (ADR 0024).

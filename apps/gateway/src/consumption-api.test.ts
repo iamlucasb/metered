@@ -7,6 +7,7 @@ import {
   statementSchema,
 } from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createConsumptionApi } from "./consumption-api";
 import { NO_USAGE } from "./pricing";
 import type { UsageRecord } from "./store";
 import { startGateway, type TestGateway } from "./testing/harness";
@@ -286,6 +287,23 @@ describe("the app's signature", () => {
     gateway.store.revokeAppSigningKey(listed?.id ?? 0);
     const response = await report();
     expect(response.status).toBe(401);
+  });
+
+  it("refuses a request replayed to a gateway restarted on the same store, even in the same second", async () => {
+    const at = Date.now();
+    const url = `${gateway.url}${CONSUMPTION_API_PATHS.balance}`;
+    const headers = {
+      authorization: `Bearer ${gateway.key}`,
+      ...appSigner.sign({ method: "GET", url, body: new Uint8Array() }, at),
+    };
+    expect((await fetch(url, { headers })).status).toBe(503);
+    const restarted = createConsumptionApi({
+      store: gateway.store,
+      log: () => {},
+      now: () => at,
+    });
+    const replay = await restarted.fetch(new Request(url, { headers }));
+    expect(replay.status).toBe(401);
   });
 
   it("refuses a request without a valid app key, signed or not", async () => {

@@ -9,7 +9,7 @@ You need [Bun](https://bun.sh) (the version is in `package.json`,
 `packageManager`).
 
 ```sh
-bun install --frozen-lockfile
+bun install --frozen-lockfile --ignore-scripts
 bun run check   # typecheck, lint, format check, tests
 ```
 

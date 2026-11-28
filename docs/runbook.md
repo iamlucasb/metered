@@ -21,10 +21,11 @@ Placeholders used here:
 ## What gets deployed
 
 - **The images** `ghcr.io/<owner>/metered-gateway` and
-  `ghcr.io/<owner>/metered-admin`, built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml` on every push to
-  `main` (tags `main` and `sha-<commit>`) and on each version tag `vX.Y.Z`
-  (tags `X.Y.Z`, `X.Y`, `latest`). Each image carries provenance and SBOM
-  attestations and a cosign signature.
+  `ghcr.io/<owner>/metered-admin`, built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml` on each version tag `vX.Y.Z`
+  only (image tags `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>`), once the
+  CI checks and the image scan passed on that commit (ADR 0027; see
+  [Releasing](#releasing)). Each image carries provenance and SBOM
+  attestations and a cosign signature. Deploy tagged images only.
 - **The compose** [`deploy/compose.yaml`](../deploy/compose.yaml):
   - the gateway, on the consuming app's network, with no published port and
     no Traefik label (ADR 0006), a data volume for its SQLite file
@@ -39,8 +40,9 @@ Placeholders used here:
     must hold `MAX_BODY_BYTES` for the calls in flight; at its limit, the
     container restarts alone. On the host, keep swap off or encrypted for
     the same reason.
-- **Three host files**, outside the repository: the gateway's settings and
-  provider secrets, the admin's settings, and the price list.
+- **Host files**, outside the repository: the gateway's settings, a
+  directory of the gateway's secrets (ADR 0025), the admin's settings, and
+  the price list.
 
 Each service is one process on one SQLite file: one replica per store.
 
@@ -52,8 +54,8 @@ New GHCR packages are private. Either make the packages
 `metered-gateway` and `metered-admin` public (GitHub, Packages, Package settings), or add a
 registry with a `read:packages` token in Dokploy (Settings, Registry).
 
-Pin the image by digest, never by a moving tag. Read the digest of a tag
-(`docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway:main`, the
+Pin the image by digest, never by a moving tag. Read the digest of a
+version (`docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway:X.Y.Z`, the
 package page on GitHub, or the `publish` job's log), then check its
 signature from any machine with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
@@ -61,11 +63,12 @@ signature from any machine with
 ```sh
 cosign verify ghcr.io/<owner>/metered-gateway@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github.com/<owner>/metered/\.github/workflows/images\.yml@refs/(heads/main|tags/v.+)$'
+  --certificate-identity-regexp '^https://github.com/<owner>/metered/\.github/workflows/images\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
 ```
 
-It succeeds only for an image signed by this repository's workflow, on
-`main` or a version tag. Do the same for `metered-admin`. The provenance and the SBOM:
+It succeeds only for an image signed by this repository's workflow on a
+version tag. An image signed from a branch (older releases published
+`main`) fails it: never deploy one. Do the same for `metered-admin`. The provenance and the SBOM:
 `docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
 (or `.SBOM`).
 
@@ -78,7 +81,16 @@ install -d -m 755 /srv/metered
 install -m 600 /dev/null /srv/metered/gateway.env
 install -m 600 /dev/null /srv/metered/admin.env
 install -m 644 /dev/null /srv/metered/price-list.json
+# The gateway's secrets: readable by the container's group (65532) only.
+install -d -m 750 -o root -g 65532 /srv/metered/secrets
+install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/openai-api-key
+install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/mistral-api-key
+install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/google-service-account.json
 ```
+
+Create only the secret files of the providers you use. Write each secret
+into its file with an editor, never on a command line (it would stay in
+the shell's history).
 
 The admin signs its requests to the gateway with an Ed25519 key pair
 (ADR 0015). Make one on any machine with a checkout of this repository, or
@@ -93,11 +105,18 @@ It prints `ADMIN_SIGNING_KEY=…` (secret) and `ADMIN_PUBLIC_KEY=…`
 (public). Copy each line straight into its file below, then clear the
 terminal; never paste the private key anywhere else.
 
+- `secrets/`: each provider secret in its own file: the OpenAI key, the
+  Mistral key, the whole JSON key of the service account. The compose
+  mounts the directory read-only at `/run/secrets/metered`. They never
+  enter the image, the repository, Dokploy or the container's environment
+  (`docker inspect` does not show them).
 - `gateway.env`: the settings of
-  [`apps/gateway/.env.example`](../apps/gateway/.env.example), with the
-  real provider keys. Docker reads it as root at start; it never enters the
-  image, the repository or Dokploy. `GOOGLE_SERVICE_ACCOUNT_JSON` is the
-  whole JSON key on one line. Leave `DATA_DIR`, `PRICE_LIST_PATH` and
+  [`apps/gateway/.env.example`](../apps/gateway/.env.example), with each
+  secret named by its `_FILE` variable, for instance
+  `OPENAI_API_KEY_FILE=/run/secrets/metered/openai-api-key`,
+  `MISTRAL_API_KEY_FILE=/run/secrets/metered/mistral-api-key` and
+  `GOOGLE_SERVICE_ACCOUNT_JSON_FILE=/run/secrets/metered/google-service-account.json`.
+  Docker reads it as root at start. Leave `DATA_DIR`, `PRICE_LIST_PATH` and
   `PORT` out: the compose sets them, with `INTERNAL_PORT` and
   `INTERNAL_HOST`. Add the `ADMIN_PUBLIC_KEY=…` line: without it the
   gateway serves no internal API, and the admin cannot read it.
@@ -131,14 +150,16 @@ network: prefer a network that holds the app's services only.
 ### 4. Create the compose in Dokploy
 
 1. In the project of your choice: Create Service, Compose.
-2. Source: this repository (Git, branch `main` or a tag), compose path
-   `./deploy/compose.yaml`; or "Raw" with the content of that file.
+2. Source: "Raw" with the content of `deploy/compose.yaml` at the version
+   you deploy; or this repository (Git, that version's tag), compose path
+   `./deploy/compose.yaml`. Never a branch: a push would change what runs.
 3. Environment:
 
    ```sh
    METERED_GATEWAY_IMAGE=ghcr.io/<owner>/metered-gateway@sha256:<digest>
    METERED_ADMIN_IMAGE=ghcr.io/<owner>/metered-admin@sha256:<digest>
    GATEWAY_ENV_FILE=/srv/metered/gateway.env
+   GATEWAY_SECRETS_DIR=/srv/metered/secrets
    ADMIN_ENV_FILE=/srv/metered/admin.env
    PRICE_LIST_FILE=/srv/metered/price-list.json
    APP_NETWORK=<app-network>
@@ -196,18 +217,53 @@ the consuming app's `AI_GATEWAY_KEY` (Dokploy, the consuming app's
 Environment); never paste it into a ticket or a chat. If the command ran in
 a place that keeps its output (a scheduled task's log), delete that log.
 
-Rotation, every 90 days and at once on any doubt: add a new key, switch the
-app to it, then `revoke <id>` the old one. A revocation takes effect at
-once.
+Then set the key's limits (ADR 0024): what it may spend over the last 24
+hours and the last 30 days, the worst-case cost reserved per call, and the
+operations and models the app uses. A key never given limits has the
+defaults (20 USD a day, 200 USD over 30 days, 1 USD reserved per call,
+every operation, every priced model); fit them to the app.
+
+```sh
+docker exec <gateway-container> bun apps/gateway/src/key-cli.ts limits <id>
+docker exec <gateway-container> bun apps/gateway/src/key-cli.ts limits <id> \
+  --cap-per-day 15 --cap-per-30-days 150 --reserved-cost 0.50 \
+  --operations openai/responses,mistral/ocr \
+  --models openai/<model>,mistral/<ocr-model>
+```
+
+Amounts are USD, at most six decimals. `--operations all` and
+`--models all` lift a list; `--unpriced-models allowed` lets the key use a
+model missing from the price list (recorded without a cost, counted at the
+reserved cost). A call over a cap gets `429 safety_cap_reached` and leaves
+a `safety cap reached` line (app, key id, window) in the gateway's log;
+each change of limits leaves an `app key limits set` line. The admin has no
+screen for limits yet. Set budgets and limits at each provider as well:
+the safety cap is a guard, not the only one.
+
+Rotation, every 90 days and at once on any doubt: add a new key, set its
+limits, switch the app to it, then `revoke <id>` the old one. A revocation
+takes effect at once.
 
 Every key added or revoked, from the admin or the command, leaves an
 `app key added` or `app key revoked` line in the gateway's log (key id,
 app, `origin`: `internal-api` or `cli`; never the key). A line you did not
 expect is an incident: revoke that key.
 
-The provider keys and the service account key rotate on the same rhythm:
-create the new key at the provider, put it in `gateway.env`, redeploy the
-compose, check the `call` lines, then delete the old key at the provider.
+## Rotating secrets
+
+Every 90 days, and at once on any doubt (ADR 0025):
+
+- **Provider keys and the service account key.** Create the new key at the
+  provider, write it over its file in `/srv/metered/secrets`, redeploy the
+  compose, check `gateway started` and a few `call` lines, then delete the
+  old key at the provider.
+- **The admin's key pair.** See
+  [Rotating the admin's key pair](#rotating-the-admins-key-pair): the
+  gateway accepts both public keys during the switch.
+- **App keys.** See [Creating an app key](#creating-an-app-key).
+- **An app's signing key.** Register the new public key next to the old
+  one (« Clés de signature des apps »), switch the app to the new private
+  key, then revoke the old one: both are accepted meanwhile.
 
 ## Filling the price list
 
@@ -395,7 +451,8 @@ re-entered by hand. Keys added after the backup must be added again.
 1. Read the changes between the running commit and the new one (the
    commits of `main`, or the release notes of a tag), the ADRs they touch,
    and `apps/gateway/.env.example` for new settings.
-2. Read the new digest and verify its signature (first deployment, step 1).
+2. Read the new version's digest and verify its signature (first
+   deployment, step 1).
 3. Take a backup (`backup.sh`) just before.
 4. In Dokploy, set `METERED_GATEWAY_IMAGE` and `METERED_ADMIN_IMAGE` to
    the new digests and redeploy,
@@ -407,6 +464,33 @@ re-entered by hand. Keys added after the backup must be added again.
 
 To go back, redeploy the previous digest. If the new version changed the
 store's schema, restore the backup of step 3 as well.
+
+A version that changes the signed requests (ADR 0026) needs the gateway and
+the admin deployed together, and the consuming apps' signer updated before
+they report to the new gateway.
+
+## Releasing
+
+Only version tags publish images (ADR 0027). Once, in the repository's
+settings:
+
+- Environments: create `release`; under deployment branches and tags,
+  allow the tag pattern `v*` only; add yourself as required reviewer if you
+  want to approve each publication.
+- Rules: protect the tags `v*` (creation by you only, no update or
+  deletion).
+
+For each release, on a `main` whose CI is green:
+
+```sh
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin vX.Y.Z
+```
+
+The images workflow runs the CI checks and the image scan again on that
+commit, then publishes and signs the images. A failed check or a
+vulnerability with a fix stops it: fix it on `main` and tag a new
+version.
 
 ## The admin
 
@@ -521,6 +605,14 @@ reach; the reminder is retried every 30 seconds.
 
 ### Rotating the admin's key pair
 
-Make a new pair (`admin:signing-key`), put `ADMIN_PUBLIC_KEY` in
-`gateway.env` and `ADMIN_SIGNING_KEY` in `admin.env`, and redeploy the
-compose. Do it at once if `admin.env` may have leaked.
+Every 90 days, and at once if `admin.env` may have leaked:
+
+1. Make a new pair (`admin:signing-key`).
+2. In `gateway.env`, set both public keys, the old one first:
+   `ADMIN_PUBLIC_KEY=<old public key>,<new public key>`. Redeploy: the
+   gateway accepts either.
+3. In `admin.env`, replace `ADMIN_SIGNING_KEY` with the new private key.
+   Redeploy, and check that the admin reads the gateway.
+4. In `gateway.env`, keep only the new public key. Redeploy.
+
+On a leak, skip the overlap: set the new public key alone at step 2.
