@@ -13,12 +13,17 @@ import {
 // Message Signatures (RFC 9421) with a content digest (RFC 9530): one
 // signature, `sig1`, over the method, the path, the query and the digest of
 // the body, valid 60 seconds, with a nonce that the verifier refuses twice.
-// The signer holds the private key; the verifier only the public key.
+// The signer holds the private key; the verifier only the public key. The
+// verifier checks the signature on the headers before it reads the body,
+// reads at most a cap, and refuses signatures made before it started: its
+// nonces live in memory, and a restart must not make a request replayable.
 
 /** The key id of the admin's signing key. */
 export const ADMIN_KEY_ID = "admin";
 
 const VALIDITY_SECONDS = 60;
+/** The largest body a verifier reads by default: signed bodies are small. */
+const MAX_BODY_BYTES = 1024 * 1024;
 /** How far ahead of the verifier's clock a signature may be created. */
 const CLOCK_SKEW_SECONDS = 5;
 const COMPONENTS = '("@method" "@path" "@query" "content-digest")';
@@ -131,14 +136,38 @@ export function readRequestSigner(privateKey: string): RequestSigner {
   };
 }
 
+/** The body, read as it comes, or null once it passes `maxBytes`. */
+async function readCappedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  if (request.body === null) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks);
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
 /**
  * A verifier from a base64url SPKI Ed25519 public key. It remembers the
  * nonces of the signatures it accepted until they expire, so a request
- * cannot be replayed.
+ * cannot be replayed, and refuses signatures made before it was created,
+ * so a restart does not reopen that window. It reads at most
+ * `maxBodyBytes` of a body.
  */
 export function createSignedRequestVerifier(
   publicKey: string,
   nowMs: () => number = Date.now,
+  maxBodyBytes: number = MAX_BODY_BYTES,
 ): SignedRequestVerifier {
   const key = ed25519Key(
     publicKey,
@@ -147,6 +176,7 @@ export function createSignedRequestVerifier(
   );
   /** Accepted nonces and when their signature expires, in seconds. */
   const seenNonces = new Map<string, number>();
+  const startedAt = Math.floor(nowMs() / 1000);
 
   return {
     async verify(request) {
@@ -172,8 +202,12 @@ export function createSignedRequestVerifier(
         return { ok: false, reason: "signature not yet valid" };
       }
       if (expires < now) return { ok: false, reason: "signature expired" };
+      if (created < startedAt) {
+        return { ok: false, reason: "signature older than the verifier" };
+      }
 
-      const body = new Uint8Array(await request.arrayBuffer());
+      // The signature covers the digest header, not the body: it is checked
+      // first, and only a signed request has its body read.
       const base = signatureBase(
         request.method,
         new URL(request.url),
@@ -183,6 +217,8 @@ export function createSignedRequestVerifier(
       if (!verify(null, base, key, Buffer.from(signatureBytes, "base64"))) {
         return { ok: false, reason: "bad signature" };
       }
+      const body = await readCappedBody(request, maxBodyBytes);
+      if (body === null) return { ok: false, reason: "body too large" };
       if (digest !== contentDigest(body)) {
         return { ok: false, reason: "content digest mismatch" };
       }

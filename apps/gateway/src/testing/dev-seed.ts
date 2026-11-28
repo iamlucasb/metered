@@ -81,6 +81,8 @@ export function seedDevUsage(
             ? [504, "timeout"]
             : [200, "completed"];
     const usage = status === 200 ? call.usage : NO_USAGE;
+    // A provider that did not answer in time may have billed the call.
+    const usageUnknown = outcome === "timeout";
     store.recordUsage({
       at: new Date(at).toISOString(),
       app,
@@ -94,7 +96,10 @@ export function seedDevUsage(
       outcome,
       durationMs: random.int(400, 90_000),
       usage,
-      costMicroUsd: pricer.costOf(call.provider, call.model, usage),
+      usageUnknown,
+      costMicroUsd: usageUnknown
+        ? null
+        : pricer.costOf(call.provider, call.model, usage),
       priceListVersion: pricer.version,
     });
     written += 1;

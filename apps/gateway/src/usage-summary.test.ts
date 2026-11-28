@@ -27,6 +27,7 @@ function record(
     status: 200,
     outcome: "completed",
     durationMs: 1200,
+    usageUnknown: false,
     costMicroUsd: 0,
     priceListVersion: "test-1",
     ...fields,
@@ -68,6 +69,17 @@ beforeEach(() => {
       costMicroUsd: null,
     }),
   );
+  store.recordUsage(
+    record("2030-01-17T08:00:00.000Z", {
+      provider: "gemini",
+      operation: "streamGenerateContent",
+      model: "vision-model-a",
+      outcome: "aborted",
+      usage: { inputTokens: 700 },
+      usageUnknown: true,
+      costMicroUsd: null,
+    }),
+  );
   // Another month: left out.
   store.recordUsage(
     record("2030-02-01T00:00:00.000Z", {
@@ -97,6 +109,7 @@ describe("usage summary", () => {
         "model",
         "calls",
         "calls without price",
+        "calls with unknown usage",
         "input tokens",
         "cached input tokens",
         "cache write tokens",
@@ -106,10 +119,10 @@ describe("usage summary", () => {
       ].join("\t"),
     );
     expect(lines).toContain(
-      "openai\ttext-model-a\t2\t0\t1500\t400\t100\t75\t0\t3.750001",
+      "openai\ttext-model-a\t2\t0\t0\t1500\t400\t100\t75\t0\t3.750001",
     );
     expect(lines).toContain(
-      "mistral\tocr-model-a\t1\t0\t0\t0\t0\t0\t3\t0.006000",
+      "mistral\tocr-model-a\t1\t0\t0\t0\t0\t0\t0\t3\t0.006000",
     );
   });
 
@@ -118,7 +131,18 @@ describe("usage summary", () => {
       runUsageSummary(["--month", "2030-01"], store).output,
     );
     expect(lines).toContain(
-      "mistral\tocr-model-new\t1\t1\t0\t0\t0\t0\t2\t0.000000",
+      "mistral\tocr-model-new\t1\t1\t0\t0\t0\t0\t0\t2\t0.000000",
+    );
+  });
+
+  it("counts the calls with unknown usage apart, and leaves them out of the cost", () => {
+    const result = runUsageSummary(["--month", "2030-01"], store);
+    const lines = linesOf(result.output);
+    expect(lines).toContain(
+      "gemini\tvision-model-a\t1\t0\t1\t700\t0\t0\t0\t0\t0.000000",
+    );
+    expect(result.output).toContain(
+      "1 call with unknown usage: the provider may have billed more than the cost shown.",
     );
   });
 
@@ -127,13 +151,13 @@ describe("usage summary", () => {
       runUsageSummary(["--month", "2030-01"], store).output,
     );
     expect(lines).toContain(
-      "mistral\tall models\t2\t1\t0\t0\t0\t0\t5\t0.006000",
+      "mistral\tall models\t2\t1\t0\t0\t0\t0\t0\t5\t0.006000",
     );
     expect(lines).toContain(
-      "openai\tall models\t2\t0\t1500\t400\t100\t75\t0\t3.750001",
+      "openai\tall models\t2\t0\t0\t1500\t400\t100\t75\t0\t3.750001",
     );
     expect(lines).toContain(
-      "all\tall models\t4\t1\t1500\t400\t100\t75\t5\t3.756001",
+      "all\tall models\t5\t1\t1\t2200\t400\t100\t75\t5\t3.756001",
     );
   });
 

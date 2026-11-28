@@ -48,6 +48,7 @@ function record(
     model: "text-model-a",
     status: 200,
     outcome: "completed",
+    usageUnknown: false,
     durationMs: 1200,
     costMicroUsd: 1_000,
     priceListVersion: "test-1",
@@ -207,6 +208,7 @@ describe("internal API: usage", () => {
         month: "2030-02",
         calls: 1,
         callsWithoutPrice: 0,
+        callsWithUnknownUsage: 0,
         failedCalls: 1,
         costMicroUsd: 7,
       },
@@ -214,6 +216,7 @@ describe("internal API: usage", () => {
         month: "2030-01",
         calls: 4,
         callsWithoutPrice: 1,
+        callsWithUnknownUsage: 0,
         failedCalls: 1,
         costMicroUsd: 3_750_000,
       },
@@ -234,6 +237,7 @@ describe("internal API: usage", () => {
         model: "ocr-model-new",
         calls: 1,
         callsWithoutPrice: 1,
+        callsWithUnknownUsage: 0,
         failedCalls: 0,
         costMicroUsd: 0,
         usage: { ...NO_USAGE, units: 2 },
@@ -244,6 +248,7 @@ describe("internal API: usage", () => {
         model: "text-model-a",
         calls: 3,
         callsWithoutPrice: 0,
+        callsWithUnknownUsage: 0,
         failedCalls: 1,
         costMicroUsd: 3_750_000,
         usage: { ...NO_USAGE, inputTokens: 1500, outputTokens: 75 },
@@ -275,6 +280,7 @@ describe("internal API: usage", () => {
       attempts: 2,
       calls: 2,
       callsWithoutPrice: 0,
+      callsWithUnknownUsage: 0,
       failedCalls: 0,
       costMicroUsd: 3_750_000,
       firstCallAt: "2030-01-03T10:00:00.000Z",
@@ -306,7 +312,7 @@ describe("internal API: usage", () => {
     );
     const text = await response.text();
     expect(text).toContain(
-      "openai\ttext-model-a\t3\t0\t1500\t0\t0\t75\t0\t3.750000",
+      "openai\ttext-model-a\t3\t0\t0\t1500\t0\t0\t75\t0\t3.750000",
     );
     expect(text).toContain("Price list versions: test-1");
     expect(text).not.toContain(COPY_A);
@@ -348,6 +354,37 @@ describe("internal API: app keys", () => {
     });
     expect(response.status).toBe(200);
     expect(store.appOfKey(key)).toBeNull();
+  });
+
+  it("logs each key added and revoked through the API, without the key", async () => {
+    const created = newAppKeySchema.parse(
+      await (
+        await call(INTERNAL_API_PATHS.appKeys, {
+          method: "POST",
+          body: { app: "sample-app" },
+        })
+      ).json(),
+    );
+    await call(INTERNAL_API_PATHS.revokeAppKey(created.id), {
+      method: "POST",
+    });
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "app key added",
+        keyId: created.id,
+        app: "sample-app",
+        origin: "internal-api",
+      },
+      {
+        level: "info",
+        msg: "app key revoked",
+        keyId: created.id,
+        app: "sample-app",
+        origin: "internal-api",
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(created.key);
   });
 
   it("answers 404 when no active key has the id", async () => {

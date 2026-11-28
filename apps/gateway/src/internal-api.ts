@@ -169,6 +169,13 @@ export function createInternalApi(
       );
     }
     const { id, key } = store.addAppKey(parsed.data.app);
+    log({
+      level: "info",
+      msg: "app key added",
+      keyId: id,
+      app: parsed.data.app,
+      origin: "internal-api",
+    });
     return c.json<NewAppKey>({ id, app: parsed.data.app, key }, 201);
   });
 
@@ -177,6 +184,13 @@ export function createInternalApi(
     if (!Number.isSafeInteger(id) || !store.revokeAppKey(id)) {
       return apiError(404, "unknown_app_key", "No active key with this id.");
     }
+    log({
+      level: "info",
+      msg: "app key revoked",
+      keyId: id,
+      app: store.listAppKeys().find((listed) => listed.id === id)?.app ?? null,
+      origin: "internal-api",
+    });
     return c.json({ id, revoked: true });
   });
 

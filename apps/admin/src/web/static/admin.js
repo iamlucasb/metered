@@ -225,7 +225,9 @@ document.addEventListener("click", (event) => {
   } else if (button.dataset.action === "reauth") {
     run(container, async () => {
       await recentCheck();
-      window.location.assign(button.dataset.next || "/");
+      // A path of this origin only: `//host` would leave it.
+      const next = button.dataset.next || "/";
+      window.location.assign(/^\/(?![/\\])/.test(next) ? next : "/");
     });
   } else if (button.dataset.action === "copy") {
     const target = document.getElementById(button.dataset.target || "");

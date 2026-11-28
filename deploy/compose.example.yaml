@@ -20,6 +20,14 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/tmp]
+    # Bounded memory and processes; no core dump, which would hold the
+    # content of the calls in flight (ADR 0005).
+    mem_limit: 1g
+    pids_limit: 256
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
     # OPENAI_API_KEY, MISTRAL_API_KEY, GOOGLE_SERVICE_ACCOUNT_JSON…
     # See apps/gateway/.env.example.
     env_file: ./gateway.env

@@ -28,9 +28,11 @@ checks, with its own SQLite tables for the rest.
 - **Ceremonies.** Each challenge is random, single-use and expires after 5
   minutes; the signature counter must move forward when the authenticator
   keeps one (synced passkeys report 0).
-- **Rate limit.** 20 requests per minute and per client address on the
-  sign-in routes (behind a local proxy, one address for all); the first
-  refusal of a window goes to the audit log.
+- **Rate limit.** 20 requests per minute on the sign-in routes, per user
+  of the private network when it names one (`Tailscale-User-Login`, since
+  behind `tailscale serve` every request has the same address), else per
+  client address; the first refusal of a window goes to the audit log.
+  Request bodies hold 64 KiB at most.
 - **Every sign-in event is in the audit log** (ADR 0017); a failure tells the
   browser nothing of its cause.
 - **Pages.** Server-rendered with Hono's JSX, one stylesheet and one small

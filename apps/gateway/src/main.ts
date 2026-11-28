@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createSignedRequestVerifier } from "@metered/protocol";
 import { loadConfig } from "./config";
-import { createGateway, type LogLine } from "./gateway";
+import { createGateway, gatewayServerOptions, type LogLine } from "./gateway";
 import { createInternalApi } from "./internal-api";
 import { createPricer, readPriceList } from "./pricing";
 import { openStore } from "./store";
@@ -37,12 +37,9 @@ const app = createGateway({
 });
 
 const server = Bun.serve({
+  ...gatewayServerOptions(config),
   port: config.port,
   fetch: app.fetch,
-  // Calls last up to the upstream timeout without a byte: the gateway's own
-  // timer ends them, not the server's idle timeout.
-  idleTimeout: 0,
-  maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
 });
 
 // The admin's API, on a port of its own (ADR 0015). If it cannot start

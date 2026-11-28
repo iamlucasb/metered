@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { appNameSchema, monthSchema, refSearchSchema } from "@metered/protocol";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { html } from "hono/html";
 import type { Child } from "hono/jsx";
@@ -81,8 +82,14 @@ const CONTENT_SECURITY_POLICY = [
 
 const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
 
-/** Where a passkey check may send the operator back to: a page of the admin. */
-const NEXT_PAGE = /^\/[a-z-]*(\/[a-z0-9-]+)*$/;
+/**
+ * Where a passkey check may send the operator back to: a page of the admin,
+ * as a path of this origin. `//host` would leave it.
+ */
+const NEXT_PAGE = /^\/(?:[a-z-]+(?:\/[a-z0-9-]+)*)?$/;
+
+/** The largest request body the admin reads: forms and passkey responses. */
+export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
 const setupStartSchema = z.object({ setupToken: z.string().max(128) });
 const ceremonySchema = z.object({
@@ -180,6 +187,13 @@ export function createAdminApp(
     if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
   });
 
+  app.use(
+    bodyLimit({
+      maxSize: MAX_REQUEST_BODY_BYTES,
+      onError: (c) => c.text("Requête trop grande.", 413),
+    }),
+  );
+
   app.get("/healthz", (c) => c.text("ok"));
   app.get("/static/:name", (c) => {
     const asset = STATIC[c.req.param("name") as keyof typeof STATIC];
@@ -212,12 +226,22 @@ export function createAdminApp(
     await next();
   });
 
-  const rateLimited: MiddlewareHandler<AdminEnv> = async (c, next) => {
+  /**
+   * Who the limit counts: behind `tailscale serve`, every request comes from
+   * the same address, and the private network names the user in
+   * `Tailscale-User-Login`; without it, the connection's address.
+   */
+  function rateLimitKey(c: Context<AdminEnv>): string {
+    const login = c.req.header("tailscale-user-login");
+    if (login !== undefined && login !== "") return `user:${login}`;
     const server = c.env as
       | { requestIP?: (request: Request) => { address: string } | null }
       | undefined;
-    const address = server?.requestIP?.(c.req.raw)?.address ?? "local";
-    const decision = limiter.take(address);
+    return `address:${server?.requestIP?.(c.req.raw)?.address ?? "local"}`;
+  }
+
+  const rateLimited: MiddlewareHandler<AdminEnv> = async (c, next) => {
+    const decision = limiter.take(rateLimitKey(c));
     if (!decision.allowed) {
       if (decision.first) auditLog.append("anonymous", "auth.rate_limited", {});
       return wantsJson(c)

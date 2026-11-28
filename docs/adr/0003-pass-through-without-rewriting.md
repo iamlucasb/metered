@@ -35,10 +35,14 @@ Rules that follow:
 - **Usage from a stream** is read from the events as they pass (the
   `response.completed` event of OpenAI, the last chunk of Gemini), and the
   bytes go to the app unchanged and unbuffered.
-- **Headers.** The app key, the refs, cookies and hop-by-hop headers are not
-  forwarded; the provider's cookies are not relayed back. Since the gateway
-  receives the response decompressed, it drops `content-encoding` and
-  `content-length`; the body bytes are the provider's.
+- **Headers.** Forwarded and returned by allow-list (ADR 0022): the app
+  key, the refs, cookies, hop-by-hop headers and anything not on the list
+  stay at the gateway. Since the gateway receives the response
+  decompressed, it drops `content-encoding` and `content-length`; the body
+  bytes are the provider's.
+- **Refusals.** A call whose query, headers or body options would hide the
+  usage or add an unpriced cost is refused with a `400`, never rewritten
+  (ADR 0022).
 - **Ends.** A call is cut after `UPSTREAM_TIMEOUT_MS` (6 minutes) end to end
   (`504` before the response starts, a cut connection after). An app that
   goes away cancels the provider call.
