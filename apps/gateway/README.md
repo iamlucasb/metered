@@ -151,10 +151,14 @@ DATA_DIR=./data PRICE_LIST_PATH=./price-list.json OPENAI_API_KEY=… bun run sta
 ```
 
 The container image (`apps/gateway/Dockerfile`) runs as a non-root user
-with a read-only root file system; `/data` is its only writable path. An
-example compose file is in
-[`deploy/compose.example.yaml`](../../deploy/compose.example.yaml): the
-gateway sits on an internal network shared with the consuming apps, with no
+with a read-only root file system; `/data` is its only writable path. The
+published images are `ghcr.io/<owner>/metered-gateway`, for `linux/amd64`
+and `linux/arm64`, signed with cosign. The deployment compose is
+[`deploy/compose.yaml`](../../deploy/compose.yaml), with the steps in
+[`docs/runbook.md`](../../docs/runbook.md); a compose that builds the image
+from source is in
+[`deploy/compose.example.yaml`](../../deploy/compose.example.yaml). In
+both, the gateway sits on a network shared with the consuming apps, with no
 published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields

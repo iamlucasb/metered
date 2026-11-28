@@ -37,12 +37,16 @@ consuming app ──(internal Docker network, app key)──► gateway ──(T
                                                         ▲
 operator ──(command in the gateway container)──► key:add / key:list / key:revoke
 operator's price list file ──(read-only mount)──► gateway, at start
+operator's env file (host, root only) ──► gateway's provider credentials, at start
+usage store ──(backup.sh on the host, age)──► encrypted backups ──► off-host copy
 
 operator's browser ──(private network, passkey session)──► admin ──(admin-only network,
                                                              │      Ed25519-signed requests)──► gateway internal API
                                                              │
                                   passkeys, sessions, recovery codes, audit log (SQLite, admin data volume)
 operator ──(command in the admin container)──► admin:setup (one-time setup token)
+
+CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)──► host
 ```
 
 - The gateway has no public route and no user interface (ADR 0006).
@@ -62,7 +66,7 @@ operator ──(command in the admin container)──► admin:setup (one-time s
 | **Tampering**              | The price list is edited to change costs.                    | Read-only mount, read at start, schema-checked; every record keeps the version it was priced with, so costs can be recomputed (ADR 0011).                                                               |
 | **Repudiation**            | An app disputes a call.                                      | One usage record per call, with app, refs, price list version and status.                                                                                                                               |
 | **Information disclosure** | Prompts or outputs end up in logs, records or error reports. | No content kept, by construction and by test (ADR 0005). Keys are never logged or echoed.                                                                                                               |
-| **Information disclosure** | Provider credentials leak from the container.                | Secrets from the environment only, never in the repository; gitleaks in CI; read-only, non-root container. Startup errors name variables, never values.                                                 |
+| **Information disclosure** | Provider credentials leak from the container.                | Secrets from the environment only, never in the repository; on the host, a root-only env file; gitleaks in CI; read-only, non-root container. Startup errors name variables, never values.              |
 | **Information disclosure** | Refs or the app key reach the provider.                      | The gateway strips the app key, `X-Copy-Ref` and `X-Attempt-Ref` and sends only the operator's credentials (ADR 0012).                                                                                  |
 | **Denial of service**      | A bug in an app loops and burns the provider budget.         | Safety cap per app key and alert (ADR 0006): **not in phase 1**. Phase 1 has a ceiling on concurrent calls per key, a body size cap and a 6-minute timeout (ADR 0014).                                  |
 | **Denial of service**      | The gateway is down: no AI call passes.                      | Health check and restart; the apps switch back to direct routes (ADR 0008). The admin can never take the gateway down (ADR 0001).                                                                       |
@@ -70,21 +74,25 @@ operator ──(command in the admin container)──► admin:setup (one-time s
 
 ## Usage store
 
-| Threat                     | Example                                 | Controls                                                                                                          |
-| -------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **Tampering**              | Records edited on the volume.           | Only the gateway container mounts the volume read-write; the rest of its file system is read-only.                |
-| **Spoofing**               | A key added behind the operator's back. | Keys are added only by a command inside the gateway container; `key:list` shows every key with its app and dates. |
-| **Repudiation**            | A record lost when a write fails.       | The call is still relayed and its metadata is logged as "usage record not written" (ADR 0007).                    |
-| **Information disclosure** | A backup leaks.                         | Backups encrypted to a public key whose private half stays off the server.                                        |
+| Threat                     | Example                                          | Controls                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tampering**              | Records edited on the volume.                    | Only the gateway container mounts the volume read-write; the rest of its file system is read-only.                                                                    |
+| **Tampering**              | A corrupt or foreign file restored as the store. | `restore.sh` checks the integrity and the tables of a backup, writes a new file and never overwrites one; the operator swaps it in by hand (runbook).                 |
+| **Spoofing**               | A key added behind the operator's back.          | Keys are added only by a command inside the gateway container; `key:list` shows every key with its app and dates.                                                     |
+| **Repudiation**            | A record lost when a write fails.                | The call is still relayed and its metadata is logged as "usage record not written" (ADR 0007).                                                                        |
+| **Information disclosure** | A backup leaks.                                  | Backups encrypted with age to public keys whose private halves stay off the server; the plain snapshot only exists in a private temporary directory, removed on exit. |
+| **Denial of service**      | The disk is lost with the store.                 | Nightly consistent snapshot (`VACUUM INTO`), rotated and copied off the host; a restore tested every month (runbook).                                                 |
 
 ## Supply chain and CI
 
-| Threat                     | Example                             | Controls                                                                      |
-| -------------------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
-| **Tampering**              | A compromised dependency release.   | Few dependencies, frozen lockfile, Renovate with a minimum release age.       |
-| **Tampering**              | A hijacked GitHub Action tag.       | Every action pinned by commit SHA.                                            |
-| **Elevation of privilege** | A workflow token used to push code. | `GITHUB_TOKEN` read-only by default, write scopes per job only.               |
-| **Information disclosure** | A secret committed.                 | gitleaks before commit and in CI; GitHub secret scanning and push protection. |
+| Threat                     | Example                             | Controls                                                                                                                                                                                  |
+| -------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tampering**              | A compromised dependency release.   | Few dependencies, frozen lockfile, Renovate with a minimum release age.                                                                                                                   |
+| **Tampering**              | A hijacked GitHub Action tag.       | Every action pinned by commit SHA.                                                                                                                                                        |
+| **Tampering**              | A substituted or altered image.     | Images built by CI from the repository, with provenance and SBOM attestations, signed keyless with cosign; the host runs a pinned digest whose signature the operator verified (runbook). |
+| **Elevation of privilege** | A workflow token used to push code. | `GITHUB_TOKEN` read-only by default, write scopes per job only.                                                                                                                           |
+| **Elevation of privilege** | A pull request publishes an image.  | Pull requests only build; `packages: write` and `id-token: write` belong to the publishing job, on pushes to `main` and version tags.                                                     |
+| **Information disclosure** | A secret committed.                 | gitleaks before commit and in CI; GitHub secret scanning and push protection.                                                                                                             |
 
 ## Gateway internal API
 
