@@ -223,6 +223,24 @@ describe("OpenAI Responses, streamed", () => {
     });
   });
 
+  it("meters an incomplete response from its usage", async () => {
+    const incomplete = Buffer.from(
+      [
+        'event: response.created\ndata: {"type":"response.created","response":{"model":"example-openai-text-model","usage":null}}\n\n',
+        'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"model":"example-openai-text-model","status":"incomplete","usage":{"input_tokens":100,"output_tokens":1000}}}\n\n',
+      ].join(""),
+    );
+    gateway.provider.respond = () =>
+      chunkedResponse(incomplete, { size: 1000, headers: sse });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    // 100 × $1/M + 1000 × $8/M
+    expect(record).toMatchObject({
+      usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 1000 },
+      costMicroUsd: 8100,
+    });
+  });
+
   it("relays each chunk as it comes, without waiting for the end", async () => {
     const stream = fixture("openai-responses-stream.sse");
     let sent = 0;
@@ -348,6 +366,29 @@ describe("Gemini on Vertex AI", () => {
       operation: "streamGenerateContent",
       usage: { inputTokens: 1497, outputTokens: 499 },
       costMicroUsd: 2246,
+    });
+  });
+
+  it("meters a stream sent as one JSON array, without alt=sse", async () => {
+    const chunks = fixture("gemini-stream.sse")
+      .toString("utf8")
+      .split("\r\n\r\n")
+      .filter((event) => event !== "")
+      .map((event) => event.slice("data: ".length));
+    const array = Buffer.from(`[${chunks.join(",\r\n")}]`);
+    gateway.provider.respond = () =>
+      chunkedResponse(array, {
+        size: 30,
+        headers: { "content-type": "application/json; charset=UTF-8" },
+      });
+    const response = await gateway.post(
+      "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent",
+      { auth: "goog", headers: REFS },
+    );
+    expect(await bytesOf(response)).toEqual(array);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      usage: { inputTokens: 1497, outputTokens: 499 },
     });
   });
 

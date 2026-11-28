@@ -85,9 +85,8 @@ function relayedResponseHeaders(headers: Headers): Headers {
 
 /** The app key, sent as a bearer token or as a Gemini API key. */
 function appKeyOf(headers: Headers): string | null {
-  const authorization = headers.get("authorization");
-  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
-  return headers.get("x-goog-api-key");
+  const bearer = /^Bearer\s+(\S+)$/i.exec(headers.get("authorization") ?? "");
+  return bearer?.[1] ?? headers.get("x-goog-api-key");
 }
 
 /** An error the gateway itself answers, in the providers' JSON error shape. */
@@ -198,6 +197,8 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const timer = setTimeout(() => {
       timedOut = true;
       abort.abort();
+      // A response under way ends here, even if the app has stopped reading.
+      if (status !== 0) finish("timeout");
     }, config.upstreamTimeoutMs);
     const onClientAbort = () => abort.abort();
     request.signal.addEventListener("abort", onClientAbort);
