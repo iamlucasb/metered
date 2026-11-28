@@ -9,7 +9,7 @@ import { createLedgerSync } from "./billing/ledger-sync";
 import { createSmtpMailer } from "./billing/mailer";
 import { createReminders } from "./billing/reminders";
 import { loadConfig } from "./config";
-import { createGatewayClient } from "./gateway-client";
+import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
 import { createAdminApp } from "./web/admin-app";
 
 // The admin process: checks its settings, opens its own SQLite file on its
@@ -64,8 +64,13 @@ const ledger = createLedger({
 });
 const sync = createLedgerSync({ gateway, ledger });
 
+/** The gateway's status, or the kind of error: never a value or a mail. */
 const reason = (error: unknown) =>
-  error instanceof Error ? `${error.name}: ${error.message}` : "unknown";
+  error instanceof GatewayUnavailableError
+    ? error.message
+    : error instanceof Error
+      ? error.name
+      : "unknown";
 
 /** Pulls and debits the reports, sends the balances, then the reminders. */
 async function billingTick(scheduleReminders: boolean) {
