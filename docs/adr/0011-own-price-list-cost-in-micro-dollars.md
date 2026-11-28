@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0028
 
 # Our own price list, costs in integer micro-dollars
 
@@ -24,9 +24,13 @@ Rules that follow:
   and the day it was read (`checkedOn`, `YYYY-MM-DD`). No script fetches
   prices and no community price list is used: a scraped or third-party
   price can be wrong without anyone noticing, and the operator signs off
-  each one.
+  each one. Since ADR 0028, models.dev, pinned by commit, may draft a new
+  version and alert on a drift, but only the operator's approval changes
+  the list.
 - **The operator's file, not the repository's.** The gateway reads the file
-  at `PRICE_LIST_PATH` at start and refuses to start on an invalid one. The
+  at `PRICE_LIST_PATH` at start and refuses to start on an invalid one
+  (since ADR 0028, the admin also activates approved versions through the
+  internal API, and the gateway keeps them). The
   repository only ships `apps/gateway/prices/price-list.example.json`, with
   fictitious prices and example model ids (ADR 0009).
 - **Integers.** Prices have at most six decimals and become integer
@@ -60,4 +64,5 @@ Rules that follow:
   listed as `aliases`.
 - Tiered prices (a higher price above a prompt size) and per-request fees
   are not modelled. A model that needs them is priced at its base rate until
-  the schema grows.
+  the schema grows. Since ADR 0028, tiers above an input size are modelled;
+  per-request fees are not.

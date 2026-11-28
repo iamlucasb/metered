@@ -19,7 +19,7 @@ never sees a prompt, a document or an output: usage records hold none
 | Clients        | Each client's state, balance, the month's consumption in credits and euros, its real cost and margin; a new client.                                                        |
 | Client         | Balance over 90 days with its zero at the last 30 days' pace (chart), invoices, apps, price, adjustments, credit notes, reminders; its ledger and monthly statement (TSV). |
 | Clés d'app     | The app keys; create one (shown once) or revoke one. The apps' public signing keys.                                                                                        |
-| Grille de prix | The price list the gateway uses: version, prices, official source, check date, prices to confirm. Read-only: edit the file.                                                |
+| Grille de prix | The version active on the gateway, prices to confirm highlighted; drafts from models.dev and their diff, approval; your own prices; the daily models.dev check (ADR 0028). |
 | Réglages       | The USD → EUR rate and its history; the SMTP server and a test mail.                                                                                                       |
 | Journal        | The audit log, its chain checked on every view.                                                                                                                            |
 | Sécurité       | Passkeys (add, remove) and recovery codes (how many left, replace them).                                                                                                   |
@@ -54,9 +54,31 @@ ID) or a security key, with user verification.
    Enrol a new passkey, remove the lost one.
 
 A session lasts 12 hours from sign-in. Creating or revoking an app key,
-adding or removing a passkey, replacing the recovery codes, and every change
-of a client, a price, a rate or the ledger need a passkey check younger than
-15 minutes: the admin asks for one first.
+adding or removing a passkey, replacing the recovery codes, approving a
+price list draft, and every change of a client, a price, a rate or the
+ledger need a passkey check younger than 15 minutes: the admin asks for one
+first.
+
+## Price list
+
+The operator's price list stays the reference
+([ADR 0028](../../docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
+In « Grille de prix », or with `bun run prices:import --commit <sha>` on
+the server (`docker compose exec admin bun apps/admin/src/prices-cli.ts
+--commit <sha> [--add provider/model@region]`), the admin reads
+[models.dev](https://models.dev) (MIT) at a pinned commit, for the models
+of the list and the ones added, and records a draft: its differences with
+the version in force, field by field. Your own prices (« Fixer ce prix
+moi-même ») win over models.dev on every import. Only « Approuver », after
+a recent passkey check, makes a new version (`YYYY-MM-DD.N`), activated on
+the gateway at once and recorded in the audit log. Once a day the admin
+compares the version in force with models.dev's latest commit and lists
+what differs, and any dated change announced, under « À traiter », mailed
+to the operator when mail is set up; it never changes a price. The admin
+reads `raw.githubusercontent.com` and `api.github.com` for this;
+`MODELS_DEV_MIRROR_URL` points it at a local copy instead, on localhost
+only (`bun run dev` serves a fictitious one). The runbook's
+"Updating the price list" walks through it.
 
 ## Credits
 
@@ -78,22 +100,23 @@ days, and balances falling under their threshold or to zero
 All settings come from the environment, checked at start: see
 [`.env.example`](.env.example).
 
-| Variable               | Default    | What                                                                         |
-| ---------------------- | ---------- | ---------------------------------------------------------------------------- |
-| `DATA_DIR`             | required   | The data volume; the SQLite file is `admin.sqlite` there.                    |
-| `ADMIN_ORIGIN`         | required   | The address the operator opens, `https://…`; passkeys are bound to its host. |
-| `GATEWAY_INTERNAL_URL` | required   | The gateway's internal API, such as `http://gateway:8081`.                   |
-| `ADMIN_SIGNING_KEY`    | required   | The admin's Ed25519 private key; the gateway gets the public half.           |
-| `PORT`                 | `8090`     |                                                                              |
-| `HOST`                 | `0.0.0.0`  | The address to listen on.                                                    |
-| `SMTP_HOST`            |            | The SMTP server of reminders; absent: they wait in the queue.                |
-| `SMTP_PORT`            | `587`      | `465` with `SMTP_SECURITY=tls`.                                              |
-| `SMTP_SECURITY`        | `starttls` | `starttls`, `tls`, or `none` for a server on this machine only.              |
-| `SMTP_USER`            |            |                                                                              |
-| `SMTP_PASSWORD`        |            | Secret.                                                                      |
-| `MAIL_FROM`            |            | The sender of reminders; needed with `SMTP_HOST`.                            |
-| `OPERATOR_EMAIL`       |            | Every reminder is copied there; needed with `SMTP_HOST`.                     |
-| `MAX_MOVEMENT_CREDITS` | `10000`    | The most credits one invoice, adjustment or credit note may move.            |
+| Variable                | Default    | What                                                                         |
+| ----------------------- | ---------- | ---------------------------------------------------------------------------- |
+| `DATA_DIR`              | required   | The data volume; the SQLite file is `admin.sqlite` there.                    |
+| `ADMIN_ORIGIN`          | required   | The address the operator opens, `https://…`; passkeys are bound to its host. |
+| `GATEWAY_INTERNAL_URL`  | required   | The gateway's internal API, such as `http://gateway:8081`.                   |
+| `ADMIN_SIGNING_KEY`     | required   | The admin's Ed25519 private key; the gateway gets the public half.           |
+| `PORT`                  | `8090`     |                                                                              |
+| `HOST`                  | `0.0.0.0`  | The address to listen on.                                                    |
+| `SMTP_HOST`             |            | The SMTP server of reminders; absent: they wait in the queue.                |
+| `SMTP_PORT`             | `587`      | `465` with `SMTP_SECURITY=tls`.                                              |
+| `SMTP_SECURITY`         | `starttls` | `starttls`, `tls`, or `none` for a server on this machine only.              |
+| `SMTP_USER`             |            |                                                                              |
+| `SMTP_PASSWORD`         |            | Secret.                                                                      |
+| `MAIL_FROM`             |            | The sender of reminders; needed with `SMTP_HOST`.                            |
+| `OPERATOR_EMAIL`        |            | Every reminder is copied there; needed with `SMTP_HOST`.                     |
+| `MAX_MOVEMENT_CREDITS`  | `10000`    | The most credits one invoice, adjustment or credit note may move.            |
+| `MODELS_DEV_MIRROR_URL` |            | Development only: read models.dev from a local copy, on localhost.           |
 
 `bun run admin:signing-key` prints a new key pair: `ADMIN_SIGNING_KEY` for
 the admin, `ADMIN_PUBLIC_KEY` for the gateway. Changing `ADMIN_ORIGIN`

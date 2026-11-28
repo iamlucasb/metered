@@ -132,13 +132,26 @@ prices and model ids are fictitious:
 2. Enter, by hand, the price from the provider's official pricing page, in
    USD, at most six decimals: per million tokens (`input`, `output`, and
    `cachedInput` or `cacheWrite` when they differ from `input`), or per page
-   for OCR (`perUnit`). Output prices cover reasoning tokens. Never take a
-   price from a script or a community list.
+   for OCR (`perUnit`). Output prices cover reasoning tokens. A higher
+   price for a whole call above a prompt size goes in `tiers`
+   (`aboveInputTokens` and its own `perMillionTokens`); the region the
+   prices hold for in `region` (`global`, `eu`…); batch prices, for
+   reference only, in `batch`. models.dev may draft later versions in the
+   admin, never the gateway itself
+   ([ADR 0028](../../docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
 3. Set `source` to that page's address and `checkedOn` to the day you read
    it; set `toConfirm: false` once the price is also confirmed by an
    invoice.
 4. Give the file a new `version` on any price change, mount it read-only
    and restart the gateway.
+
+The gateway keeps every list it receives in its SQLite file and prices
+with the latest one: the file's at start when its version is new, or a
+version the operator approved in the admin, sent through the internal API
+(`POST /v1/price-list`) and active at once. Each is logged as `price list
+activated` with its `origin` (`file` or `internal-api`). A version never
+takes other prices: the API answers `409`, and the gateway does not start
+on a file that reuses a version it holds.
 
 A call that asks for a model missing from the list is refused (`403
 model_not_priced`), unless its app key allows unpriced models; then it is
