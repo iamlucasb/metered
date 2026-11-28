@@ -161,6 +161,7 @@ the gateway logs `internal API not started` and relays anyway.
 | --------------------------------------- | ------------------------------------------------------------------------------- |
 | `GET /v1/usage/months`                  | Every month with calls: calls, without price, with unknown usage, failed, cost. |
 | `GET /v1/usage/month?month=`            | The month per app, provider and model.                                          |
+| `GET /v1/usage/days?month=`             | The month per UTC day, every app together: counters and cost only.              |
 | `GET /v1/usage/copies?month=&ref=`      | Copies, newest first, by month or by part of their ref.                         |
 | `GET /v1/usage/summary?month=`          | The text of `usage:summary`.                                                    |
 | `GET /v1/app-keys`                      | The keys, never the keys themselves.                                            |

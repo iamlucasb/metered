@@ -14,6 +14,7 @@ import {
   newAppSigningKeyRequestSchema,
   type PriceList,
   priceListSchema,
+  type UsageDay,
   type UsageMonth,
 } from "@metered/protocol";
 import { Hono } from "hono";
@@ -114,6 +115,34 @@ export const FAKE_USAGE_MONTHS: UsageMonth[] = [
   },
 ];
 
+/** The days of 2030-01 with calls: they add up to `FAKE_USAGE_MONTHS[0]`. */
+export const FAKE_USAGE_DAYS: UsageDay[] = [
+  {
+    day: "2030-01-02",
+    calls: 20,
+    callsWithoutPrice: 0,
+    callsWithUnknownUsage: 0,
+    failedCalls: 1,
+    costMicroUsd: 4_000_000,
+  },
+  {
+    day: "2030-01-03",
+    calls: 30,
+    callsWithoutPrice: 0,
+    callsWithUnknownUsage: 2,
+    failedCalls: 1,
+    costMicroUsd: 8_595_678,
+  },
+  {
+    day: "2030-01-09",
+    calls: 3,
+    callsWithoutPrice: 3,
+    callsWithUnknownUsage: 0,
+    failedCalls: 1,
+    costMicroUsd: 0,
+  },
+];
+
 export const FAKE_COPIES: CopyUsage[] = [
   {
     copyRef: FAKE_COPY_REF,
@@ -203,6 +232,9 @@ export function createFakeGateway(publicKey: string): FakeGateway {
   app.get(INTERNAL_API_PATHS.usageMonths, (c) => c.json(FAKE_USAGE_MONTHS));
   app.get(INTERNAL_API_PATHS.monthUsage, (c) =>
     c.json({ ...FAKE_MONTH_USAGE, month: c.req.query("month") ?? "2030-01" }),
+  );
+  app.get(INTERNAL_API_PATHS.usageDays, (c) =>
+    c.json(c.req.query("month") === "2030-01" ? FAKE_USAGE_DAYS : []),
   );
   app.get(INTERNAL_API_PATHS.copyUsage, (c) => {
     const ref = c.req.query("ref");

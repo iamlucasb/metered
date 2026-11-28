@@ -16,6 +16,7 @@ import {
   type PriceList,
   refSearchSchema,
   type SignedRequestVerifier,
+  type UsageDay,
   type UsageMonth,
 } from "@metered/protocol";
 import { type Context, Hono } from "hono";
@@ -31,6 +32,7 @@ export type InternalApiDependencies = {
     | "revokeAppKey"
     | "monthUsage"
     | "usageMonths"
+    | "usageDays"
     | "monthUsageByApp"
     | "copyUsage"
     | "addAppSigningKey"
@@ -152,6 +154,12 @@ export function createInternalApi(
       rows,
       priceListVersions: store.monthUsage(parsed.data).priceListVersions,
     });
+  });
+
+  app.get(INTERNAL_API_PATHS.usageDays, (c) => {
+    const parsed = month(c.req.query("month"));
+    if (!parsed.success) return badMonth();
+    return c.json<UsageDay[]>(store.usageDays(parsed.data));
   });
 
   app.get(INTERNAL_API_PATHS.copyUsage, (c) => {
