@@ -356,6 +356,37 @@ describe("internal API: app keys", () => {
     expect(store.appOfKey(key)).toBeNull();
   });
 
+  it("logs each key added and revoked through the API, without the key", async () => {
+    const created = newAppKeySchema.parse(
+      await (
+        await call(INTERNAL_API_PATHS.appKeys, {
+          method: "POST",
+          body: { app: "sample-app" },
+        })
+      ).json(),
+    );
+    await call(INTERNAL_API_PATHS.revokeAppKey(created.id), {
+      method: "POST",
+    });
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "app key added",
+        keyId: created.id,
+        app: "sample-app",
+        origin: "internal-api",
+      },
+      {
+        level: "info",
+        msg: "app key revoked",
+        keyId: created.id,
+        app: "sample-app",
+        origin: "internal-api",
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(created.key);
+  });
+
   it("answers 404 when no active key has the id", async () => {
     const response = await call(INTERNAL_API_PATHS.revokeAppKey(999), {
       method: "POST",

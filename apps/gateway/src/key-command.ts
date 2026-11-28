@@ -1,4 +1,5 @@
 import { appNameSchema } from "@metered/protocol";
+import type { LogLine } from "./gateway";
 import type { Store } from "./store";
 
 const USAGE = [
@@ -10,10 +11,14 @@ const USAGE = [
 
 export type KeyCommandResult = { exitCode: 0 | 1; output: string };
 
-/** The app key command: `add <app>`, `list`, `revoke <id>`. */
+/**
+ * The app key command: `add <app>`, `list`, `revoke <id>`. Each key added
+ * or revoked is logged with `log`, metadata only, never the key.
+ */
 export function runKeyCommand(
   args: readonly string[],
   store: Store,
+  log: (line: LogLine) => void,
 ): KeyCommandResult {
   const [command, argument] = args;
   switch (command) {
@@ -28,6 +33,13 @@ export function runKeyCommand(
         };
       }
       const { id, key } = store.addAppKey(argument);
+      log({
+        level: "info",
+        msg: "app key added",
+        keyId: id,
+        app: argument,
+        origin: "cli",
+      });
       return {
         exitCode: 0,
         output: [
@@ -55,6 +67,14 @@ export function runKeyCommand(
       if (!Number.isSafeInteger(id) || !store.revokeAppKey(id)) {
         return { exitCode: 1, output: `No active key with id ${argument}.` };
       }
+      log({
+        level: "info",
+        msg: "app key revoked",
+        keyId: id,
+        app:
+          store.listAppKeys().find((listed) => listed.id === id)?.app ?? null,
+        origin: "cli",
+      });
       return { exitCode: 0, output: `Key id ${id} revoked.` };
     }
     default:
