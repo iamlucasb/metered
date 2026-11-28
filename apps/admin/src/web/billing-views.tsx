@@ -758,7 +758,8 @@ function MovementDetail(props: { movement: Movement }) {
       {m.copyRef !== null && (
         <span class="detail">
           <code>{m.app}</code>{" "}
-          <code title={m.attemptRef ?? ""}>{m.copyRef}</code>
+          <code title={`tentative ${m.attemptRef ?? ""}`}>{m.copyRef}</code>
+          {m.kind === "debit" && `, signalée le ${formatDateTime(m.at)}`}
         </span>
       )}
       {m.note !== null && <div class="hint">{m.note}</div>}
