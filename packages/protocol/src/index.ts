@@ -49,7 +49,10 @@ export {
   type ProviderOperation,
   providerModelSchema,
   refSearchSchema,
+  type UsageDay,
   type UsageMonth,
+  usageDaySchema,
+  usageDaysSchema,
   usageMonthSchema,
   usageMonthsSchema,
 } from "./internal-api";

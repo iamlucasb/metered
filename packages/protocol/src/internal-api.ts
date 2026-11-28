@@ -13,6 +13,8 @@ export const INTERNAL_API_PATHS = {
   usageMonths: "/v1/usage/months",
   /** GET `?month=YYYY-MM`: the month per app, provider and model. */
   monthUsage: "/v1/usage/month",
+  /** GET `?month=YYYY-MM`: the month per UTC day, for the admin's charts. */
+  usageDays: "/v1/usage/days",
   /** GET `?month=YYYY-MM&ref=…`: the copies, newest first; either filter may be left out. */
   copyUsage: "/v1/usage/copies",
   /** GET `?month=YYYY-MM`: the text of `usage:summary`, tab-separated. */
@@ -92,6 +94,15 @@ export const usageMonthSchema = z.strictObject({
 });
 export type UsageMonth = z.infer<typeof usageMonthSchema>;
 export const usageMonthsSchema = z.array(usageMonthSchema);
+
+/** A day's totals, every app together: counters and cost only. */
+export const usageDaySchema = z.strictObject({
+  /** `YYYY-MM-DD`, in UTC. */
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  ...callTotalsShape,
+});
+export type UsageDay = z.infer<typeof usageDaySchema>;
+export const usageDaysSchema = z.array(usageDaySchema);
 
 export const appModelUsageSchema = z.strictObject({
   app: z.string(),

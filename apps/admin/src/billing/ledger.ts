@@ -92,6 +92,15 @@ export type ClientMonthTotal = {
   readonly copies: number;
 };
 
+/** A client's day: the balance at its end, and the credits its copies consumed. */
+export type BalanceDay = {
+  /** `YYYY-MM-DD`, UTC, the day the movements count (`at`). */
+  readonly day: string;
+  readonly balanceHundredths: number;
+  /** Debits less refunds: negative when more was given back than taken. */
+  readonly consumedHundredths: number;
+};
+
 /** Reports that cannot be debited yet, and why. */
 export type WaitingReports = {
   readonly app: string;
@@ -125,6 +134,8 @@ export type BalanceAlerts = {
  */
 export type Ledger = {
   balance(clientId: number): number;
+  /** Every day with movements, oldest first: the balance over time. */
+  dailyBalances(clientId: number): BalanceDay[];
   /** Newest first; `before`: only movements with a smaller id. */
   movements(
     clientId: number,
@@ -897,6 +908,26 @@ export function createLedger(dependencies: {
           balanceHundredths: row.balance,
           lowBalanceThresholdHundredths: row.low_balance_threshold_hundredths,
         }));
+    },
+    dailyBalances(clientId) {
+      let balanceHundredths = 0;
+      return db
+        .query<{ day: string; change: number; consumed: number }, [number]>(
+          `SELECT substr(at, 1, 10) AS day, SUM(hundredths) AS change,
+             -SUM(CASE WHEN kind IN ('debit', 'refund') THEN hundredths
+               ELSE 0 END) AS consumed
+           FROM ledger_movements WHERE client_id = ?
+           GROUP BY day ORDER BY day`,
+        )
+        .all(clientId)
+        .map((row) => {
+          balanceHundredths += row.change;
+          return {
+            day: row.day,
+            balanceHundredths,
+            consumedHundredths: row.consumed,
+          };
+        });
     },
     statement(clientId, month) {
       return db

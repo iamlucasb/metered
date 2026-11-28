@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  daysOfMonth,
   formatCents,
   formatCount,
   formatCredits,
@@ -9,11 +10,14 @@ import {
   formatMultiple,
   formatPrice,
   formatRate,
+  formatShare,
   formatUsd,
   formatUsdExact,
   monthLabel,
   monthOf,
+  monthsUpTo,
   parseDecimal,
+  shortMonthLabel,
 } from "./format";
 
 describe("formatUsd", () => {
@@ -65,6 +69,26 @@ describe("dates and months", () => {
     expect(monthLabel("2030-01")).toBe("janvier 2030");
   });
 
+  it("names a month in short, as tabs and chart axes do", () => {
+    expect(shortMonthLabel("2030-02")).toBe("févr.");
+    expect(shortMonthLabel("2030-06")).toBe("juin");
+  });
+
+  it("lists the months up to a month, oldest first, across a year", () => {
+    expect(monthsUpTo("2030-02", 4)).toEqual([
+      "2029-11",
+      "2029-12",
+      "2030-01",
+      "2030-02",
+    ]);
+  });
+
+  it("lists every day of a month", () => {
+    expect(daysOfMonth("2030-02")).toHaveLength(28);
+    expect(daysOfMonth("2032-02").at(-1)).toBe("2032-02-29");
+    expect(daysOfMonth("2030-01")[0]).toBe("2030-01-01");
+  });
+
   it("finds the UTC month of a time", () => {
     expect(monthOf(Date.UTC(2030, 0, 31, 23, 59))).toBe("2030-01");
   });
@@ -100,6 +124,15 @@ describe("money and credits", () => {
     expect(formatMultiple(3_000)).toBe("×\u00a03");
     expect(formatRate(800_000)).toBe("0,80");
     expect(formatRate(912_345)).toBe("0,912345");
+  });
+});
+
+describe("formatShare", () => {
+  it("shows a part of a whole as a percentage with one decimal, rounded half up", () => {
+    expect(formatShare(3, 53)).toBe("5,7\u00a0%");
+    expect(formatShare(1, 2000)).toBe("0,1\u00a0%");
+    expect(formatShare(-1, 4)).toBe("-25,0\u00a0%");
+    expect(formatShare(1, 0)).toBe("—");
   });
 });
 

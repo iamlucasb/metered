@@ -15,6 +15,7 @@ import {
   DEFAULT_APP_KEY_LIMITS,
   type Provider,
   type Statement,
+  type UsageDay,
   type UsageMonth,
 } from "@metered/protocol";
 import type { Usage } from "./pricing";
@@ -138,6 +139,8 @@ export type Store = {
   monthUsage(month: string): MonthUsage;
   /** Every month with calls, newest first. */
   usageMonths(): UsageMonth[];
+  /** The days of a month (`YYYY-MM`, UTC) with calls, oldest first. */
+  usageDays(month: string): UsageDay[];
   /** The usage of a month (`YYYY-MM`, UTC), per app, provider and model. */
   monthUsageByApp(month: string): AppModelUsage[];
   /**
@@ -760,6 +763,16 @@ export function openStore(path: string): Store {
         )
         .all()
         .map((row) => ({ month: row.month, ...callTotals(row) }));
+    },
+    usageDays(month) {
+      return db
+        .query<CallTotalsRow & { day: string }, [string]>(
+          `SELECT substr(at, 1, 10) AS day, ${CALL_TOTALS}
+           FROM usage_records WHERE substr(at, 1, 7) = ?
+           GROUP BY day ORDER BY day`,
+        )
+        .all(month)
+        .map((row) => ({ day: row.day, ...callTotals(row) }));
     },
     monthUsageByApp(month) {
       return db

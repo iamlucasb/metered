@@ -17,7 +17,9 @@ import {
   type PriceList,
   priceListSchema,
   type RequestSigner,
+  type UsageDay,
   type UsageMonth,
+  usageDaysSchema,
   usageMonthsSchema,
 } from "@metered/protocol";
 import { z } from "zod";
@@ -30,6 +32,8 @@ import { z } from "zod";
 export type GatewayClient = {
   usageMonths(): Promise<UsageMonth[]>;
   monthUsage(month: string): Promise<MonthUsage>;
+  /** The days of the month with calls, oldest first. */
+  usageDays(month: string): Promise<UsageDay[]>;
   copyUsage(filter: {
     readonly month?: string;
     readonly ref?: string;
@@ -152,6 +156,12 @@ export function createGatewayClient(options: {
           `${INTERNAL_API_PATHS.monthUsage}${query({ month })}`,
         ),
         monthUsageSchema,
+      );
+    },
+    async usageDays(month) {
+      return read(
+        await call("GET", `${INTERNAL_API_PATHS.usageDays}${query({ month })}`),
+        usageDaysSchema,
       );
     },
     async copyUsage({ month, ref }) {

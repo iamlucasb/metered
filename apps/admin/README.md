@@ -12,17 +12,24 @@ never sees a prompt, a document or an output: usage records hold none
 
 ## Screens
 
-| Screen         | What                                                                                                                                               |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Vue d'ensemble | The month: calls, cost in USD per provider, calls without a price, failed calls, price list in force.                                              |
-| Consommation   | The month per app and per provider and model, every month, and the copies with their attempts and cost, searchable by ref. Monthly export.         |
-| Clients        | Each client's balance, the month's consumption in credits and euros, its real cost and margin; a new client.                                       |
-| Client         | Apps, price versions, invoice references (grant credits, mark paid), adjustments, credit notes, reminders; its ledger and monthly statement (TSV). |
-| Clés d'app     | The app keys; create one (shown once) or revoke one. The apps' public signing keys.                                                                |
-| Grille de prix | The price list the gateway uses: version, prices, official source, check date, prices to confirm. Read-only: edit the file.                        |
-| Réglages       | The USD → EUR rate and its history; the SMTP server and a test mail.                                                                               |
-| Journal        | The audit log, its chain checked on every view.                                                                                                    |
-| Sécurité       | Passkeys (add, remove) and recovery codes (how many left, replace them).                                                                           |
+| Screen         | What                                                                                                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Vue d'ensemble | The month's key figures (billed, provider cost, margin, calls, failed, without price, unknown usage), a six-month chart of billed vs cost and margin, what needs a look.   |
+| Consommation   | Cost per day and calls to watch per day (charts), the month per app, per provider and model, every month, the copies searchable by ref. Monthly export.                    |
+| Clients        | Each client's state, balance, the month's consumption in credits and euros, its real cost and margin; a new client.                                                        |
+| Client         | Balance over 90 days with its zero at the last 30 days' pace (chart), invoices, apps, price, adjustments, credit notes, reminders; its ledger and monthly statement (TSV). |
+| Clés d'app     | The app keys; create one (shown once) or revoke one. The apps' public signing keys.                                                                                        |
+| Grille de prix | The price list the gateway uses: version, prices, official source, check date, prices to confirm. Read-only: edit the file.                                                |
+| Réglages       | The USD → EUR rate and its history; the SMTP server and a test mail.                                                                                                       |
+| Journal        | The audit log, its chain checked on every view.                                                                                                                            |
+| Sécurité       | Passkeys (add, remove) and recovery codes (how many left, replace them).                                                                                                   |
+
+A sidebar lists the screens and every client with its balance. Themes:
+Auto (the system's), Clair or Sombre, kept in the browser. Keyboard: ⌘K or
+Ctrl+K opens a palette that finds screens, clients, app keys and copy refs
+(`GET /palette?q=`, signed in); `g` then a letter opens a screen; `?` lists
+the shortcuts. Charts are inline SVG drawn on the server, each with a title
+and its numbers in a table.
 
 The monthly export (`Exporter … (TSV)`) is the text of
 `bun run usage:summary --month YYYY-MM`, to set against the providers'

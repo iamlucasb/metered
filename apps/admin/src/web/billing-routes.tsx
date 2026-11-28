@@ -5,6 +5,7 @@ import type { Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
+import { projectBalance } from "../billing/balance-projection";
 import type { ClientInput, Clients } from "../billing/clients";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
@@ -344,12 +345,16 @@ export function addBillingRoutes(
       freeApps = null;
       usage = null;
     }
+    const today = new Date(tools.now()).toISOString().slice(0, 10);
+    const history = ledger.dailyBalances(client.id);
     return tools.render(
       c,
       <ClientView
         session={tools.pageSession(c)}
         client={client}
         balanceHundredths={ledger.balance(client.id)}
+        history={history}
+        projection={projectBalance(history, today)}
         month={month}
         margin={marginOf(client.id, client.apps, month, usage)}
         prices={clients.prices(client.id)}
@@ -361,7 +366,7 @@ export function addBillingRoutes(
           .filter((w) => w.clientId === client.id)}
         freeApps={freeApps}
         adjustmentKey={randomBytes(16).toString("base64url")}
-        today={new Date(tools.now()).toISOString().slice(0, 10)}
+        today={today}
         notice={noticeOf(c)}
       />,
     );

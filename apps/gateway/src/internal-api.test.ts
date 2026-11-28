@@ -15,6 +15,7 @@ import {
   newAppKeySchema,
   priceListSchema,
   readRequestSigner,
+  usageDaysSchema,
   usageMonthsSchema,
 } from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -264,6 +265,61 @@ describe("internal API: usage", () => {
     const response = await call(
       `${INTERNAL_API_PATHS.monthUsage}?month=2030-13`,
     );
+    expect(response.status).toBe(400);
+  });
+
+  it("totals a month per UTC day, oldest first, days without calls left out", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.usageDays}?month=2030-01`,
+    );
+    expect(response.status).toBe(200);
+    expect(usageDaysSchema.parse(await response.json())).toEqual([
+      {
+        day: "2030-01-03",
+        calls: 1,
+        callsWithoutPrice: 0,
+        callsWithUnknownUsage: 0,
+        failedCalls: 0,
+        costMicroUsd: 1_250_000,
+      },
+      {
+        day: "2030-01-04",
+        calls: 1,
+        callsWithoutPrice: 0,
+        callsWithUnknownUsage: 0,
+        failedCalls: 0,
+        costMicroUsd: 2_500_000,
+      },
+      {
+        day: "2030-01-05",
+        calls: 1,
+        callsWithoutPrice: 1,
+        callsWithUnknownUsage: 0,
+        failedCalls: 0,
+        costMicroUsd: 0,
+      },
+      {
+        day: "2030-01-06",
+        calls: 1,
+        callsWithoutPrice: 0,
+        callsWithUnknownUsage: 0,
+        failedCalls: 1,
+        costMicroUsd: 0,
+      },
+    ]);
+  });
+
+  it("answers the days of a month with counters and costs only, never a ref", async () => {
+    const text = await (
+      await call(`${INTERNAL_API_PATHS.usageDays}?month=2030-01`)
+    ).text();
+    expect(text).not.toContain(COPY_A);
+    expect(text).not.toContain("sample-app");
+    expect(text).not.toContain("text-model-a");
+  });
+
+  it("refuses the days of a month that is not YYYY-MM", async () => {
+    const response = await call(`${INTERNAL_API_PATHS.usageDays}?month=2030`);
     expect(response.status).toBe(400);
   });
 
