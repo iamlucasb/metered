@@ -196,17 +196,22 @@ describe("admin: security of every response", () => {
           ? await new Browser().request(path)
           : await browser.request(path);
       const page = await response.text();
-      const inline = [...page.matchAll(/<script>([^<]*)<\/script>/g)].map(
-        (match) => match[1] ?? "",
-      );
-      expect(inline).toHaveLength(1);
+      // Two script elements: the theme line, inline, and admin.js.
+      const scripts = page.toLowerCase().split("<script").slice(1);
+      expect(scripts).toHaveLength(2);
+      expect(
+        scripts[1]?.startsWith(' src="/static/admin.js" defer=""></script>'),
+      ).toBe(true);
+      const theme = scripts[0] ?? "";
+      expect(theme.startsWith(">")).toBe(true);
       const hash = createHash("sha256")
-        .update(inline[0] ?? "")
+        .update(
+          page.slice(page.indexOf("<script>") + 8).split("</script>")[0] ?? "",
+        )
         .digest("base64");
       expect(response.headers.get("content-security-policy")).toContain(
         `'sha256-${hash}'`,
       );
-      expect(page).not.toMatch(/<script(?! src="\/static\/admin\.js")[^>]+>/);
       expect(page).not.toMatch(/\sstyle=/);
       expect(page).not.toContain("<style");
     }
