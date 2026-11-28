@@ -18,7 +18,13 @@ Rules that follow:
   currency (`USD` only) and, per provider model, a price per million tokens
   (input, cached input, cache write, output) or per unit (an OCR page), and a
   `toConfirm` flag for a price not checked yet against the provider's list.
-  Bump the version on any change.
+  Any change of a price is a new version.
+- **Filled by hand, from the providers' official pages.** Each entry names
+  the official pricing page it was read from (`source`, an https address)
+  and the day it was read (`checkedOn`, `YYYY-MM-DD`). No script fetches
+  prices and no community price list is used: a scraped or third-party
+  price can be wrong without anyone noticing, and the operator signs off
+  each one.
 - **The operator's file, not the repository's.** The gateway reads the file
   at `PRICE_LIST_PATH` at start and refuses to start on an invalid one. The
   repository only ships `apps/gateway/prices/price-list.example.json`, with
@@ -36,6 +42,13 @@ Rules that follow:
   gateway logs a "price missing" line (metadata only).
 - **USD only.** The gateway never converts to credits or another currency:
   that is the admin's job, later (ADR 0004).
+
+- **Checked against the invoices every month.** `bun run usage:summary
+  --month YYYY-MM` totals the month per provider and model (calls, calls
+  without a price, raw counters, cost in dollars) and names the price list
+  versions used; the operator sets it against each provider's invoice by
+  eye. A gap means a wrong or missing price, or calls on a direct route
+  (ADR 0008).
 
 ## Consequences
 

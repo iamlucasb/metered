@@ -76,17 +76,34 @@ prices and model ids are fictitious:
    id the provider reports: the `model` of the response for OpenAI and
    Mistral (add dated snapshot ids under `aliases`), the model of the path
    for Gemini.
-2. Enter the provider's list price in USD, at most six decimals: per
-   million tokens (`input`, `output`, and `cachedInput` or `cacheWrite`
-   when they differ from `input`), or per page for OCR (`perUnit`). Output
-   prices cover reasoning tokens.
-3. Set `toConfirm: false` once a price is checked against the provider's
-   page or invoice.
-4. Give the file a new `version` on every change, mount it read-only and
-   restart the gateway.
+2. Enter, by hand, the price from the provider's official pricing page, in
+   USD, at most six decimals: per million tokens (`input`, `output`, and
+   `cachedInput` or `cacheWrite` when they differ from `input`), or per page
+   for OCR (`perUnit`). Output prices cover reasoning tokens. Never take a
+   price from a script or a community list.
+3. Set `source` to that page's address and `checkedOn` to the day you read
+   it; set `toConfirm: false` once the price is also confirmed by an
+   invoice.
+4. Give the file a new `version` on any price change, mount it read-only
+   and restart the gateway.
 
 A call to a model missing from the list is still relayed and recorded with
 its counters, without a cost, and logged as `price missing`.
+
+## Monthly check against the invoices
+
+Once a month, when the providers' invoices arrive:
+
+1. Run `bun run usage:summary --month YYYY-MM` (in a container:
+   `docker compose exec gateway bun apps/gateway/src/usage-cli.ts --month YYYY-MM`).
+   It prints, per provider and model, the calls, the calls without a price,
+   the raw counters and the cost in USD, then a total per provider and for
+   the month, and the price list versions used. No ref, no app, no content.
+2. Set each provider's total against its invoice for the same month (UTC).
+3. A gap: check the calls without a price, the prices and their `source`
+   pages, and the calls made on a direct route (not metered). Fix the price
+   list under a new version; past records keep their version and counters,
+   so their cost can be recomputed.
 
 ## App keys
 
@@ -116,8 +133,8 @@ published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
 of its usage record), `call refused` lines (status and reason), and
-`price missing`, `provider unreachable` and `usage record not written`
-lines. They never hold a body, a prompt, an output or a key.
+`price missing`, `provider unreachable`, `provider stream cut` and
+`usage record not written` lines. They never hold a body, a prompt, an output or a key.
 
 ## If the gateway is down
 
