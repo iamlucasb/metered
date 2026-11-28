@@ -10,5 +10,8 @@
   },
   "scripts": {
     "typecheck": "tsc"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   }
 }

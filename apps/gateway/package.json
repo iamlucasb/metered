@@ -9,6 +9,8 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@metered/protocol": "workspace:*"
+    "@metered/protocol": "workspace:*",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
   }
 }
