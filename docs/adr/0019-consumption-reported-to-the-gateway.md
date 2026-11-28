@@ -66,6 +66,13 @@ What a debit covers:
   operator's), or leaves them waiting. Refusing it instead would leave the
   app retrying a report it cannot fix, since the cost is frozen.
 
+**Report ids never go back.** The admin pulls the reports after the last
+id it holds. A report's id is therefore above every id the gateway gave
+before, its time in microseconds when that is higher than the last id plus
+one: a gateway restored from an earlier backup does not give again an id
+the admin already holds for another copy, which the admin would skip. If
+the clock goes back, the id is still the last one plus one.
+
 The apps' statement holds the copies and their debits only: grants,
 adjustments and credit notes stay in the admin's statement.
 

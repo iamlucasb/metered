@@ -609,11 +609,15 @@ describe("internal API: price list", () => {
 });
 
 describe("internal API: consumption reports", () => {
+  const REPORTED_AT = "2030-01-05T09:00:01.000Z";
+  /** The first report's id: its time in microseconds. */
+  const FIRST_ID = Date.parse(REPORTED_AT) * 1000;
+
   function reportCopy(copyRef: string, attemptRef: string) {
     return store.recordConsumptionReport(
       "sample-app",
       { copyRef, attemptRef, finishedAt: "2030-01-05T09:00:00Z" },
-      "2030-01-05T09:00:01.000Z",
+      REPORTED_AT,
     );
   }
 
@@ -631,7 +635,7 @@ describe("internal API: consumption reports", () => {
     expect(first.more).toBe(true);
     expect(first.reports).toEqual([
       {
-        id: 1,
+        id: FIRST_ID,
         app: "sample-app",
         copyRef: COPY_A,
         attemptRef: ATTEMPT_2,
@@ -644,11 +648,11 @@ describe("internal API: consumption reports", () => {
     ]);
     const rest = consumptionReportPageSchema.parse(
       await (
-        await call(`${INTERNAL_API_PATHS.consumptionReports}?after=1`)
+        await call(`${INTERNAL_API_PATHS.consumptionReports}?after=${FIRST_ID}`)
       ).json(),
     );
     expect(rest.more).toBe(false);
-    expect(rest.reports.map((report) => report.id)).toEqual([2]);
+    expect(rest.reports.map((report) => report.id)).toEqual([FIRST_ID + 1]);
   });
 
   it("refuses a cursor that is not a number", async () => {
@@ -664,7 +668,7 @@ describe("internal API: consumption reports", () => {
       method: "POST",
       body: {
         debits: [
-          { reportId: 1, debitedHundredths: 412, refunded: false },
+          { reportId: FIRST_ID, debitedHundredths: 412, refunded: false },
           { reportId: 99, debitedHundredths: 1, refunded: false },
         ],
       },
@@ -682,7 +686,9 @@ describe("internal API: consumption reports", () => {
       (
         await call(INTERNAL_API_PATHS.consumptionDebits, {
           method: "POST",
-          body: { debits: [{ reportId: 1, debitedHundredths, refunded }] },
+          body: {
+            debits: [{ reportId: FIRST_ID, debitedHundredths, refunded }],
+          },
         })
       ).json();
     expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });

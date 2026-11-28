@@ -502,6 +502,10 @@ lost from it.
 Usage records written after the backup are lost; the `call` lines of the
 gateway's logs for that window still hold their metadata, so they can be
 re-entered by hand. Keys added after the backup must be added again.
+The gateway may go back alone: the reports it records afterwards never get
+the id of a report the admin already holds (ADR 0019), so they are debited.
+Copies reported after the backup are lost from its store and from the
+apps' statements, not from the admin's ledger, which keeps their debits.
 
 ## Upgrading
 

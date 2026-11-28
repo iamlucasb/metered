@@ -122,7 +122,7 @@ describe("consumption reports", () => {
     // 1.25 USD of the last attempt; the first attempt's 0.50 USD stays out.
     expect(reports).toEqual([
       {
-        id: 1,
+        id: Date.parse(receipt.reportedAt) * 1000,
         app: "sample-app",
         copyRef: COPY,
         attemptRef: LAST_ATTEMPT,

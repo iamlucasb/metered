@@ -2159,6 +2159,135 @@ function auditChain(admin: Admin) {
   return admin.texts("/audit", ".notice");
 }
 
+/**
+ * A command of the tools image as root, with deploy/ (its backup and restore
+ * scripts), the backups' directory and the age recipients, and the volumes
+ * given: as the operator runs them on the host.
+ */
+function backupTools(
+  files: Files,
+  volumes: string[],
+  command: string,
+  stdin?: string,
+): Run {
+  return sh(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "-i",
+      ...volumes.flatMap((v) => ["-v", v]),
+      "-v",
+      `${join(root, "deploy")}:/deploy:ro`,
+      "-v",
+      `${files.dir}/backups:/backups`,
+      "-v",
+      `${files.dir}/backup-recipients.txt:/recipients.txt:ro`,
+      IMAGES.tools,
+      "bash",
+      "-c",
+      command,
+    ],
+    stdin === undefined ? {} : { stdin },
+  );
+}
+
+/** A copy of one OCR call, reported finished; its ref. */
+function reportedCopy(j: Omit<Journey, "copies">): string {
+  const copyRef = newRef("copy");
+  const attemptRef = newRef("try");
+  const [call, report] = probe(CONTAINERS.client, [
+    aiCall(PATHS.ocr, ocrBody(), j.appKey, { copyRef, attemptRef }),
+    consumption(
+      j.appKey,
+      j.appSigner,
+      "POST",
+      CONSUMPTION_API_PATHS.consumptions,
+      JSON.stringify({
+        copyRef,
+        attemptRef,
+        finishedAt: new Date().toISOString(),
+      }),
+      { "idempotency-key": copyRef },
+    ),
+  ]);
+  must(call?.status === 200 && report?.status === 201, "a reported copy");
+  return copyRef;
+}
+
+/** The app's statement line of a copy, once the admin debited it. */
+async function debitedLine(j: Omit<Journey, "copies">, copyRef: string) {
+  return eventually(
+    () =>
+      jsonOf<{
+        lines?: { copyRef: string; debitedHundredths: number | null }[];
+      }>(
+        probeOne(
+          CONTAINERS.client,
+          consumption(
+            j.appKey,
+            j.appSigner,
+            "GET",
+            `${CONSUMPTION_API_PATHS.statement}?month=${thisMonth()}`,
+          ),
+        ),
+      ).lines?.find((l) => l.copyRef === copyRef),
+    (line) => line?.debitedHundredths != null,
+  );
+}
+
+async function gatewayRestoredAlone(j: Omit<Journey, "copies">) {
+  step("The gateway alone put back from its backup, as the runbook says");
+  const volume = must(
+    inspect<{ Name?: string; Destination: string }[]>(
+      CONTAINERS.gateway,
+      ".Mounts",
+    ).find((m) => m.Destination === "/data")?.Name,
+    "the gateway's volume",
+  );
+  const backup = must(
+    /^(gateway-\S+\.sqlite\.age)$/m.exec(
+      backupTools(
+        j.files,
+        [`${volume}:/gateway`],
+        "GATEWAY_DB=/gateway/gateway.sqlite BACKUP_DIR=/backups AGE_RECIPIENTS_FILE=/recipients.txt BACKUP_KEEP=1 /deploy/backup.sh",
+      ).stdout,
+    )?.[1],
+    "a gateway backup",
+  );
+  // A copy reported after the backup: debited, then lost with the store.
+  const lost = reportedCopy(j);
+  check(
+    "a copy reported after the backup is debited",
+    (await debitedLine(j, lost))?.debitedHundredths != null,
+  );
+  sh(["docker", "stop", CONTAINERS.gateway]);
+  backupTools(
+    j.files,
+    [`${volume}:/gateway`],
+    [
+      `AGE_IDENTITY_FILE=- /deploy/restore.sh /backups/${backup} /gateway/gateway.restored.sqlite`,
+      "mkdir /gateway/aside",
+      "mv /gateway/gateway.sqlite /gateway/gateway.sqlite-wal /gateway/gateway.sqlite-shm /gateway/aside/ 2>/dev/null || true",
+      "mv /gateway/gateway.restored.sqlite /gateway/gateway.sqlite",
+      "chown 65532:65532 /gateway/gateway.sqlite",
+    ].join(" && "),
+    j.files.ageIdentity,
+  );
+  sh(["docker", "start", CONTAINERS.gateway]);
+  check(
+    "the gateway starts on its restored store",
+    await waitHealthy(CONTAINERS.gateway),
+  );
+  const next = reportedCopy(j);
+  const line = await debitedLine(j, next);
+  check(
+    "a copy reported after the restore is debited, not skipped",
+    line?.debitedHundredths != null,
+    line,
+  );
+}
+
 async function backupAndRestore(j: Omit<Journey, "copies">) {
   step("Backup while running, restore into fresh volumes");
   const ledgerBefore = await j.admin.texts(
@@ -2176,26 +2305,7 @@ async function backupAndRestore(j: Omit<Journey, "copies">) {
     thisMonth(),
   ]).stdout;
   const tools = (volumes: string[], command: string, stdin?: string) =>
-    sh(
-      [
-        "docker",
-        "run",
-        "--rm",
-        "-i",
-        ...volumes.flatMap((v) => ["-v", v]),
-        "-v",
-        `${join(root, "deploy")}:/deploy:ro`,
-        "-v",
-        `${j.files.dir}/backups:/backups`,
-        "-v",
-        `${j.files.dir}/backup-recipients.txt:/recipients.txt:ro`,
-        IMAGES.tools,
-        "bash",
-        "-c",
-        command,
-      ],
-      stdin === undefined ? {} : { stdin },
-    );
+    backupTools(j.files, volumes, command, stdin);
   const backup = tools(
     [`${PROJECT}_gateway-data:/gateway`, `${PROJECT}_admin-data:/admin`],
     "GATEWAY_DB=/gateway/gateway.sqlite ADMIN_DB=/admin/admin.sqlite BACKUP_DIR=/backups AGE_RECIPIENTS_FILE=/recipients.txt /deploy/backup.sh",
@@ -2549,6 +2659,7 @@ async function main() {
 
     await restarts(journey);
     await backupAndRestore(journey);
+    await gatewayRestoredAlone(journey);
     noContentKept(files);
     logReview();
   } catch (error) {

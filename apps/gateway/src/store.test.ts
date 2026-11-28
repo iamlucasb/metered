@@ -150,3 +150,78 @@ describe("signature nonces", () => {
     reopened.close();
   });
 });
+
+describe("consumption report ids", () => {
+  const T0 = Date.parse("2030-01-15T10:00:00.000Z");
+  const at = (ms: number) => new Date(ms).toISOString();
+
+  /** A call of the attempt, so that it can be reported. */
+  function reportable(
+    store: ReturnType<typeof openStore>,
+    copyRef: string,
+    attemptRef: string,
+  ) {
+    store.recordUsage({
+      at: "2030-01-15T09:00:00.000Z",
+      app: "sample-app",
+      keyId: 1,
+      copyRef,
+      attemptRef,
+      provider: "openai",
+      operation: "responses",
+      model: "text-model-a",
+      status: 200,
+      outcome: "completed",
+      durationMs: 10,
+      usage: { ...NO_USAGE, inputTokens: 10 },
+      usageUnknown: false,
+      costMicroUsd: 5,
+      priceListVersion: "test-1",
+    });
+  }
+
+  function report(
+    store: ReturnType<typeof openStore>,
+    copyRef: string,
+    reportedAtMs: number,
+  ): number {
+    reportable(store, copyRef, copyRef);
+    const result = store.recordConsumptionReport(
+      "sample-app",
+      {
+        copyRef,
+        attemptRef: copyRef,
+        finishedAt: "2030-01-15T09:30:00.000Z",
+      },
+      at(reportedAtMs),
+    );
+    expect(result.kind).toBe("recorded");
+    const page = store.consumptionReports({ after: 0, limit: 1000 });
+    const row = page.reports.find((r) => r.copyRef === copyRef);
+    if (row === undefined) throw new Error("report not listed");
+    return row.id;
+  }
+
+  it("never gives an id twice, even to a store restored from an earlier backup", () => {
+    const path = join(dir, "gateway.sqlite");
+    const live = openStore(path);
+    report(live, "copy_ref_example_00000001", T0);
+    const backup = join(dir, "backup.sqlite");
+    new Database(path).run(`VACUUM INTO '${backup}'`);
+    const lost = report(live, "copy_ref_example_00000002", T0 + 60_000);
+    live.close();
+
+    const restored = openStore(backup);
+    const next = report(restored, "copy_ref_example_00000003", T0 + 120_000);
+    expect(next).toBeGreaterThan(lost);
+    restored.close();
+  });
+
+  it("keeps ids increasing when the clock goes back", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    const first = report(store, "copy_ref_example_00000001", T0);
+    const second = report(store, "copy_ref_example_00000002", T0 - 3_600_000);
+    expect(second).toBe(first + 1);
+    store.close();
+  });
+});
