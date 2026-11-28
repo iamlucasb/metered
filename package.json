@@ -23,6 +23,7 @@
     "usage:summary": "bun apps/gateway/src/usage-cli.ts",
     "admin:setup": "bun apps/admin/src/setup-cli.ts",
     "admin:signing-key": "bun apps/admin/src/signing-key-cli.ts",
+    "prices:import": "bun apps/admin/src/prices-cli.ts",
     "dev": "bun scripts/dev.ts",
     "dev:seed": "bun apps/gateway/src/testing/dev-seed-cli.ts && bun apps/admin/src/testing/dev-seed-cli.ts",
     "dev:report": "bun scripts/dev-report.ts"

@@ -22,7 +22,29 @@ describe("loadConfig", () => {
       signingKey: privateKey,
       mail: null,
       maxMovementHundredths: 1_000_000,
+      modelsDev: {
+        rawBaseUrl: "https://raw.githubusercontent.com",
+        apiBaseUrl: "https://api.github.com",
+      },
     });
+  });
+
+  it("reads models.dev from a local mirror only on this machine, for development", () => {
+    expect(
+      loadConfig({
+        ...minimal,
+        MODELS_DEV_MIRROR_URL: "http://127.0.0.1:4315/",
+      }).modelsDev,
+    ).toEqual({
+      rawBaseUrl: "http://127.0.0.1:4315/raw",
+      apiBaseUrl: "http://127.0.0.1:4315/api",
+    });
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        MODELS_DEV_MIRROR_URL: "https://mirror.example.test",
+      }),
+    ).toThrow("MODELS_DEV_MIRROR_URL");
   });
 
   it("reads the ceiling of a movement in credits", () => {

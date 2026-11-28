@@ -54,6 +54,19 @@ const envSchema = z.object({
   /** Every reminder is copied to this address; test mails go there. */
   OPERATOR_EMAIL: optional(z.email()),
   /** The most credits one invoice, adjustment or credit note may move. */
+  /**
+   * A local copy of GitHub's raw files (`/raw`) and API (`/api`) to read
+   * models.dev from, for development: on this machine only.
+   */
+  MODELS_DEV_MIRROR_URL: optional(
+    z
+      .url({ protocol: /^https?$/ })
+      .refine(
+        (value) => LOCAL_HOSTS.has(new URL(value).hostname),
+        "on this machine only",
+      )
+      .transform((value) => value.replace(/\/+$/, "")),
+  ),
   MAX_MOVEMENT_CREDITS: optional(
     z.coerce.number().int().positive().max(1_000_000_000),
   ).transform((value) => value ?? 10_000),
@@ -70,6 +83,11 @@ export type Config = {
   readonly mail: MailSettings | null;
   /** The ceiling of one grant, adjustment or credit note, in hundredths. */
   readonly maxMovementHundredths: number;
+  /** Where models.dev is read from: GitHub, or a local mirror. */
+  readonly modelsDev: {
+    readonly rawBaseUrl: string;
+    readonly apiBaseUrl: string;
+  };
 };
 
 /** Errors name the variable, never its value. */
@@ -131,5 +149,15 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     signingKey: e.ADMIN_SIGNING_KEY,
     mail,
     maxMovementHundredths: e.MAX_MOVEMENT_CREDITS * 100,
+    modelsDev:
+      e.MODELS_DEV_MIRROR_URL === undefined
+        ? {
+            rawBaseUrl: "https://raw.githubusercontent.com",
+            apiBaseUrl: "https://api.github.com",
+          }
+        : {
+            rawBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/raw`,
+            apiBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/api`,
+          },
   };
 }
