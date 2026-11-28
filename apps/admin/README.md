@@ -70,11 +70,15 @@ repository root (see the root README).
 
 Alone: `DATA_DIR=./data ADMIN_ORIGIN=… GATEWAY_INTERNAL_URL=… ADMIN_SIGNING_KEY=… bun run start:admin`.
 
-The container image (`apps/admin/Dockerfile`) runs as a non-root user with
-a read-only root file system; `/data` is its only writable path. Serve it
-on the private network only, behind TLS (for example `tailscale serve`,
-never a public route), and give it a network to the gateway's internal port
-that the consuming apps do not share.
+The container image (`apps/admin/Dockerfile`, published as
+`ghcr.io/<owner>/metered-admin`) runs as a non-root user with a read-only
+root file system; `/data` is its only writable path.
+[`deploy/compose.yaml`](../../deploy/compose.yaml) runs it next to the
+gateway: on a network shared with the gateway's internal port only,
+published on the host's loopback, served to the tailnet with
+`tailscale serve`, never a public route. See the
+[runbook](../../docs/runbook.md#the-admin) for the keys, the first sign-in
+and the backups.
 
 Logs are JSON lines on stdout: `admin started`, `admin stopping`, `admin
 not started`, `gateway unavailable` (with the reason, such as `status 401`

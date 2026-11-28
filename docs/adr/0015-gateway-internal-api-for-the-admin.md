@@ -27,8 +27,10 @@ own SQLite file for what is its own (passkeys, sessions, the audit log).
   stays a few lines of standard `node:crypto` calls. The signer and the
   verifier live in `packages/protocol`, next to the schemas of every answer.
 - **Network.** The internal port is reachable only on a network the gateway
-  shares with the admin, never published. The signature is the control; the
-  network is a second one.
+  shares with the admin, never published: the gateway binds it to its own
+  alias on that network (`INTERNAL_HOST`). The signature is the control; the
+  network is a second one. A fixed window of 600 requests a minute bounds a
+  flood, and the relay starts even when the internal API cannot.
 - **Same logic, not a copy.** The API answers from the gateway's own store
   queries and reuses `usage-summary` (the export is the text of
   `usage:summary`) and the app key store. App names follow one schema,

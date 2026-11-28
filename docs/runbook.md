@@ -1,6 +1,6 @@
 # Runbook
 
-How to run the gateway on a Docker host managed by
+How to run the gateway and the admin on a Docker host managed by
 [Dokploy](https://dokploy.com), next to a consuming app that Dokploy
 already runs as a compose. Every value below is a placeholder: use your own
 names and paths, and keep real keys and prices out of this repository.
@@ -14,31 +14,37 @@ Placeholders used here:
 | `<consuming-app>`     | The Dokploy app name of the consuming app's compose.              |
 | `<app-network>`       | The consuming app's Docker network the gateway joins.             |
 | `<gateway-container>` | The gateway's container: `<gateway-app>-gateway-1`.               |
+| `<admin-container>`   | The admin's container: `<gateway-app>-admin-1`.                   |
+| `<admin-origin>`      | The https address the tailnet serves the admin at.                |
 | `/srv/metered`        | A host directory for the gateway's files (any root-owned path).   |
 
 ## What gets deployed
 
-- **The image** `ghcr.io/<owner>/metered-gateway`, built for `linux/amd64`
-  and `linux/arm64` by `.github/workflows/images.yml` on every push to
+- **The images** `ghcr.io/<owner>/metered-gateway` and
+  `ghcr.io/<owner>/metered-admin`, built for `linux/amd64` and `linux/arm64` by `.github/workflows/images.yml` on every push to
   `main` (tags `main` and `sha-<commit>`) and on each version tag `vX.Y.Z`
   (tags `X.Y.Z`, `X.Y`, `latest`). Each image carries provenance and SBOM
   attestations and a cosign signature.
-- **The compose** [`deploy/compose.yaml`](../deploy/compose.yaml): the
-  gateway alone, on the consuming app's network, with no published port and
-  no Traefik label (ADR 0006), a data volume for its SQLite file
-  (ADR 0007), a read-only root file system, and a health check on
-  `/healthz`.
-- **Two host files**, outside the repository: the settings and provider
-  secrets, and the price list.
+- **The compose** [`deploy/compose.yaml`](../deploy/compose.yaml):
+  - the gateway, on the consuming app's network, with no published port and
+    no Traefik label (ADR 0006), a data volume for its SQLite file
+    (ADR 0007);
+  - the admin, on a network it shares with the gateway's internal port
+    only (ADR 0015), its own data volume, its port published on the host's
+    loopback only, for `tailscale serve` (ADR 0016);
+  - both with a read-only root file system and a health check on
+    `/healthz`.
+- **Three host files**, outside the repository: the gateway's settings and
+  provider secrets, the admin's settings, and the price list.
 
-The gateway is one process on one SQLite file: one replica per store.
+Each service is one process on one SQLite file: one replica per store.
 
 ## First deployment
 
 ### 1. Pick and check the image
 
-New GHCR packages are private. Either make the package
-`metered-gateway` public (GitHub, Packages, Package settings), or add a
+New GHCR packages are private. Either make the packages
+`metered-gateway` and `metered-admin` public (GitHub, Packages, Package settings), or add a
 registry with a `read:packages` token in Dokploy (Settings, Registry).
 
 Pin the image by digest, never by a moving tag. Read the digest of a tag
@@ -54,7 +60,7 @@ cosign verify ghcr.io/<owner>/metered-gateway@sha256:<digest> \
 ```
 
 It succeeds only for an image signed by this repository's workflow, on
-`main` or a version tag. The provenance and the SBOM:
+`main` or a version tag. Do the same for `metered-admin`. The provenance and the SBOM:
 `docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
 (or `.SBOM`).
 
@@ -65,15 +71,37 @@ On the host, as root:
 ```sh
 install -d -m 755 /srv/metered
 install -m 600 /dev/null /srv/metered/gateway.env
+install -m 600 /dev/null /srv/metered/admin.env
 install -m 644 /dev/null /srv/metered/price-list.json
 ```
+
+The admin signs its requests to the gateway with an Ed25519 key pair
+(ADR 0015). Make one on any machine with a checkout of this repository, or
+with the admin's image
+(`docker run --rm --entrypoint bun ghcr.io/<owner>/metered-admin@sha256:<digest> apps/admin/src/signing-key-cli.ts`):
+
+```sh
+bun run admin:signing-key
+```
+
+It prints `ADMIN_SIGNING_KEY=…` (secret) and `ADMIN_PUBLIC_KEY=…`
+(public). Copy each line straight into its file below, then clear the
+terminal; never paste the private key anywhere else.
 
 - `gateway.env`: the settings of
   [`apps/gateway/.env.example`](../apps/gateway/.env.example), with the
   real provider keys. Docker reads it as root at start; it never enters the
   image, the repository or Dokploy. `GOOGLE_SERVICE_ACCOUNT_JSON` is the
   whole JSON key on one line. Leave `DATA_DIR`, `PRICE_LIST_PATH` and
-  `PORT` out: the compose sets them.
+  `PORT` out: the compose sets them, with `INTERNAL_PORT` and
+  `INTERNAL_HOST`. Add the `ADMIN_PUBLIC_KEY=…` line: without it the
+  gateway serves no internal API, and the admin cannot read it.
+- `admin.env`: the settings of
+  [`apps/admin/.env.example`](../apps/admin/.env.example):
+  `ADMIN_SIGNING_KEY=…`, and `ADMIN_ORIGIN=<admin-origin>`, the address you
+  will open (see [The admin](#the-admin)). Passkeys are bound to that
+  address: changing it later means enrolling them again. Leave `DATA_DIR`,
+  `PORT` and `GATEWAY_INTERNAL_URL` out: the compose sets them.
 - `price-list.json`: see [Filling the price list](#filling-the-price-list).
   The container's user (65532) reads it, hence mode 644; it holds no
   secret.
@@ -104,12 +132,15 @@ network: prefer a network that holds the app's services only.
 
    ```sh
    METERED_GATEWAY_IMAGE=ghcr.io/<owner>/metered-gateway@sha256:<digest>
+   METERED_ADMIN_IMAGE=ghcr.io/<owner>/metered-admin@sha256:<digest>
    GATEWAY_ENV_FILE=/srv/metered/gateway.env
+   ADMIN_ENV_FILE=/srv/metered/admin.env
    PRICE_LIST_FILE=/srv/metered/price-list.json
    APP_NETWORK=<app-network>
+   ADMIN_PORT=8090
    ```
 
-4. No domain, and leave "Isolated deployment" off: the gateway has no
+4. No domain, and leave "Isolated deployment" off: neither service has a
    route from outside.
 5. Deploy.
 
@@ -127,7 +158,9 @@ docker logs <gateway-container> 2>&1 | head -n 5
 - The status says `healthy`, and the ports column only shows `8080/tcp`,
   with no `0.0.0.0:` or `[::]:` binding: nothing is published on the host.
 - The first log line is `gateway started`, with the price list version,
-  `pricesToConfirm`, and `true` for each configured provider. A missing or
+  `pricesToConfirm`, `internalPort: 8081` (the admin's API is up; an
+  `internal API not started` line says why it is not), and `true` for each
+  configured provider. A missing or
   invalid setting stops the gateway with `gateway not started`, naming the
   variable.
 - From the consuming app's calling container, `http://metered-gateway:8080/healthz`
@@ -136,11 +169,16 @@ docker logs <gateway-container> 2>&1 | head -n 5
   the image has).
 - From outside the host, nothing answers: no domain points at the
   gateway, and port 8080 of the host's public address is closed.
+- `docker ps --filter name=<admin-container> --format '{{ .Status }} {{ .Ports }}'`
+  says `healthy` and `127.0.0.1:8090->8090/tcp`: bound to the loopback,
+  never `0.0.0.0`. Its first log line is `admin started`.
 
 ## Creating an app key
 
-One key per consuming app and per environment (ADR 0006, ADR 0014). The
-image has no shell: run the command with `docker exec`, not in a terminal.
+One key per consuming app and per environment (ADR 0006, ADR 0014). Create
+it in the admin, « Clés d'app » (the key is shown once), or, without the
+admin, with the command. The image has no shell: run the command with
+`docker exec`, not in a terminal.
 
 ```sh
 docker exec <gateway-container> bun apps/gateway/src/key-cli.ts add <consuming-app>-<environment>
@@ -252,7 +290,8 @@ direct-route windows. Once an invoice confirms a price, set its
 ## Backups
 
 [`deploy/backup.sh`](../deploy/backup.sh) takes a consistent snapshot of
-the SQLite file while the gateway runs (`VACUUM INTO`, never a copy of a
+each SQLite file (the gateway's and, with `ADMIN_DB`, the admin's) while
+the services run (`VACUUM INTO`, never a copy of a
 file in WAL mode), checks it, encrypts it with [age](https://age-encryption.org)
 to your public key(s), and keeps the newest `BACKUP_KEEP` (default 14).
 
@@ -266,18 +305,22 @@ Once:
    write the public key, one per line, to `/srv/metered/backup-recipients.txt`.
    Add a second recipient (a second key kept elsewhere) if you want two ways
    to restore.
-3. Find the data volume: `docker volume inspect <gateway-app>_gateway-data --format '{{ .Mountpoint }}'`.
+3. Find the data volumes: `docker volume inspect <gateway-app>_gateway-data --format '{{ .Mountpoint }}'`,
+   and the same for `<gateway-app>_admin-data`.
 4. Run it every night as root, for example with cron:
 
    ```sh
    GATEWAY_DB=<mountpoint>/gateway.sqlite
+   ADMIN_DB=<admin mountpoint>/admin.sqlite
    BACKUP_DIR=/srv/metered/backups
    AGE_RECIPIENTS_FILE=/srv/metered/backup-recipients.txt
    17 3 * * * root /srv/metered/backup.sh
    ```
 
-   (in `/etc/cron.d/metered-backup`, with the three variables above the
-   job line).
+   (in `/etc/cron.d/metered-backup`, with the four variables above the
+   job line). It writes `gateway-<time>.sqlite.age` and
+   `admin-<time>.sqlite.age`.
+
 5. Copy `BACKUP_DIR` off the host (an object store, another machine): a
    backup on the same disk does not survive the disk. The files are
    encrypted; the copy needs no other protection. Make a missed backup
@@ -286,8 +329,8 @@ Once:
 ## Restoring a backup
 
 [`deploy/restore.sh`](../deploy/restore.sh) decrypts a backup into a new
-file and checks it: integrity, the gateway's tables, and their counts. It
-never overwrites a file.
+file and checks it: integrity, the tables of a gateway or an admin store,
+and their counts. It never overwrites a file.
 
 **Test a restore every month**, without touching the running gateway, on
 the machine that holds the private key or on the host with the key typed
@@ -299,7 +342,9 @@ AGE_IDENTITY_FILE=- ./restore.sh gateway-<time>.sqlite.age /tmp/restore-test.sql
 
 It prints the number of app keys and usage records and the time of the
 last record: compare them with the live gateway (`key-cli list`,
-`usage-cli`). Then delete the test file.
+`usage-cli`). For an admin backup it prints the passkeys, the audit log
+entries and the last one: compare with « Sécurité » and « Journal ». Then
+delete the test file.
 
 **To put a backup back** under the gateway:
 
@@ -314,6 +359,11 @@ last record: compare them with the live gateway (`key-cli list`,
    `chown 65532:65532 gateway.sqlite`.
 4. Start the gateway; check `gateway started` and `key-cli list`.
 
+The admin's store goes back the same way: stop the admin, and use
+`admin.sqlite` instead of `gateway.sqlite`. Then open « Journal »: the
+chain must hold. Passkeys enrolled and actions taken after the backup are
+lost from it.
+
 Usage records written after the backup are lost; the `call` lines of the
 gateway's logs for that window still hold their metadata, so they can be
 re-entered by hand. Keys added after the backup must be added again.
@@ -325,27 +375,81 @@ re-entered by hand. Keys added after the backup must be added again.
    and `apps/gateway/.env.example` for new settings.
 2. Read the new digest and verify its signature (first deployment, step 1).
 3. Take a backup (`backup.sh`) just before.
-4. In Dokploy, set `METERED_GATEWAY_IMAGE` to the new digest and redeploy,
+4. In Dokploy, set `METERED_GATEWAY_IMAGE` and `METERED_ADMIN_IMAGE` to
+   the new digests and redeploy,
    at a quiet time: the gateway lets calls in flight end before it stops
    (up to `stop_grace_period`), and the consuming apps get errors until the
    new container is healthy.
-5. Check `gateway started`, the health status, and a few `call` lines.
+5. Check `gateway started`, `admin started`, the health status, and a few
+   `call` lines.
 
 To go back, redeploy the previous digest. If the new version changed the
 store's schema, restore the backup of step 3 as well.
 
 ## The admin
 
-The admin service does not exist yet. When it does, it gets no Traefik
-label and no public port either: the commented `admin` service of
-`deploy/compose.yaml` publishes its port on the host's loopback only
-(`127.0.0.1:<port>`), and the host serves it to the operator's tailnet with
-[Tailscale Serve](https://tailscale.com/kb/1312/serve), never Funnel:
+The admin has no Traefik label and no public port: the compose publishes
+it on the host's loopback only (`127.0.0.1:<ADMIN_PORT>`), and the host
+serves it to the operator's tailnet with
+[Tailscale Serve](https://tailscale.com/kb/1312/serve), never Funnel.
+
+### Serving it on the tailnet
+
+On the host, as root:
 
 ```sh
-tailscale serve --bg --https=<tailnet-port> http://127.0.0.1:<port>
+tailscale serve --bg --https=443 http://127.0.0.1:8090
+tailscale serve status
 ```
 
-Restrict that port to the operator's devices with the tailnet's access
-rules. How the admin reads the gateway's usage records is not decided yet
-(ADR 0007).
+`serve status` shows the https address: it is `<admin-origin>`, the
+`ADMIN_ORIGIN` of `admin.env` (redeploy if you change it). Restrict the
+host's port 443 to the operator's devices with the tailnet's access rules,
+and turn on Tailnet Lock if you can. Open the admin at that https address
+only: plain http is refused outside localhost.
+
+### First sign-in
+
+1. On the host, make a setup token (valid 30 minutes, once):
+
+   ```sh
+   docker exec <admin-container> bun apps/admin/src/setup-cli.ts
+   ```
+
+2. Open `<admin-origin>`: it shows « Première mise en service ». Paste the
+   token, name the passkey, and enrol it with Bitwarden, Touch ID, or a
+   security key. The passkey must verify you (unlock, fingerprint, PIN).
+3. Ten **recovery codes** appear once. Write them down or print them and
+   keep them offline, away from the vault that holds the passkey. Each
+   works once.
+4. In « Sécurité », enrol a **second passkey** with another provider (for
+   example Bitwarden and the Apple keychain): losing one does not lock you
+   out.
+5. In « Journal », note the head (number and hash) somewhere off the
+   server, and again from time to time (ADR 0017).
+
+`admin:setup` refuses once a passkey is enrolled. A lost passkey: sign in
+with a recovery code (every other session ends), enrol a new passkey,
+remove the lost one, and generate new codes if few are left. Both lost:
+there is no console recovery yet; stop the admin, move `admin.sqlite`
+aside (keep it: it holds the audit log) and start over with
+`admin:setup`.
+
+### Day to day
+
+- A session lasts 12 hours. Creating or revoking an app key, adding or
+  removing a passkey and replacing the recovery codes ask for a passkey
+  check if the last one is older than 15 minutes.
+- « Consommation » exports the month as `usage:summary` prints it, for the
+  monthly check against the invoices.
+- « Grille de prix » shows the price list in force; edit it in the host
+  file, as above.
+- `gateway unavailable` in the admin's logs with `status 401`: the gateway
+  does not know the admin's public key (`ADMIN_PUBLIC_KEY`), or the two
+  halves are not from the same pair.
+
+### Rotating the admin's key pair
+
+Make a new pair (`admin:signing-key`), put `ADMIN_PUBLIC_KEY` in
+`gateway.env` and `ADMIN_SIGNING_KEY` in `admin.env`, and redeploy the
+compose. Do it at once if `admin.env` may have leaked.
