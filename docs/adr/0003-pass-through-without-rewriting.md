@@ -24,13 +24,21 @@ Rules that follow:
 - No cache, no retries, no fallback to another model or provider. Retries
   belong to the consuming app.
 
-## Open questions
+## Settled in phase 1
 
-- **Route layout.** The consuming side already defines the gateway paths:
-  `/openai/…` (OpenAI Responses), `/genai/…` (Gemini `generateContent`) and
-  `/v1/ocr` (Mistral OCR). The Gemini path follows the Gemini API shape while
-  the upstream is Vertex AI in the EU region: how the gateway maps the path
-  and model to the Vertex address, while still not touching the body, is to
-  be settled in phase 1.
-- **Embeddings.** The consuming side also knows embeddings routes (OpenAI,
-  Mistral). Whether the gateway relays them in phase 1 is not decided.
+- **Route layout**: `/openai/responses`, `/openai/embeddings`,
+  `/genai/v1beta/models/{model}:generateContent` (and
+  `:streamGenerateContent`), `/v1/ocr`, `/v1/embeddings`. The Gemini path is
+  mapped to Vertex AI without touching the body (ADR 0013).
+- **Embeddings** (OpenAI and Mistral) go through the gateway and are
+  metered.
+- **Usage from a stream** is read from the events as they pass (the
+  `response.completed` event of OpenAI, the last chunk of Gemini), and the
+  bytes go to the app unchanged and unbuffered.
+- **Headers.** The app key, the refs, cookies and hop-by-hop headers are not
+  forwarded; the provider's cookies are not relayed back. Since the gateway
+  receives the response decompressed, it drops `content-encoding` and
+  `content-length`; the body bytes are the provider's.
+- **Ends.** A call is cut after `UPSTREAM_TIMEOUT_MS` (6 minutes) end to end
+  (`504` before the response starts, a cut connection after). An app that
+  goes away cancels the provider call.

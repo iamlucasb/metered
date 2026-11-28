@@ -1,0 +1,43 @@
+# Example only: adapt names and paths to your host. No real host, key or
+# price belongs in this file; secrets come from an env file you keep outside
+# the repository.
+#
+# The consuming apps join the `ai-internal` network and set
+#   AI_GATEWAY_URL=http://gateway:8080
+#   AI_GATEWAY_KEY=<a key from `bun run key:add <app>`>
+# Add a key:
+#   docker compose exec gateway bun apps/gateway/src/key-cli.ts add sample-app
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: apps/gateway/Dockerfile
+    image: metered-gateway:local
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    # OPENAI_API_KEY, MISTRAL_API_KEY, GOOGLE_SERVICE_ACCOUNT_JSON…
+    # See apps/gateway/.env.example.
+    env_file: ./gateway.env
+    environment:
+      DATA_DIR: /data
+      PRICE_LIST_PATH: /config/price-list.json
+    volumes:
+      - gateway-data:/data
+      - ./price-list.json:/config/price-list.json:ro
+    networks: [ai-internal, egress]
+    # No `ports:`: the gateway has no route from outside (ADR 0006).
+
+networks:
+  # Shared with the consuming apps; no way out.
+  ai-internal:
+    internal: true
+  # The gateway's only way out: to the providers.
+  egress: {}
+
+volumes:
+  gateway-data: {}

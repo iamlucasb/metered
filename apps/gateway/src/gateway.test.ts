@@ -1,0 +1,711 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { INTERNAL_USAGE_REF } from "@metered/protocol";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  chunkedResponse,
+  eventually,
+  fixture,
+  PROVIDER_KEYS,
+  startGateway,
+  type TestGateway,
+  VERTEX_ACCESS_TOKEN,
+} from "./testing/harness";
+
+const REFS = {
+  "X-Copy-Ref": "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c",
+  "X-Attempt-Ref": "a7d3c5e2f1a0b9cc8f2b6d4a1e94f0b9",
+};
+const REQUEST_MARKER = "SYNTHETIC-PROMPT-MARKER";
+const OUTPUT_MARKER = "SYNTHETIC-OUTPUT-MARKER";
+const responsesRequest = JSON.stringify({
+  model: "example-openai-text-model",
+  store: false,
+  reasoning: { effort: "high" },
+  input: `${REQUEST_MARKER} synthetic copy.`,
+});
+
+function jsonResponse(name: string, status = 200): Response {
+  return new Response(fixture(name), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function bytesOf(response: Response): Promise<Buffer> {
+  return Buffer.from(await response.arrayBuffer());
+}
+
+let gateway: TestGateway;
+
+beforeEach(() => {
+  gateway = startGateway();
+});
+
+afterEach(() => {
+  gateway.stop();
+});
+
+async function recordsOnceWritten() {
+  await eventually(() => gateway.store.usageRecords().length > 0);
+  return gateway.store.usageRecords();
+}
+
+describe("app key", () => {
+  it.each([
+    ["missing", { auth: null }],
+    ["wrong", { headers: { authorization: `Bearer mtr_${"x".repeat(43)}` } }],
+  ] as const)(
+    "refuses a %s key with 401, forwarding nothing",
+    async (_case, init) => {
+      const response = await gateway.post("/openai/responses", {
+        ...init,
+        headers: { ...REFS, ...("headers" in init ? init.headers : {}) },
+        auth: "auth" in init ? init.auth : null,
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({
+        error: {
+          type: "invalid_app_key",
+          message: "Missing or invalid app key.",
+        },
+      });
+      expect(gateway.provider.received).toHaveLength(0);
+    },
+  );
+
+  it("refuses a revoked key", async () => {
+    const [listed] = gateway.store.listAppKeys();
+    gateway.store.revokeAppKey(listed?.id ?? 0);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(401);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("never logs the key it refuses", async () => {
+    const wrong = `mtr_${"y".repeat(43)}`;
+    await gateway.post("/openai/responses", {
+      auth: null,
+      headers: { authorization: `Bearer ${wrong}` },
+    });
+    expect(JSON.stringify(gateway.logs)).not.toContain(wrong);
+  });
+});
+
+describe("usage refs", () => {
+  it("refuses a malformed ref with 400, forwarding nothing", async () => {
+    const response = await gateway.post("/openai/responses", {
+      headers: { ...REFS, "X-Copy-Ref": "learner name.pdf" },
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: { type: "invalid_usage_ref", message: "malformed X-Copy-Ref" },
+    });
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("refuses a lone ref with 400", async () => {
+    const response = await gateway.post("/openai/responses", {
+      headers: { "X-Copy-Ref": REFS["X-Copy-Ref"] },
+    });
+    expect(response.status).toBe(400);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("meters a call without refs under the internal ref", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      body: responsesRequest,
+    });
+    expect(response.status).toBe(200);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      copyRef: INTERNAL_USAGE_REF,
+      attemptRef: INTERNAL_USAGE_REF,
+    });
+  });
+
+  it("does not send the refs to the provider", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [received] = gateway.provider.received;
+    expect(received?.headers.get("x-copy-ref")).toBeNull();
+    expect(received?.headers.get("x-attempt-ref")).toBeNull();
+  });
+});
+
+describe("OpenAI Responses", () => {
+  it("relays the request unchanged, with the operator's key instead of the app's", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    await gateway.post("/openai/responses", {
+      body: responsesRequest,
+      headers: { ...REFS, "openai-beta": "sample" },
+    });
+    const [received] = gateway.provider.received;
+    expect(received?.method).toBe("POST");
+    expect(received?.path).toBe("/openai-upstream/v1/responses");
+    expect(received?.headers.get("authorization")).toBe(
+      `Bearer ${PROVIDER_KEYS.openai}`,
+    );
+    expect(received?.headers.get("openai-beta")).toBe("sample");
+    expect(new TextDecoder().decode(received?.body)).toBe(responsesRequest);
+  });
+
+  it("relays the response unchanged", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(await bytesOf(response)).toEqual(fixture("openai-responses.json"));
+  });
+
+  it("writes a usage record with the counters and the cost in micro-dollars", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [record] = await recordsOnceWritten();
+    // 1256 uncached × $1/M + 6144 cached × $0.10/M + 950 output × $8/M
+    // = 1256 + 614.4 + 7600 µ$ = 9470.4 µ$
+    expect(record).toMatchObject({
+      app: "sample-app",
+      copyRef: REFS["X-Copy-Ref"],
+      attemptRef: REFS["X-Attempt-Ref"],
+      provider: "openai",
+      operation: "responses",
+      model: "example-openai-text-model-2030-01-01",
+      status: 200,
+      outcome: "completed",
+      usage: {
+        inputTokens: 7400,
+        cachedInputTokens: 6144,
+        cacheWriteTokens: 0,
+        outputTokens: 950,
+        units: 0,
+      },
+      costMicroUsd: 9470,
+      priceListVersion: "test-2030-01-01",
+    });
+  });
+});
+
+describe("OpenAI Responses, streamed", () => {
+  const sse = { "content-type": "text/event-stream; charset=utf-8" };
+
+  it("relays the stream byte for byte, events split across chunks", async () => {
+    const stream = fixture("openai-responses-stream.sse");
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, { size: 37, headers: sse });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.headers.get("content-type")).toBe(sse["content-type"]);
+    expect(await bytesOf(response)).toEqual(stream);
+  });
+
+  it("reads the usage from the completed event", async () => {
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 64,
+        headers: sse,
+      });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    // 1024 uncached × $1/M + 1024 cached × $0.10/M + 300 × $8/M
+    // = 1024 + 102.4 + 2400 µ$
+    expect(record).toMatchObject({
+      model: "example-openai-text-model-2030-01-01",
+      usage: { inputTokens: 2048, cachedInputTokens: 1024, outputTokens: 300 },
+      costMicroUsd: 3526,
+      outcome: "completed",
+    });
+  });
+
+  it("meters an incomplete response from its usage", async () => {
+    const incomplete = Buffer.from(
+      [
+        'event: response.created\ndata: {"type":"response.created","response":{"model":"example-openai-text-model","usage":null}}\n\n',
+        'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"model":"example-openai-text-model","status":"incomplete","usage":{"input_tokens":100,"output_tokens":1000}}}\n\n',
+      ].join(""),
+    );
+    gateway.provider.respond = () =>
+      chunkedResponse(incomplete, { size: 1000, headers: sse });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    // 100 × $1/M + 1000 × $8/M
+    expect(record).toMatchObject({
+      usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 1000 },
+      costMicroUsd: 8100,
+    });
+  });
+
+  it("relays each chunk as it comes, without waiting for the end", async () => {
+    const stream = fixture("openai-responses-stream.sse");
+    let sent = 0;
+    gateway.provider.respond = () =>
+      new Response(
+        new ReadableStream({
+          async pull(controller) {
+            if (sent === 0) {
+              controller.enqueue(stream.subarray(0, 100));
+              sent = 1;
+              return;
+            }
+            // Holds the rest until the first chunk reached the app.
+            await eventually(() => sent === 2, 2000);
+            controller.enqueue(stream.subarray(100));
+            controller.close();
+          },
+        }),
+        { headers: sse },
+      );
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    const reader = response.body?.getReader();
+    const first = await reader?.read();
+    expect(first?.value?.byteLength).toBe(100);
+    sent = 2;
+    await reader?.cancel();
+  });
+});
+
+describe("OpenAI embeddings", () => {
+  it("relays to the embeddings endpoint and meters the input tokens", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-embeddings.json");
+    const response = await gateway.post("/openai/embeddings", {
+      headers: REFS,
+    });
+    expect(await bytesOf(response)).toEqual(fixture("openai-embeddings.json"));
+    expect(gateway.provider.received[0]?.path).toBe(
+      "/openai-upstream/v1/embeddings",
+    );
+    const [record] = await recordsOnceWritten();
+    // 9 × $0.01/M = 0.09 µ$
+    expect(record).toMatchObject({
+      operation: "embeddings",
+      model: "example-openai-embedding-model",
+      usage: { inputTokens: 9, outputTokens: 0 },
+      costMicroUsd: 0,
+    });
+  });
+});
+
+describe("Gemini on Vertex AI", () => {
+  const path =
+    "/genai/v1beta/models/example-gemini-vision-model:generateContent";
+
+  it("sends the Gemini API call to the same model on Vertex AI, with an OAuth token", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: REQUEST_MARKER }] }],
+      generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+    });
+    await gateway.post(path, { auth: "goog", headers: REFS, body });
+    const [received] = gateway.provider.received;
+    expect(received?.path).toBe(
+      "/vertex-upstream/v1beta1/projects/sample-project/locations/eu/publishers/google/models/example-gemini-vision-model:generateContent",
+    );
+    expect(received?.headers.get("authorization")).toBe(
+      `Bearer ${VERTEX_ACCESS_TOKEN}`,
+    );
+    expect(received?.headers.get("x-goog-api-key")).toBeNull();
+    expect(new TextDecoder().decode(received?.body)).toBe(body);
+  });
+
+  it("relays the response unchanged and meters thoughts as output", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    const response = await gateway.post(path, {
+      auth: "goog",
+      headers: REFS,
+    });
+    expect(await bytesOf(response)).toEqual(
+      fixture("gemini-generate-content.json"),
+    );
+    const [record] = await recordsOnceWritten();
+    // 1497 × $0.50/M + (179 + 320) × $3/M = 748.5 + 1497 µ$ = 2245.5 µ$
+    expect(record).toMatchObject({
+      provider: "gemini",
+      operation: "generateContent",
+      model: "example-gemini-vision-model",
+      usage: { inputTokens: 1497, outputTokens: 499 },
+      costMicroUsd: 2246,
+    });
+  });
+
+  it("asks Google for a token once, and reuses it", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    await (await gateway.post(path, { auth: "goog", headers: REFS })).text();
+    await (await gateway.post(path, { auth: "goog", headers: REFS })).text();
+    expect(gateway.provider.received).toHaveLength(2);
+    expect(gateway.provider.tokenRequests).toBe(1);
+  });
+
+  it("relays a server-sent events stream and meters its last usage", async () => {
+    const stream = fixture("gemini-stream.sse");
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, {
+        size: 50,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const response = await gateway.post(
+      "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent?alt=sse",
+      { auth: "goog", headers: REFS },
+    );
+    expect(await bytesOf(response)).toEqual(stream);
+    expect(gateway.provider.received[0]?.path).toBe(
+      "/vertex-upstream/v1beta1/projects/sample-project/locations/eu/publishers/google/models/example-gemini-vision-model:streamGenerateContent?alt=sse",
+    );
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      operation: "streamGenerateContent",
+      usage: { inputTokens: 1497, outputTokens: 499 },
+      costMicroUsd: 2246,
+    });
+  });
+
+  it("meters a stream sent as one JSON array, without alt=sse", async () => {
+    const chunks = fixture("gemini-stream.sse")
+      .toString("utf8")
+      .split("\r\n\r\n")
+      .filter((event) => event !== "")
+      .map((event) => event.slice("data: ".length));
+    const array = Buffer.from(`[${chunks.join(",\r\n")}]`);
+    gateway.provider.respond = () =>
+      chunkedResponse(array, {
+        size: 30,
+        headers: { "content-type": "application/json; charset=UTF-8" },
+      });
+    const response = await gateway.post(
+      "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent",
+      { auth: "goog", headers: REFS },
+    );
+    expect(await bytesOf(response)).toEqual(array);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      usage: { inputTokens: 1497, outputTokens: 499 },
+    });
+  });
+
+  it("drops an API key put in the query", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    await gateway.post(`${path}?key=${gateway.key}`, { headers: REFS });
+    expect(gateway.provider.received[0]?.path).not.toContain("key=");
+  });
+
+  it("refuses a model name that could change the address", async () => {
+    const response = await gateway.post(
+      "/genai/v1beta/models/..%2Fsecret:generateContent",
+      { auth: "goog", headers: REFS },
+    );
+    expect(response.status).toBe(404);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("relays a Vertex AI error unchanged", async () => {
+    gateway.provider.respond = () => jsonResponse("gemini-error.json", 400);
+    const response = await gateway.post(path, {
+      auth: "goog",
+      headers: REFS,
+    });
+    expect(response.status).toBe(400);
+    expect(await bytesOf(response)).toEqual(fixture("gemini-error.json"));
+  });
+});
+
+describe("Mistral", () => {
+  it("relays OCR unchanged and meters the pages", async () => {
+    gateway.provider.respond = () => jsonResponse("mistral-ocr.json");
+    const body = JSON.stringify({
+      model: "example-mistral-ocr-model",
+      document: {
+        type: "image_url",
+        image_url: `data:image/jpeg;base64,${btoa(REQUEST_MARKER)}`,
+      },
+      include_blocks: true,
+    });
+    const response = await gateway.post("/v1/ocr", { headers: REFS, body });
+    expect(await bytesOf(response)).toEqual(fixture("mistral-ocr.json"));
+    const [received] = gateway.provider.received;
+    expect(received?.path).toBe("/mistral-upstream/v1/ocr");
+    expect(received?.headers.get("authorization")).toBe(
+      `Bearer ${PROVIDER_KEYS.mistral}`,
+    );
+    expect(new TextDecoder().decode(received?.body)).toBe(body);
+    const [record] = await recordsOnceWritten();
+    // 2 pages × $0.001
+    expect(record).toMatchObject({
+      provider: "mistral",
+      operation: "ocr",
+      model: "example-mistral-ocr-model",
+      usage: { units: 2 },
+      costMicroUsd: 2000,
+    });
+  });
+
+  it("relays embeddings and meters the input tokens", async () => {
+    gateway.provider.respond = () => jsonResponse("mistral-embeddings.json");
+    const response = await gateway.post("/v1/embeddings", { headers: REFS });
+    expect(await bytesOf(response)).toEqual(fixture("mistral-embeddings.json"));
+    expect(gateway.provider.received[0]?.path).toBe(
+      "/mistral-upstream/v1/embeddings",
+    );
+    const [record] = await recordsOnceWritten();
+    // 12 × $0.10/M = 1.2 µ$
+    expect(record).toMatchObject({
+      operation: "embeddings",
+      usage: { inputTokens: 12 },
+      costMicroUsd: 1,
+    });
+  });
+});
+
+describe("provider errors", () => {
+  it("relays the status and body of an error, and records the call at no cost", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("openai-error-rate-limit.json", 429);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(429);
+    expect(await bytesOf(response)).toEqual(
+      fixture("openai-error-rate-limit.json"),
+    );
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      status: 429,
+      outcome: "completed",
+      costMicroUsd: 0,
+    });
+  });
+
+  it("answers 502 when the provider cannot be reached", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MISTRAL_BASE_URL: "http://127.0.0.1:9" },
+    });
+    const response = await gateway.post("/v1/ocr", { headers: REFS });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: { type: "provider_unreachable" },
+    });
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ status: 502, outcome: "upstream_error" });
+  });
+
+  it("answers 503 for a provider without credentials", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { MISTRAL_API_KEY: "" } });
+    const response = await gateway.post("/v1/ocr", { headers: REFS });
+    expect(response.status).toBe(503);
+  });
+});
+
+describe("timeouts and aborts", () => {
+  it("answers 504 when the provider does not answer in time, and cancels it", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { UPSTREAM_TIMEOUT_MS: "200" } });
+    gateway.provider.respond = async (request) => {
+      await request.aborted;
+      return new Response("too late");
+    };
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(504);
+    expect(await response.json()).toMatchObject({
+      error: { type: "provider_timeout" },
+    });
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ status: 504, outcome: "timeout" });
+  });
+
+  it("cuts a stream that outlasts the timeout, and records it", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { UPSTREAM_TIMEOUT_MS: "300" } });
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 40,
+        delayMs: 100,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(200);
+    await expect(response.text()).rejects.toThrow();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ status: 200, outcome: "timeout" });
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "provider stream cut",
+      provider: "openai",
+      operation: "responses",
+      outcome: "timeout",
+    });
+  });
+
+  it("cancels the provider call when the app goes away", async () => {
+    let upstreamAborted = false;
+    gateway.provider.respond = (request) => {
+      request.aborted.then(() => {
+        upstreamAborted = true;
+      });
+      return chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 40,
+        delayMs: 100,
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+    const app = new AbortController();
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      signal: app.signal,
+    });
+    await response.body?.getReader().read();
+    app.abort();
+    await eventually(() => upstreamAborted);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ outcome: "aborted" });
+  });
+});
+
+describe("limits", () => {
+  it("refuses a body over the cap with 413, forwarding nothing", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { MAX_BODY_BYTES: "1024" } });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: "x".repeat(2048),
+    });
+    expect(response.status).toBe(413);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("refuses a call over the concurrency limit of a key with 429", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { MAX_CONCURRENT_CALLS_PER_KEY: "1" } });
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const first = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = await gateway.post("/openai/responses", { headers: REFS });
+    expect(second.status).toBe(429);
+    release();
+    expect((await first).status).toBe(200);
+  });
+});
+
+describe("usage records and logs", () => {
+  it("records a model missing from the price list without a cost, and says so", async () => {
+    gateway.provider.respond = () =>
+      new Response(
+        JSON.stringify({
+          model: "unpriced-model",
+          usage: { prompt_tokens: 5, total_tokens: 5 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    await (await gateway.post("/v1/embeddings", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      model: "unpriced-model",
+      usage: { inputTokens: 5 },
+      costMicroUsd: null,
+    });
+    await eventually(() =>
+      gateway.logs.some((line) => line.msg === "price missing"),
+    );
+  });
+
+  it("still relays the call when the usage record cannot be written", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      store: (store) => ({
+        ...store,
+        recordUsage: () => {
+          throw new Error("disk full");
+        },
+      }),
+    });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(200);
+    expect(await bytesOf(response)).toEqual(fixture("openai-responses.json"));
+    await eventually(() =>
+      gateway.logs.some((line) => line.msg === "usage record not written"),
+    );
+    const line = gateway.logs.find(
+      (entry) => entry.msg === "usage record not written",
+    );
+    expect(line).toMatchObject({
+      copyRef: REFS["X-Copy-Ref"],
+      costMicroUsd: 9470,
+      error: "Error",
+    });
+  });
+
+  it("keeps no content and no key in the logs or the usage store", async () => {
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 64,
+        headers: { "content-type": "text/event-stream" },
+      });
+    await (
+      await gateway.post("/openai/responses", {
+        headers: REFS,
+        body: responsesRequest,
+      })
+    ).text();
+    gateway.provider.respond = () => jsonResponse("mistral-ocr.json");
+    await (await gateway.post("/v1/ocr", { headers: REFS })).text();
+    await eventually(() => gateway.store.usageRecords().length === 2);
+
+    const logs = JSON.stringify(gateway.logs);
+    const stored = ["gateway.sqlite", "gateway.sqlite-wal"]
+      .map((name) => {
+        try {
+          return readFileSync(join(gateway.dataDir, name)).toString("latin1");
+        } catch {
+          return "";
+        }
+      })
+      .join("");
+    for (const secret of [
+      REQUEST_MARKER,
+      OUTPUT_MARKER,
+      gateway.key,
+      PROVIDER_KEYS.openai,
+      PROVIDER_KEYS.mistral,
+    ]) {
+      expect(logs).not.toContain(secret);
+      expect(stored).not.toContain(secret);
+    }
+    expect(gateway.logs.filter((line) => line.msg === "call")).toHaveLength(2);
+  });
+});
+
+describe("other routes", () => {
+  it("answers the health check without a key, revealing nothing", async () => {
+    const response = await fetch(`${gateway.url}/healthz`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  it("answers 404 on a path that is not a route, forwarding nothing", async () => {
+    const response = await gateway.post("/openai/files", { headers: REFS });
+    expect(response.status).toBe(404);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+});

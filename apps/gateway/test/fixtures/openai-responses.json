@@ -1,0 +1,52 @@
+{
+  "id": "resp_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "object": "response",
+  "created_at": 1893456000,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": null,
+  "model": "example-openai-text-model-2030-01-01",
+  "output": [
+    {
+      "type": "reasoning",
+      "id": "rs_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "summary": []
+    },
+    {
+      "type": "message",
+      "id": "msg_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "{\"note\":12,\"points\":[\"SYNTHETIC-OUTPUT-MARKER clear plan.\",\"Sources cited.\"]}",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "parallel_tool_calls": true,
+  "previous_response_id": null,
+  "reasoning": { "effort": "high", "summary": null },
+  "store": false,
+  "temperature": 1.0,
+  "text": {
+    "format": { "type": "json_schema", "name": "response", "strict": true }
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_p": 1.0,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 7400,
+    "input_tokens_details": { "cached_tokens": 6144 },
+    "output_tokens": 950,
+    "output_tokens_details": { "reasoning_tokens": 704 },
+    "total_tokens": 8350
+  },
+  "user": null,
+  "metadata": {}
+}

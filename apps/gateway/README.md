@@ -1,0 +1,152 @@
+# Gateway
+
+Relays a consuming app's AI calls to OpenAI, Gemini on Vertex AI and Mistral
+unchanged, streaming included, and writes one usage record per call: app,
+copy and attempt refs, provider, model, status, counters and cost in integer
+micro-dollars. It keeps no content (ADR 0005).
+
+## Routes
+
+A consuming app points its provider SDKs at the gateway and sends its app
+key where the SDK sends a provider key.
+
+| Gateway path                                              | Provider call                                                                                          | App key in       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------- |
+| `POST /openai/responses`                                  | `{OPENAI_BASE_URL}/responses`                                                                          | `Authorization`  |
+| `POST /openai/embeddings`                                 | `{OPENAI_BASE_URL}/embeddings`                                                                         | `Authorization`  |
+| `POST /genai/v1beta/models/{model}:generateContent`       | Vertex AI `…/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent` | `x-goog-api-key` |
+| `POST /genai/v1beta/models/{model}:streamGenerateContent` | the same, `:streamGenerateContent` (query kept, `alt=sse` included)                                    | `x-goog-api-key` |
+| `POST /v1/ocr`                                            | `{MISTRAL_BASE_URL}/v1/ocr`                                                                            | `Authorization`  |
+| `POST /v1/embeddings`                                     | `{MISTRAL_BASE_URL}/v1/embeddings`                                                                     | `Authorization`  |
+| `GET /healthz`                                            | none: answers `ok`, without a key                                                                      | none             |
+
+Any other path answers `404`. With the client library of the consuming
+apps, switching a provider family to the gateway is a matter of settings:
+the family's route set to the gateway, plus the gateway's URL and app key.
+See [ADR 0013](../../docs/adr/0013-gemini-api-shape-to-vertex-ai.md) for
+the Gemini mapping.
+
+Each call may carry `X-Copy-Ref` and `X-Attempt-Ref`: both or neither, 16
+to 64 characters of `A-Z a-z 0-9 _ -`
+([ADR 0012](../../docs/adr/0012-usage-ref-format.md)). Without them, the
+call is metered under the `internal` ref.
+
+Errors the gateway answers itself (`400` bad refs, `401` bad key, `404`,
+`413` body too large, `429` too many calls in flight, `502` provider
+unreachable, `503` provider not configured, `504` provider timeout) are
+JSON: `{"error": {"type": "…", "message": "…"}}`. Provider errors are
+relayed as they are.
+
+## Settings
+
+All settings come from the environment, checked at start: see
+[`.env.example`](.env.example). The gateway refuses to start on a missing
+or invalid setting, naming the variable, never its value.
+
+| Variable                       | Default                     | What                                                              |
+| ------------------------------ | --------------------------- | ----------------------------------------------------------------- |
+| `DATA_DIR`                     | required                    | The data volume; the SQLite file is `gateway.sqlite` there.       |
+| `PRICE_LIST_PATH`              | required                    | The operator's price list (below).                                |
+| `PORT`                         | `8080`                      |                                                                   |
+| `OPENAI_API_KEY`               |                             | Enables the OpenAI routes.                                        |
+| `OPENAI_BASE_URL`              | `https://api.openai.com/v1` |                                                                   |
+| `MISTRAL_API_KEY`              |                             | Enables the Mistral routes.                                       |
+| `MISTRAL_BASE_URL`             | `https://api.mistral.ai`    |                                                                   |
+| `GOOGLE_SERVICE_ACCOUNT_JSON`  |                             | A service account key, the whole JSON; enables the Gemini routes. |
+| `VERTEX_PROJECT`               | the key's project           |                                                                   |
+| `VERTEX_LOCATION`              | `eu`                        | `eu`, `us`, `global` or a region.                                 |
+| `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                |
+| `VERTEX_BASE_URL`              | from the location           |                                                                   |
+| `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                   |
+| `MAX_BODY_BYTES`               | `67108864`                  | Larger requests get `413`.                                        |
+| `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                        |
+
+At least one provider must be configured. The service account needs the
+Vertex AI User role (`aiplatform.endpoints.predict`) on the project.
+
+## Price list
+
+The gateway prices each call with the operator's price list
+([ADR 0011](../../docs/adr/0011-own-price-list-cost-in-micro-dollars.md)),
+a JSON file outside this repository. Start from
+[`prices/price-list.example.json`](prices/price-list.example.json), whose
+prices and model ids are fictitious:
+
+1. List every model the consuming apps call, under its provider, with the
+   id the provider reports: the `model` of the response for OpenAI and
+   Mistral (add dated snapshot ids under `aliases`), the model of the path
+   for Gemini.
+2. Enter, by hand, the price from the provider's official pricing page, in
+   USD, at most six decimals: per million tokens (`input`, `output`, and
+   `cachedInput` or `cacheWrite` when they differ from `input`), or per page
+   for OCR (`perUnit`). Output prices cover reasoning tokens. Never take a
+   price from a script or a community list.
+3. Set `source` to that page's address and `checkedOn` to the day you read
+   it; set `toConfirm: false` once the price is also confirmed by an
+   invoice.
+4. Give the file a new `version` on any price change, mount it read-only
+   and restart the gateway.
+
+A call to a model missing from the list is still relayed and recorded with
+its counters, without a cost, and logged as `price missing`.
+
+## Monthly check against the invoices
+
+Once a month, when the providers' invoices arrive:
+
+1. Run `bun run usage:summary --month YYYY-MM` (in a container:
+   `docker compose exec gateway bun apps/gateway/src/usage-cli.ts --month YYYY-MM`).
+   It prints, per provider and model, the calls, the calls without a price,
+   the raw counters and the cost in USD, then a total per provider and for
+   the month, and the price list versions used. No ref, no app, no content.
+2. Set each provider's total against its invoice for the same month (UTC).
+3. A gap: check the calls without a price, the prices and their `source`
+   pages, and the calls made on a direct route (not metered). Fix the price
+   list under a new version; past records keep their version and counters,
+   so their cost can be recomputed.
+
+## App keys
+
+Run next to the gateway, on the same `DATA_DIR`
+([ADR 0014](../../docs/adr/0014-app-keys-before-the-admin.md)):
+
+```sh
+bun run key:add sample-app-preprod   # shows the key once
+bun run key:list
+bun run key:revoke 3
+```
+
+In a container: `docker compose exec gateway bun apps/gateway/src/key-cli.ts add sample-app-preprod`.
+
+## Running
+
+```sh
+DATA_DIR=./data PRICE_LIST_PATH=./price-list.json OPENAI_API_KEY=… bun run start
+```
+
+The container image (`apps/gateway/Dockerfile`) runs as a non-root user
+with a read-only root file system; `/data` is its only writable path. An
+example compose file is in
+[`deploy/compose.example.yaml`](../../deploy/compose.example.yaml): the
+gateway sits on an internal network shared with the consuming apps, with no
+published port.
+
+Logs are JSON lines on stdout: one `call` line per relayed call (the fields
+of its usage record), `call refused` lines (status and reason), and
+`price missing`, `provider unreachable`, `provider stream cut` and
+`usage record not written` lines. They never hold a body, a prompt, an output or a key.
+
+## If the gateway is down
+
+The fallback lives in the consuming apps (ADR 0008): set the provider
+family's route back to the provider (`OPENAI_ROUTE`, `GEMINI_ROUTE`,
+`MISTRAL_ROUTE` on the calling side), with the direct keys the app keeps in
+reserve. Calls made on a direct route are not metered by the gateway: the
+app's own cost measure is the only one for them.
+
+## Tests
+
+`bun run check` from the repository root. The tests run the gateway in
+front of a fake provider server on `127.0.0.1` that replays synthetic,
+hand-written responses (`test/fixtures/`); none reaches a provider or needs
+a real key.

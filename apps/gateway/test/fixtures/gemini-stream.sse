@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"SYNTHETIC-OUTPUT-MARKER line one\n"}]}}],"usageMetadata":{"promptTokenCount":1497,"totalTokenCount":1497,"trafficType":"ON_DEMAND"},"modelVersion":"example-gemini-vision-model","createTime":"2030-01-01T00:00:00.000000Z","responseId":"syntheticResponseId0001"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"line two\n"}]}}],"usageMetadata":{"promptTokenCount":1497,"candidatesTokenCount":90,"thoughtsTokenCount":320,"totalTokenCount":1907,"trafficType":"ON_DEMAND"},"modelVersion":"example-gemini-vision-model","createTime":"2030-01-01T00:00:00.000000Z","responseId":"syntheticResponseId0001"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"line three"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1497,"candidatesTokenCount":179,"thoughtsTokenCount":320,"totalTokenCount":1996,"trafficType":"ON_DEMAND","promptTokensDetails":[{"modality":"TEXT","tokenCount":395},{"modality":"IMAGE","tokenCount":1102}],"candidatesTokensDetails":[{"modality":"TEXT","tokenCount":179}]},"modelVersion":"example-gemini-vision-model","createTime":"2030-01-01T00:00:00.000000Z","responseId":"syntheticResponseId0001"}
+

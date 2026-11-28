@@ -6,7 +6,7 @@
 
 The gateway must check an app key, relay the call unchanged to OpenAI,
 Gemini on Vertex AI (EU region) or Mistral, read the usage in the response,
-compute its cost with the same price list as the consuming app, and record
+compute its cost with its own versioned price list (ADR 0011), and record
 one usage record per call, tagged with the copy and attempt refs. Nothing
 else: no cache, no smart routing, no fallback from one model to another. No
 existing gateway covers the per-copy, per-attempt cost, so we write a small
