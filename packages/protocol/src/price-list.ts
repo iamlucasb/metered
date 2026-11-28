@@ -27,6 +27,24 @@ const calendarDateSchema = z
 
 const modelIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 
+/** USD per million tokens. */
+const tokenPricesSchema = z.strictObject({
+  input: usdAmountSchema,
+  /** Input tokens read from the provider cache. Absent: priced as input. */
+  cachedInput: usdAmountSchema.optional(),
+  /** Input tokens written to the provider cache. Absent: priced as input. */
+  cacheWrite: usdAmountSchema.optional(),
+  /** Output tokens, reasoning included. */
+  output: usdAmountSchema,
+});
+export type TokenPrices = z.infer<typeof tokenPricesSchema>;
+
+/** A region or location of a provider, such as `eu` or `global`. */
+export const regionSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
+
+/** A full git commit hash, 40 hexadecimal digits. */
+export const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
+
 const modelPriceSchema = z
   .strictObject({
     provider: z.enum(PROVIDERS),
@@ -40,27 +58,51 @@ const modelPriceSchema = z
     source: z.url({ protocol: /^https$/ }),
     /** The day the price was read on that page, `YYYY-MM-DD`. */
     checkedOn: calendarDateSchema,
+    /**
+     * The region these prices hold for: the route the gateway uses for the
+     * provider (for Vertex AI, `VERTEX_LOCATION`). Absent: not stated.
+     */
+    region: regionSchema.optional(),
     /** USD per million tokens. */
-    perMillionTokens: z
-      .strictObject({
-        input: usdAmountSchema,
-        /** Input tokens read from the provider cache. Absent: priced as input. */
-        cachedInput: usdAmountSchema.optional(),
-        /** Input tokens written to the provider cache. Absent: priced as input. */
-        cacheWrite: usdAmountSchema.optional(),
-        /** Output tokens, reasoning included. */
-        output: usdAmountSchema,
-      })
+    perMillionTokens: tokenPricesSchema.optional(),
+    /**
+     * Prices of a whole call whose input tokens are above `aboveInputTokens`
+     * (a long prompt); the highest tier below the call's input applies.
+     */
+    tiers: z
+      .array(
+        z.strictObject({
+          aboveInputTokens: z.number().int().positive(),
+          perMillionTokens: tokenPricesSchema,
+        }),
+      )
+      .min(1)
       .optional(),
     /** USD per unit billed outside tokens, such as a page of OCR. */
     perUnit: z
       .strictObject({ unit: z.literal("page"), price: usdAmountSchema })
       .optional(),
+    /**
+     * Prices of the provider's batch API, for reference: the gateway relays
+     * no batch call, so it never prices with them.
+     */
+    batch: z.strictObject({ perMillionTokens: tokenPricesSchema }).optional(),
   })
   .refine(
     (price) =>
       price.perMillionTokens !== undefined || price.perUnit !== undefined,
     "a model needs a token price or a unit price",
+  )
+  .refine(
+    (price) =>
+      price.tiers === undefined || price.perMillionTokens !== undefined,
+    "tiers need a base token price",
+  )
+  .refine(
+    (price) =>
+      new Set(price.tiers?.map((tier) => tier.aboveInputTokens)).size ===
+      (price.tiers?.length ?? 0),
+    "two tiers at the same input size",
   );
 
 /**
@@ -73,6 +115,10 @@ export const priceListSchema = z
   .strictObject({
     version: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
     currency: z.literal("USD"),
+    /** The catalog commit an approved import read its prices from (ADR 0028). */
+    importedFrom: z
+      .strictObject({ catalog: z.literal("models.dev"), commit: commitSchema })
+      .optional(),
     models: z.array(modelPriceSchema),
   })
   .superRefine((list, context) => {

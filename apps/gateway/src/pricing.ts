@@ -4,6 +4,7 @@ import {
   type PriceList,
   type Provider,
   priceListSchema,
+  type TokenPrices,
 } from "@metered/protocol";
 
 /**
@@ -38,12 +39,20 @@ export type Pricer = {
   costOf(provider: Provider, model: string | null, usage: Usage): number | null;
 };
 
-type MicroPrice = {
+type MicroTokenPrices = {
   readonly input: bigint;
   readonly cachedInput: bigint;
   readonly cacheWrite: bigint;
   readonly output: bigint;
+};
+
+type MicroPrice = MicroTokenPrices & {
   readonly unit: bigint;
+  /** Highest input size first. */
+  readonly tiers: readonly {
+    readonly aboveInputTokens: number;
+    readonly prices: MicroTokenPrices;
+  }[];
 };
 
 const MICRO = 1_000_000;
@@ -54,8 +63,7 @@ function micro(amount: number | undefined): bigint {
   return BigInt(Math.round((amount ?? 0) * MICRO));
 }
 
-function microPriceOf(price: ModelPrice): MicroPrice {
-  const tokens = price.perMillionTokens;
+function microTokenPricesOf(tokens: TokenPrices | undefined): MicroTokenPrices {
   const input = micro(tokens?.input);
   return {
     input,
@@ -64,7 +72,19 @@ function microPriceOf(price: ModelPrice): MicroPrice {
     cacheWrite:
       tokens?.cacheWrite === undefined ? input : micro(tokens.cacheWrite),
     output: micro(tokens?.output),
+  };
+}
+
+function microPriceOf(price: ModelPrice): MicroPrice {
+  return {
+    ...microTokenPricesOf(price.perMillionTokens),
     unit: micro(price.perUnit?.price),
+    tiers: (price.tiers ?? [])
+      .map((tier) => ({
+        aboveInputTokens: tier.aboveInputTokens,
+        prices: microTokenPricesOf(tier.perMillionTokens),
+      }))
+      .sort((a, b) => b.aboveInputTokens - a.aboveInputTokens),
   };
 }
 
@@ -92,17 +112,48 @@ export function createPricer(list: PriceList): Pricer {
       const price =
         model === null ? undefined : prices.get(`${provider}/${model}`);
       if (price === undefined) return null;
+      const tokenPrice =
+        price.tiers.find((tier) => usage.inputTokens > tier.aboveInputTokens)
+          ?.prices ?? price;
       const cached = BigInt(usage.cachedInputTokens);
       const written = BigInt(usage.cacheWriteTokens);
       const uncached = BigInt(usage.inputTokens) - cached - written;
       const tokenMicroTimesMillion =
-        (uncached > 0n ? uncached : 0n) * price.input +
-        cached * price.cachedInput +
-        written * price.cacheWrite +
-        BigInt(usage.outputTokens) * price.output;
+        (uncached > 0n ? uncached : 0n) * tokenPrice.input +
+        cached * tokenPrice.cachedInput +
+        written * tokenPrice.cacheWrite +
+        BigInt(usage.outputTokens) * tokenPrice.output;
       const tokenMicro =
         (tokenMicroTimesMillion + TOKENS_PER_PRICE / 2n) / TOKENS_PER_PRICE;
       return Number(tokenMicro + BigInt(usage.units) * price.unit);
+    },
+  };
+}
+
+/**
+ * The pricer of the price list active on the gateway: the latest one it
+ * received, from its file or from the admin (ADR 0028). A call is priced
+ * with the list active when it ends, and records that list's version.
+ */
+export type ActivePricer = Pricer & {
+  readonly priceList: PriceList;
+  activate(list: PriceList): void;
+};
+
+export function createActivePricer(list: PriceList): ActivePricer {
+  let active = { list, pricer: createPricer(list) };
+  return {
+    get version() {
+      return active.pricer.version;
+    },
+    get priceList() {
+      return active.list;
+    },
+    costOf(provider, model, usage) {
+      return active.pricer.costOf(provider, model, usage);
+    },
+    activate(next) {
+      active = { list: next, pricer: createPricer(next) };
     },
   };
 }
