@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local settings and secrets: only .env.example files are committed.
+.env
+.env.*
+!.env.example
+
+# SQLite usage store (WAL mode writes -wal and -shm next to the file).
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+.DS_Store
