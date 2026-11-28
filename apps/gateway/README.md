@@ -60,6 +60,8 @@ or invalid setting, naming the variable, never its value.
 | `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                   |
 | `MAX_BODY_BYTES`               | `67108864`                  | Larger requests get `413`.                                        |
 | `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                        |
+| `ADMIN_PUBLIC_KEY`             |                             | The admin's Ed25519 public key; enables the internal API.         |
+| `INTERNAL_PORT`                | `8081`                      | The internal API's port, for the admin alone.                     |
 
 At least one provider must be configured. The service account needs the
 Vertex AI User role (`aiplatform.endpoints.predict`) on the project.
@@ -105,9 +107,33 @@ Once a month, when the providers' invoices arrive:
    list under a new version; past records keep their version and counters,
    so their cost can be recomputed.
 
+## Internal API
+
+The admin reads usage and the price list and manages app keys through an
+API the gateway serves on `INTERNAL_PORT`, only when `ADMIN_PUBLIC_KEY` is
+set ([ADR 0015](../../docs/adr/0015-gateway-internal-api-for-the-admin.md)).
+Every request must carry the admin's Ed25519 signature (HTTP Message
+Signatures, valid 60 seconds, each nonce once); anything else gets `401`.
+Reach that port only from a network shared with the admin; never publish
+it.
+
+| Path                               | What                                                        |
+| ---------------------------------- | ----------------------------------------------------------- |
+| `GET /v1/usage/months`             | Every month with calls: calls, without price, failed, cost. |
+| `GET /v1/usage/month?month=`       | The month per app, provider and model.                      |
+| `GET /v1/usage/copies?month=&ref=` | Copies, newest first, by month or by part of their ref.     |
+| `GET /v1/usage/summary?month=`     | The text of `usage:summary`.                                |
+| `GET /v1/app-keys`                 | The keys, never the keys themselves.                        |
+| `POST /v1/app-keys`                | `{ "app": "…" }`: a new key, returned once.                 |
+| `POST /v1/app-keys/{id}/revoke`    | Revokes a key.                                              |
+| `GET /v1/price-list`               | The price list in force.                                    |
+
+The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
+
 ## App keys
 
-Run next to the gateway, on the same `DATA_DIR`
+The admin creates and revokes them (« Clés d'app »). Without the admin,
+run the command next to the gateway, on the same `DATA_DIR`
 ([ADR 0014](../../docs/adr/0014-app-keys-before-the-admin.md)):
 
 ```sh
@@ -133,8 +159,9 @@ published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
 of its usage record), `call refused` lines (status and reason), and
-`price missing`, `provider unreachable`, `provider stream cut` and
-`usage record not written` lines. They never hold a body, a prompt, an output or a key.
+`price missing`, `provider unreachable`, `provider stream cut`,
+`usage record not written` and `internal request refused` lines. They
+never hold a body, a prompt, an output or a key.
 
 ## If the gateway is down
 

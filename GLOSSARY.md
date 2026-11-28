@@ -33,9 +33,25 @@ providers unchanged, and writes a usage record per call.
 _Avoid_: Proxy, router
 
 **Admin**:
-The service, not built yet, that holds the clients, the credit ledger,
-statements and reminders, and reads the gateway's usage records.
+The operator's service, on a private network: it reads the gateway's usage
+records and manages its app keys, and will hold the clients, the credit
+ledger, statements and reminders.
 _Avoid_: Dashboard, back office
+
+**Internal API**:
+The gateway's API for the admin alone, on a port of its own, every request
+signed by the admin.
+_Avoid_: Admin API, private API
+
+**Audit log**:
+The append-only, hash-chained record of what was done in the admin, by
+whom and when.
+_Avoid_: History, activity log, audit trail
+
+**Sensitive operation**:
+An admin action that needs a recent passkey check, such as creating or
+revoking an app key.
+_Avoid_: Privileged action, protected action
 
 **App key**:
 The fixed secret a consuming app presents to the gateway, one per app and
@@ -85,6 +101,10 @@ _Avoid_: Attempt id, retry id
 The reserved ref a call is metered under when it carries no copy ref and no
 attempt ref, because it belongs to no copy.
 _Avoid_: Default ref, system ref
+
+**Failed call**:
+A call that did not end as a completed response with a status below 400.
+_Avoid_: Error, failure
 
 **Usage record**:
 What the gateway keeps about one call: time, app, refs, provider, model,
