@@ -157,7 +157,7 @@ describe("balance alerts", () => {
           reportedAt: new Date(now).toISOString(),
           costMicroUsd: 1_250_000,
           calls: 1,
-          callsWithoutPrice: 0,
+          callsWithUnknownCost: 0,
         },
       ]);
       ledger.debitPendingReports();

@@ -17,6 +17,7 @@ function row(app: string, costMicroUsd: number): AppModelUsage {
     model: "example-openai-text-model",
     calls: 1,
     callsWithoutPrice: 0,
+    callsWithUnknownUsage: 0,
     failedCalls: 0,
     costMicroUsd,
     usage: NO_USAGE,

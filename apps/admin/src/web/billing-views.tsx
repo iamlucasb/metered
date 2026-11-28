@@ -76,7 +76,7 @@ const WAITING_REASONS: Record<WaitingReports["reason"], string> = {
   no_client: "l'app n'est rattachée à aucun client",
   no_pricing: "aucun tarif ou taux en vigueur à la date du rapport",
   unknown_cost:
-    "certains de leurs appels n'ont pas de coût (modèle absent de la grille de prix)",
+    "certains de leurs appels n'ont pas de coût connu (modèle absent de la grille de prix, ou usage illisible)",
 };
 
 function WaitingNotice(props: {
@@ -103,13 +103,13 @@ function WaitingNotice(props: {
           action={props.acceptKnownCost.action}
           csrfToken={props.acceptKnownCost.csrfToken}
           needsRecentCheck
-          confirm="Débiter ces copies à leur coût connu ? Les appels sans prix resteront à votre charge."
+          confirm="Débiter ces copies à leur coût connu ? Le coût des appels sans coût connu restera à votre charge."
           class="inline"
         >
           <span class="hint">
             Coût incomplet : complétez la grille de prix pour les prochaines
-            copies ; pour celles-ci, le coût des appels sans prix reste à votre
-            charge si vous les débitez.
+            copies ; pour celles-ci, le coût des appels sans coût connu reste à
+            votre charge si vous les débitez.
           </span>
           <button type="submit" class="secondary">
             Débiter au coût connu
@@ -990,10 +990,13 @@ export function StatementView(props: {
                 </td>
                 <td class="num">
                   {line.calls}
-                  {line.callsWithoutPrice > 0 && (
-                    <span class="flag" title="Appels sans prix : non comptés">
+                  {line.callsWithUnknownCost > 0 && (
+                    <span
+                      class="flag"
+                      title="Appels sans coût connu : non comptés"
+                    >
                       {" "}
-                      ({line.callsWithoutPrice} sans prix)
+                      ({line.callsWithUnknownCost} sans coût connu)
                     </span>
                   )}
                 </td>

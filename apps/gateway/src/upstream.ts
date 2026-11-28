@@ -43,12 +43,16 @@ export type Upstream = {
 const GEMINI_PATH =
   /^\/genai\/(?:v1|v1beta)\/models\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}):(generateContent|streamGenerateContent)$/;
 
-/** The query of the call, without any `key` an app may have put there. */
-function forwardedSearch(search: string): string {
-  const params = new URLSearchParams(search);
-  params.delete("key");
-  const rest = params.toString();
-  return rest === "" ? "" : `?${rest}`;
+/**
+ * The query sent upstream: only `alt=sse` on a Gemini stream. The gateway
+ * refuses any other query before sending (`call-checks.ts`); this keeps
+ * anything else from reaching a provider all the same.
+ */
+function forwardedSearch(operation: Operation, search: string): string {
+  const sse =
+    operation === "streamGenerateContent" &&
+    new URLSearchParams(search).get("alt") === "sse";
+  return sse ? "?alt=sse" : "";
 }
 
 export function createUpstream(config: Config): Upstream {
@@ -57,7 +61,7 @@ export function createUpstream(config: Config): Upstream {
       ? null
       : createVertexTokenSource(config.vertex.account);
 
-  function openai(operation: Operation, path: string, search: string) {
+  function openai(operation: Operation, path: string) {
     if (config.openai === null) {
       return { kind: "not-configured", provider: "openai" } as const;
     }
@@ -67,12 +71,12 @@ export function createUpstream(config: Config): Upstream {
         provider: "openai",
         operation,
         model: null,
-        url: `${config.openai.baseUrl}${path}${forwardedSearch(search)}`,
+        url: `${config.openai.baseUrl}${path}`,
       },
     } as const;
   }
 
-  function mistral(operation: Operation, path: string, search: string) {
+  function mistral(operation: Operation, path: string) {
     if (config.mistral === null) {
       return { kind: "not-configured", provider: "mistral" } as const;
     }
@@ -82,7 +86,7 @@ export function createUpstream(config: Config): Upstream {
         provider: "mistral",
         operation,
         model: null,
-        url: `${config.mistral.baseUrl}${path}${forwardedSearch(search)}`,
+        url: `${config.mistral.baseUrl}${path}`,
       },
     } as const;
   }
@@ -91,13 +95,13 @@ export function createUpstream(config: Config): Upstream {
     match(pathname, search) {
       switch (pathname) {
         case "/openai/responses":
-          return openai("responses", "/responses", search);
+          return openai("responses", "/responses");
         case "/openai/embeddings":
-          return openai("embeddings", "/embeddings", search);
+          return openai("embeddings", "/embeddings");
         case "/v1/ocr":
-          return mistral("ocr", "/v1/ocr", search);
+          return mistral("ocr", "/v1/ocr");
         case "/v1/embeddings":
-          return mistral("embeddings", "/v1/embeddings", search);
+          return mistral("embeddings", "/v1/embeddings");
       }
       const gemini = GEMINI_PATH.exec(pathname);
       if (gemini === null) return { kind: "unknown" };
@@ -118,7 +122,7 @@ export function createUpstream(config: Config): Upstream {
           url:
             `${vertex.baseUrl}/${vertex.apiVersion}/projects/${vertex.project}` +
             `/locations/${vertex.location}/publishers/google/models/${model}:${method}` +
-            forwardedSearch(search),
+            forwardedSearch(method, search),
         },
       };
     },

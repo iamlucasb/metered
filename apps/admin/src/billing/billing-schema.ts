@@ -74,7 +74,7 @@ CREATE TABLE consumption_reports (
   reported_at TEXT NOT NULL,
   cost_micro_usd INTEGER NOT NULL,
   calls INTEGER NOT NULL,
-  calls_without_price INTEGER NOT NULL,
+  calls_with_unknown_cost INTEGER NOT NULL,
   -- What the gateway last got of its debit: hundredths, and 1 if refunded.
   pushed_state TEXT,
   UNIQUE (app, copy_ref)

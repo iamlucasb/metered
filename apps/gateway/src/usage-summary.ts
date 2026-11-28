@@ -13,6 +13,7 @@ const HEADER = [
   "model",
   "calls",
   "calls without price",
+  "calls with unknown usage",
   "input tokens",
   "cached input tokens",
   "cache write tokens",
@@ -41,6 +42,10 @@ function sum(
       (total, row) => total + row.callsWithoutPrice,
       0,
     ),
+    callsWithUnknownUsage: totals.reduce(
+      (total, row) => total + row.callsWithUnknownUsage,
+      0,
+    ),
     usage: {
       inputTokens: add((usage) => usage.inputTokens),
       cachedInputTokens: add((usage) => usage.cachedInputTokens),
@@ -62,6 +67,7 @@ function line(
     model,
     total.calls,
     total.callsWithoutPrice,
+    total.callsWithUnknownUsage,
     total.usage.inputTokens,
     total.usage.cachedInputTokens,
     total.usage.cacheWriteTokens,
@@ -90,7 +96,7 @@ export function runUsageSummary(
     return { exitCode: 0, output: `No calls in ${month}.` };
   }
   const lines = [
-    `Usage in ${month} (UTC). Costs in USD; calls without a price are left out of the cost.`,
+    `Usage in ${month} (UTC). Costs in USD; calls without a price or with unknown usage are left out of the cost.`,
     HEADER,
     ...models.map((row) => line(row.provider, row.model ?? "(unknown)", row)),
   ];
@@ -104,7 +110,14 @@ export function runUsageSummary(
       ),
     );
   }
-  lines.push(line("all", "all models", sum(models)));
+  const monthTotal = sum(models);
+  lines.push(line("all", "all models", monthTotal));
+  const unknown = monthTotal.callsWithUnknownUsage;
+  if (unknown > 0) {
+    lines.push(
+      `${unknown} ${unknown === 1 ? "call" : "calls"} with unknown usage: the provider may have billed more than the cost shown.`,
+    );
+  }
   lines.push(`Price list versions: ${priceListVersions.join(", ")}`);
   return { exitCode: 0, output: lines.join("\n") };
 }

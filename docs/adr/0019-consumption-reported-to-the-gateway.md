@@ -59,11 +59,15 @@ What a debit covers:
   (`422 attempt_without_calls`): there is nothing to debit, and the most
   likely cause is a wrong attempt ref, which the app must see at once. A
   report with calls whose cost is unknown (a model missing from the price
-  list) is recorded but **not debited**: the admin shows it as waiting, and
+  list, or usage the gateway could not read, ADR 0022) is recorded but
+  **not debited**: the admin shows it as waiting, and
   the operator either completes the price list for the next copies and
   accepts to debit these at their known cost (the unknown part stays the
   operator's), or leaves them waiting. Refusing it instead would leave the
   app retrying a report it cannot fix, since the cost is frozen.
+
+The apps' statement holds the copies and their debits only: grants,
+adjustments and credit notes stay in the admin's statement.
 
 The app keeps the blocking threshold (it refuses new copies below it) and a
 local copy of the balance. The balance it reads is the admin's last one;

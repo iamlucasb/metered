@@ -116,6 +116,12 @@ What the gateway keeps about one call: time, app, refs, provider, model,
 counters, cost, price list version and status, and never any content.
 _Avoid_: Log, trace, event
 
+**Unknown usage**:
+A call the provider may have billed whose usage the gateway could not read
+in full: a success without usage, or a call cut before its end. Its cost is
+unknown, never zero.
+_Avoid_: Free call, missing usage
+
 **Price list**:
 The versioned prices per token and per unit for each provider model, used to
 turn a usage record's counters into a cost.

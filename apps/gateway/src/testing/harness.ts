@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { priceListSchema } from "@metered/protocol";
 import { loadConfig } from "../config";
-import { createGateway, type LogLine } from "../gateway";
+import { createGateway, gatewayServerOptions, type LogLine } from "../gateway";
 import { createPricer } from "../pricing";
 import { openStore, type Store } from "../store";
 
@@ -198,6 +198,8 @@ export function startGateway(
   options: {
     readonly env?: Record<string, string>;
     readonly store?: (store: Store) => Store;
+    /** The server's idle timeout, in seconds; default: the gateway's. */
+    readonly idleTimeoutSeconds?: number;
   } = {},
 ): TestGateway {
   const provider = startFakeProvider();
@@ -223,9 +225,12 @@ export function startGateway(
     log: (line) => logs.push(line),
   });
   const server = Bun.serve({
+    ...gatewayServerOptions(config),
+    ...(options.idleTimeoutSeconds !== undefined && {
+      idleTimeout: options.idleTimeoutSeconds,
+    }),
     port: 0,
     hostname: "127.0.0.1",
-    idleTimeout: 0,
     fetch: app.fetch,
   });
   const url = `http://127.0.0.1:${server.port}`;

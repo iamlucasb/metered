@@ -34,7 +34,7 @@ function report(id: number, app = "sample-app-prod"): ConsumptionReportRecord {
     reportedAt: "2030-01-15T11:00:01.000Z",
     costMicroUsd: 1_250_000,
     calls: 2,
-    callsWithoutPrice: 0,
+    callsWithUnknownCost: 0,
   };
 }
 

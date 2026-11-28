@@ -32,8 +32,13 @@ Placeholders used here:
   - the admin, on a network it shares with the gateway's internal port
     only (ADR 0015), its own data volume, its port published on the host's
     loopback only, for `tailscale serve` (ADR 0016);
-  - both with a read-only root file system and a health check on
-    `/healthz`.
+  - both with a read-only root file system, a health check on
+    `/healthz`, a memory and process limit (`GATEWAY_MEM_LIMIT`, default
+    `1g`; `ADMIN_MEM_LIMIT`, default `256m`) and no core dump (a dump of
+    a call in flight would hold its content, ADR 0005). The gateway's limit
+    must hold `MAX_BODY_BYTES` for the calls in flight; at its limit, the
+    container restarts alone. On the host, keep swap off or encrypted for
+    the same reason.
 - **Three host files**, outside the repository: the gateway's settings and
   provider secrets, the admin's settings, and the price list.
 
@@ -138,6 +143,7 @@ network: prefer a network that holds the app's services only.
    PRICE_LIST_FILE=/srv/metered/price-list.json
    APP_NETWORK=<app-network>
    ADMIN_PORT=8090
+   # Optional: GATEWAY_MEM_LIMIT=1g, ADMIN_MEM_LIMIT=256m
    ```
 
 4. No domain, and leave "Isolated deployment" off: neither service has a
@@ -194,6 +200,15 @@ Rotation, every 90 days and at once on any doubt: add a new key, switch the
 app to it, then `revoke <id>` the old one. A revocation takes effect at
 once.
 
+Every key added or revoked, from the admin or the command, leaves an
+`app key added` or `app key revoked` line in the gateway's log (key id,
+app, `origin`: `internal-api` or `cli`; never the key). A line you did not
+expect is an incident: revoke that key.
+
+The provider keys and the service account key rotate on the same rhythm:
+create the new key at the provider, put it in `gateway.env`, redeploy the
+compose, check the `call` lines, then delete the old key at the provider.
+
 ## Filling the price list
 
 Start from
@@ -215,7 +230,10 @@ and follow [the gateway README](../apps/gateway/README.md#price-list):
    `gateway started` line shows the new version.
 
 A call to a model missing from the list is still relayed and recorded
-without a cost, and logged as `price missing`.
+without a cost, and logged as `price missing`. A call whose usage the
+gateway could not read in full (a success without usage, a call cut before
+its end) is also recorded without a cost, and logged as `usage unknown`
+(ADR 0022).
 
 ## Switching a consuming app to the gateway
 
@@ -245,9 +263,12 @@ MISTRAL_ROUTE=gateway
   ```
 
   Each holds the app, the refs, the provider, the model, the status,
-  `usageFound` (the provider's usage counters were read), the counters and
+  `usageFound` (the provider's usage counters were read), `usageUnknown`
+  (the provider may have billed more than was read), the counters and
   `costMicroUsd`. A `price missing` line names a model to add to the price
-  list.
+  list; a `call refused` line with a `400` and a reason such as
+  `unsupported_option` or `unsupported_tool` names an option the gateway
+  refuses because it hides the usage or has no price (ADR 0022).
 
 ## Switching back to the direct routes
 
@@ -279,12 +300,13 @@ docker exec <gateway-container> bun apps/gateway/src/usage-cli.ts --month YYYY-M
 ```
 
 It prints, per provider and model, the calls, the calls without a price,
-the counters and the cost in USD, the totals, and the price list versions
-used. Then follow
+the calls with unknown usage, the counters and the cost in USD, the
+totals, and the price list versions used. Then follow
 [the gateway README](../apps/gateway/README.md#monthly-check-against-the-invoices):
 set each provider's total against its invoice (UTC month), and explain any
-gap with the calls without a price, the prices and their sources, and the
-direct-route windows. Once an invoice confirms a price, set its
+gap with the calls without a price, the calls with unknown usage (the
+provider may have billed them in full), the prices and their sources, and
+the direct-route windows. Once an invoice confirms a price, set its
 `toConfirm` to `false`.
 
 ## Backups

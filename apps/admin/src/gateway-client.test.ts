@@ -106,7 +106,7 @@ describe("gateway client: consumption and signing keys", () => {
       reportedAt: "2030-01-15T09:00:01.000Z",
       costMicroUsd: 1_000,
       calls: 1,
-      callsWithoutPrice: 0,
+      callsWithUnknownCost: 0,
     });
     expect((await client.consumptionReports(0)).reports).toHaveLength(1);
     expect(await client.consumptionReports(1)).toEqual({

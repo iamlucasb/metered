@@ -68,7 +68,7 @@ function report(
     reportedAt: iso(now),
     costMicroUsd: 1_250_000,
     calls: 3,
-    callsWithoutPrice: 0,
+    callsWithUnknownCost: 0,
     ...fields,
   };
 }
@@ -292,8 +292,8 @@ describe("debits of consumption reports", () => {
 
   it("holds a report with calls of unknown cost until the operator accepts its known cost", () => {
     ledger.recordReports([
-      report({ calls: 3, callsWithoutPrice: 1 }),
-      report({ calls: 2, callsWithoutPrice: 2, costMicroUsd: 0 }),
+      report({ calls: 3, callsWithUnknownCost: 1 }),
+      report({ calls: 2, callsWithUnknownCost: 2, costMicroUsd: 0 }),
       report(),
     ]);
     expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
@@ -397,7 +397,7 @@ describe("balance alerts", () => {
 
 describe("statement", () => {
   it("lists the month's debits per copy, with the cost in euros and the credits", () => {
-    ledger.recordReports([report({ calls: 4, callsWithoutPrice: 1 })]);
+    ledger.recordReports([report({ calls: 4, callsWithUnknownCost: 1 })]);
     ledger.acceptKnownCost(1);
     ledger.debitPendingReports();
     expect(ledger.statement(1, "2030-01")).toEqual([
@@ -410,7 +410,7 @@ describe("statement", () => {
         finishedAt: iso(START),
         costMicroUsd: 1_250_000,
         calls: 4,
-        callsWithoutPrice: 1,
+        callsWithUnknownCost: 1,
         microEurPerUsd: 800_000,
         costMicroEur: 1_000_000,
         costMultipleThousandths: 2_500,

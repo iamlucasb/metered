@@ -15,7 +15,10 @@ import {
 // the body, valid 60 seconds, with a nonce that the verifier refuses twice.
 // The signer holds the private key; the verifier only the public key. The
 // key id names the signer: `admin` for the admin, the app's name for a
-// consuming app.
+// consuming app. The verifier checks the signature on the headers before it
+// reads the body, reads at most a cap, and refuses signatures made before it
+// started: its nonces live in memory, and a restart must not make a request
+// replayable.
 
 /** The key id of the admin's signing key. */
 export const ADMIN_KEY_ID = "admin";
@@ -24,6 +27,8 @@ export const ADMIN_KEY_ID = "admin";
 const KEY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const VALIDITY_SECONDS = 60;
+/** The largest body a verifier reads by default: signed bodies are small. */
+const MAX_BODY_BYTES = 1024 * 1024;
 /** How far ahead of the verifier's clock a signature may be created. */
 const CLOCK_SKEW_SECONDS = 5;
 const COMPONENTS = '("@method" "@path" "@query" "content-digest")';
@@ -148,6 +153,27 @@ export function readRequestSigner(
   };
 }
 
+/** The body, read as it comes, or null once it passes `maxBytes`. */
+async function readCappedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  if (request.body === null) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks);
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
 function publicKeyOf(encoded: string): KeyObject {
   return ed25519Key(
     encoded,
@@ -161,11 +187,14 @@ function publicKeyOf(encoded: string): KeyObject {
  * Ed25519 public key, accepted under the key id `admin` only; or a lookup
  * of the public keys of a key id (an app's active keys, several during a
  * rotation). It remembers the nonces of the signatures it accepted until
- * they expire, so a request cannot be replayed.
+ * they expire, so a request cannot be replayed, and refuses signatures made
+ * before it was created, so a restart does not reopen that window. It reads
+ * at most `maxBodyBytes` of a body.
  */
 export function createSignedRequestVerifier(
   publicKeys: string | ((keyId: string) => readonly string[]),
   nowMs: () => number = Date.now,
+  maxBodyBytes: number = MAX_BODY_BYTES,
 ): SignedRequestVerifier {
   const adminKey =
     typeof publicKeys === "string" ? publicKeyOf(publicKeys) : null;
@@ -185,6 +214,7 @@ export function createSignedRequestVerifier(
   };
   /** Accepted nonces and when their signature expires, in seconds. */
   const seenNonces = new Map<string, number>();
+  const startedAt = Math.floor(nowMs() / 1000);
 
   return {
     async verify(request) {
@@ -211,10 +241,14 @@ export function createSignedRequestVerifier(
         return { ok: false, reason: "signature not yet valid" };
       }
       if (expires < now) return { ok: false, reason: "signature expired" };
+      if (created < startedAt) {
+        return { ok: false, reason: "signature older than the verifier" };
+      }
       const keys = keysOf(keyId);
       if (keys.length === 0) return { ok: false, reason: "unknown key" };
 
-      const body = new Uint8Array(await request.arrayBuffer());
+      // The signature covers the digest header, not the body: it is checked
+      // first, and only a signed request has its body read.
       const base = signatureBase(
         request.method,
         new URL(request.url),
@@ -225,6 +259,8 @@ export function createSignedRequestVerifier(
       if (!keys.some((key) => verify(null, base, key, signed))) {
         return { ok: false, reason: "bad signature" };
       }
+      const body = await readCappedBody(request, maxBodyBytes);
+      if (body === null) return { ok: false, reason: "body too large" };
       if (digest !== contentDigest(body)) {
         return { ok: false, reason: "content digest mismatch" };
       }

@@ -2,13 +2,20 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runKeyCommand } from "./key-command";
+import type { LogLine } from "./gateway";
+import { runKeyCommand as runWithLog } from "./key-command";
 import { openStore, type Store } from "./store";
 
 let dir: string;
 let store: Store;
+let logs: LogLine[];
+
+function runKeyCommand(args: readonly string[], on: Store) {
+  return runWithLog(args, on, (line) => logs.push(line));
+}
 
 beforeEach(() => {
+  logs = [];
   dir = mkdtempSync(join(tmpdir(), "metered-keys-"));
   store = openStore(join(dir, "gateway.sqlite"));
 });
@@ -90,6 +97,31 @@ describe("key revoke", () => {
 
   it("fails on an unknown id", () => {
     expect(runKeyCommand(["revoke", "999"], store).exitCode).toBe(1);
+  });
+});
+
+describe("key log", () => {
+  it("logs each key added and revoked from the command, without the key", () => {
+    const added = runKeyCommand(["add", "sample-app"], store).output;
+    const id = Number(added.match(/id (\d+)/)?.[1]);
+    runKeyCommand(["revoke", String(id)], store);
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "app key added",
+        keyId: id,
+        app: "sample-app",
+        origin: "cli",
+      },
+      {
+        level: "info",
+        msg: "app key revoked",
+        keyId: id,
+        app: "sample-app",
+        origin: "cli",
+      },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(keyIn(added));
   });
 });
 

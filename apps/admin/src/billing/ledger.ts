@@ -72,7 +72,7 @@ export type StatementLine = {
   readonly finishedAt: string;
   readonly costMicroUsd: number;
   readonly calls: number;
-  readonly callsWithoutPrice: number;
+  readonly callsWithUnknownCost: number;
   readonly microEurPerUsd: number;
   readonly costMicroEur: number;
   readonly costMultipleThousandths: number;
@@ -225,12 +225,12 @@ type ReportRow = {
   reported_at: string;
   cost_micro_usd: number;
   calls: number;
-  calls_without_price: number;
+  calls_with_unknown_cost: number;
   known_cost_accepted_at: string | null;
 };
 
 /** A report whose cost the gateway does not know in full, not accepted yet. */
-const UNKNOWN_COST = `(r.calls = 0 OR r.calls_without_price > 0)
+const UNKNOWN_COST = `(r.calls = 0 OR r.calls_with_unknown_cost > 0)
   AND r.known_cost_accepted_at IS NULL`;
 
 /** The default ceiling of a grant, an adjustment or a credit note: 10 000 credits. */
@@ -586,7 +586,7 @@ export function createLedger(dependencies: {
 
   const insertReport = db.query(
     `INSERT OR IGNORE INTO consumption_reports (id, app, copy_ref, attempt_ref,
-       finished_at, reported_at, cost_micro_usd, calls, calls_without_price)
+       finished_at, reported_at, cost_micro_usd, calls, calls_with_unknown_cost)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const recordReports = db.transaction(
@@ -601,7 +601,7 @@ export function createLedger(dependencies: {
           report.reportedAt,
           report.costMicroUsd,
           report.calls,
-          report.callsWithoutPrice,
+          report.callsWithUnknownCost,
         );
       }
     },
@@ -932,7 +932,7 @@ export function createLedger(dependencies: {
           finishedAt: row.finished_at,
           costMicroUsd: row.cost_micro_usd,
           calls: row.calls,
-          callsWithoutPrice: row.calls_without_price,
+          callsWithUnknownCost: row.calls_with_unknown_cost,
           microEurPerUsd: row.micro_eur_per_usd,
           costMicroEur: eurosOfUsd(row.cost_micro_usd, row.micro_eur_per_usd),
           costMultipleThousandths: row.cost_multiple_thousandths,

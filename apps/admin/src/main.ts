@@ -10,7 +10,7 @@ import { createSmtpMailer } from "./billing/mailer";
 import { createReminders } from "./billing/reminders";
 import { loadConfig } from "./config";
 import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
-import { createAdminApp } from "./web/admin-app";
+import { createAdminApp, MAX_REQUEST_BODY_BYTES } from "./web/admin-app";
 
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
@@ -118,6 +118,7 @@ const server = Bun.serve({
   port: config.port,
   hostname: config.host,
   fetch: app.fetch,
+  maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
 });
 
 log({

@@ -1,5 +1,6 @@
 import { type Provider, readUsageRefs } from "@metered/protocol";
 import { Hono } from "hono";
+import { refusalBeforeBody, refusalOfBody } from "./call-checks";
 import type { Config } from "./config";
 import {
   type ConsumptionApiDependencies,
@@ -8,7 +9,11 @@ import {
 import { NO_USAGE, type Pricer } from "./pricing";
 import type { CallOutcome, Store, UsageRecord } from "./store";
 import { createUpstream, type Upstream, type UpstreamCall } from "./upstream";
-import { createUsageReader, type UsageReader } from "./usage-reader";
+import {
+  createUsageReader,
+  type UsageReader,
+  type UsageReading,
+} from "./usage-reader";
 
 /**
  * One log line: metadata only (ADR 0005). Never a body, a prompt, an
@@ -31,50 +36,43 @@ export type GatewayDependencies = {
   readonly upstream?: Upstream;
 };
 
-/** Headers the app sends that never reach the provider. */
-const DROPPED_REQUEST_HEADERS = new Set([
-  "host",
-  "authorization",
-  "x-goog-api-key",
-  "cookie",
-  "x-copy-ref",
-  "x-attempt-ref",
-  "content-length",
-  "accept-encoding",
-  "connection",
-  "keep-alive",
-  "proxy-authorization",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "forwarded",
-  "x-real-ip",
-]);
+/**
+ * The only headers of the app's request that reach the provider (ADR 0022):
+ * the content headers, and OpenAI's beta header on OpenAI. Anything else
+ * (another project, organisation or method, the app's user agent) stays at
+ * the gateway; the provider's credentials are the operator's.
+ */
+const FORWARDED_REQUEST_HEADERS: Readonly<Record<Provider, readonly string[]>> =
+  {
+    openai: ["content-type", "accept", "openai-beta"],
+    gemini: ["content-type", "accept"],
+    mistral: ["content-type", "accept"],
+  };
 
 /**
- * Headers of the provider's response that the app does not get: hop-by-hop
- * headers, cookies, and the encoding and length of a body the gateway
- * received decompressed.
+ * The only headers of the provider's response the app gets: the content
+ * type and cache policy, when to retry, and the provider's request id. The
+ * operator's organisation, project, rate limits and the provider's servers
+ * stay at the gateway.
  */
-const DROPPED_RESPONSE_HEADERS = new Set([
-  "content-encoding",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "transfer-encoding",
-  "trailer",
-  "upgrade",
-  "set-cookie",
-]);
+const RELAYED_RESPONSE_HEADERS = [
+  "content-type",
+  "cache-control",
+  "retry-after",
+  "retry-after-ms",
+  "x-should-retry",
+  "x-request-id",
+];
 
-function forwardedRequestHeaders(headers: Headers, token: string): Headers {
+function forwardedRequestHeaders(
+  provider: Provider,
+  headers: Headers,
+  token: string,
+): Headers {
   const forwarded = new Headers();
-  for (const [name, value] of headers) {
-    if (DROPPED_REQUEST_HEADERS.has(name)) continue;
-    if (name.startsWith("x-forwarded-")) continue;
-    forwarded.append(name, value);
+  for (const name of FORWARDED_REQUEST_HEADERS[provider]) {
+    const value = headers.get(name);
+    if (value !== null) forwarded.set(name, value);
   }
   forwarded.set("authorization", `Bearer ${token}`);
   return forwarded;
@@ -82,8 +80,9 @@ function forwardedRequestHeaders(headers: Headers, token: string): Headers {
 
 function relayedResponseHeaders(headers: Headers): Headers {
   const relayed = new Headers();
-  for (const [name, value] of headers) {
-    if (!DROPPED_RESPONSE_HEADERS.has(name)) relayed.append(name, value);
+  for (const name of RELAYED_RESPONSE_HEADERS) {
+    const value = headers.get(name);
+    if (value !== null) relayed.set(name, value);
   }
   return relayed;
 }
@@ -99,28 +98,96 @@ function gatewayError(status: number, type: string, message: string): Response {
   return Response.json({ error: { type, message } }, { status });
 }
 
-/** The request body, or null when it is larger than `maxBytes`. */
+/** How reading the request body ended. */
+type BodyRead =
+  | { readonly kind: "read"; readonly body: Uint8Array }
+  | { readonly kind: "too-large" }
+  | { readonly kind: "cut" }
+  | { readonly kind: "timeout" };
+
+/**
+ * The request body, read as it comes: refused as soon as it passes
+ * `maxBytes`, with or without a length, and given up after `deadlineMs`.
+ */
 async function readBody(
   request: Request,
   maxBytes: number,
-): Promise<Uint8Array | null> {
+  deadlineMs: number,
+): Promise<BodyRead> {
   if (Number(request.headers.get("content-length") ?? 0) > maxBytes) {
-    return null;
+    return { kind: "too-large" };
   }
-  if (request.body === null) return new Uint8Array();
+  if (request.body === null) return { kind: "read", body: new Uint8Array() };
   const reader = request.body.getReader();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    reader.cancel().catch(() => {});
+  }, deadlineMs);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return Buffer.concat(chunks);
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (timedOut) return { kind: "timeout" };
+      if (done) return { kind: "read", body: Buffer.concat(chunks) };
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return { kind: "too-large" };
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    return timedOut ? { kind: "timeout" } : { kind: "cut" };
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** The idle timeout of a connection, in seconds, until its app key is checked. */
+const IDLE_TIMEOUT_SECONDS = 30;
+
+/**
+ * The options of the gateway's server: a short idle timeout for
+ * connections that have not shown a valid app key, and a cap on the body.
+ * A call with a valid key lifts its own idle timeout: the gateway's
+ * deadline ends it instead (`UPSTREAM_TIMEOUT_MS`).
+ */
+export function gatewayServerOptions(config: Config) {
+  return {
+    idleTimeout: IDLE_TIMEOUT_SECONDS,
+    maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
+  } as const;
+}
+
+/** Bun's server, which Bun passes to `fetch` and Hono keeps as its env. */
+type RequestTimeouts = { timeout(request: Request, seconds: number): void };
+
+function requestTimeoutsOf(env: unknown): RequestTimeouts | null {
+  return typeof env === "object" &&
+    env !== null &&
+    "timeout" in env &&
+    typeof env.timeout === "function"
+    ? (env as RequestTimeouts)
+    : null;
+}
+
+/**
+ * Whether the provider may have billed a call whose usage the gateway did
+ * not read in full: a success without usage, or a call cut before its end
+ * (by the app, the timeout or the provider) once the provider had it. An
+ * error response without usage cost nothing; a call the provider never
+ * received either.
+ */
+function isUsageUnknown(
+  status: number,
+  outcome: CallOutcome,
+  reading: UsageReading,
+): boolean {
+  const succeeded = status >= 200 && status < 300;
+  if (outcome === "completed") return succeeded && !reading.found;
+  return succeeded || outcome === "aborted" || outcome === "timeout";
 }
 
 /** Errors carry no content; only their kind and code are logged. */
@@ -148,11 +215,17 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     return gatewayError(status, type, message);
   }
 
-  async function relay(request: Request): Promise<Response> {
+  async function relay(
+    request: Request,
+    timeouts: RequestTimeouts | null,
+  ): Promise<Response> {
     const owner = store.appOfKey(appKeyOf(request.headers) ?? "");
     if (owner === null) {
       return refused(401, "invalid_app_key", "Missing or invalid app key.");
     }
+    // A provider may stay silent for minutes (reasoning, OCR): the call's
+    // own deadlines end it, not the connection's idle timeout.
+    timeouts?.timeout(request, 0);
     const url = new URL(request.url);
     const match = upstream.match(url.pathname, url.search);
     if (match.kind === "unknown") {
@@ -167,19 +240,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         `The gateway has no credentials for ${match.provider}.`,
       );
     }
-    let body: Uint8Array | null;
-    try {
-      body = await readBody(request, config.maxBodyBytes);
-    } catch {
-      return refused(400, "request_not_read", "The request body was cut.");
-    }
-    if (body === null) {
-      return refused(
-        413,
-        "request_too_large",
-        `The request is larger than ${config.maxBodyBytes} bytes.`,
-      );
-    }
+    const call = match.call;
+    const early = refusalBeforeBody(call, url.search, request.headers);
+    if (early !== null) return refused(400, early.type, early.message);
     const inFlight = callsInFlight.get(owner.keyId) ?? 0;
     if (inFlight >= config.maxConcurrentCallsPerKey) {
       return refused(
@@ -188,14 +251,50 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         "Too many calls in flight for this app key.",
       );
     }
+    // Counted before the body is read, so a key holds at most its limit of
+    // bodies in memory at once.
     callsInFlight.set(owner.keyId, inFlight + 1);
     const release = () => {
       const count = (callsInFlight.get(owner.keyId) ?? 1) - 1;
       if (count === 0) callsInFlight.delete(owner.keyId);
       else callsInFlight.set(owner.keyId, count);
     };
+    const refusedInFlight = (status: number, type: string, message: string) => {
+      release();
+      return refused(status, type, message);
+    };
 
-    const call = match.call;
+    const read = await readBody(
+      request,
+      config.maxBodyBytes,
+      config.upstreamTimeoutMs,
+    );
+    switch (read.kind) {
+      case "too-large":
+        return refusedInFlight(
+          413,
+          "request_too_large",
+          `The request is larger than ${config.maxBodyBytes} bytes.`,
+        );
+      case "cut":
+        return refusedInFlight(
+          400,
+          "request_not_read",
+          "The request body was cut.",
+        );
+      case "timeout":
+        return refusedInFlight(
+          408,
+          "request_timeout",
+          "The request body did not arrive in time.",
+        );
+    }
+    const body = read.body;
+    const bodyRefusal = refusalOfBody(call, body);
+    if (bodyRefusal !== null) {
+      return refusedInFlight(400, bodyRefusal.type, bodyRefusal.message);
+    }
+
     const started = performance.now();
     const abort = new AbortController();
     let timedOut = false;
@@ -241,7 +340,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       const token = await upstream.credentials(call.provider);
       response = await fetch(call.url, {
         method: "POST",
-        headers: forwardedRequestHeaders(request.headers, token),
+        headers: forwardedRequestHeaders(call.provider, request.headers, token),
         body,
         signal: abort.signal,
         redirect: "manual",
@@ -339,7 +438,10 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       found: false,
     };
     const provider: Provider = ended.call.provider;
-    const costMicroUsd = pricer.costOf(provider, reading.model, reading.usage);
+    const usageUnknown = isUsageUnknown(ended.status, ended.outcome, reading);
+    const costMicroUsd = usageUnknown
+      ? null
+      : pricer.costOf(provider, reading.model, reading.usage);
     const record: UsageRecord = {
       at: new Date().toISOString(),
       app: ended.app,
@@ -353,6 +455,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       outcome: ended.outcome,
       durationMs: ended.durationMs,
       usage: reading.usage,
+      usageUnknown,
       costMicroUsd,
       priceListVersion: pricer.version,
     };
@@ -374,6 +477,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       cacheWriteTokens: record.usage.cacheWriteTokens,
       outputTokens: record.usage.outputTokens,
       units: record.usage.units,
+      usageUnknown,
       costMicroUsd: record.costMicroUsd,
       priceListVersion: record.priceListVersion,
     };
@@ -390,7 +494,17 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       });
     }
     log({ level: "info", msg: "call", ...fields, recorded: written });
-    if (costMicroUsd === null) {
+    if (usageUnknown) {
+      log({
+        level: "warn",
+        msg: "usage unknown",
+        provider,
+        operation: record.operation,
+        model: record.model,
+        status: record.status,
+        outcome: record.outcome,
+      });
+    } else if (costMicroUsd === null) {
       log({
         level: "warn",
         msg: "price missing",
@@ -404,7 +518,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   const app = new Hono();
   app.get("/healthz", (c) => c.text("ok"));
   app.route("/", createConsumptionApi({ store, log }));
-  app.post("*", (c) => relay(c.req.raw));
+  app.post("*", (c) => relay(c.req.raw, requestTimeoutsOf(c.env)));
+  // An unexpected error may carry content in its message: only its kind is
+  // logged, and the app gets no detail.
+  app.onError((error) => {
+    log({ level: "error", msg: "request failed", error: error.name });
+    return gatewayError(500, "gateway_error", "The gateway failed.");
+  });
   app.all("*", () =>
     gatewayError(404, "unknown_route", "No such route on the gateway."),
   );

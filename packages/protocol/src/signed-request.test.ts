@@ -179,6 +179,49 @@ describe("signed requests", () => {
     });
   });
 
+  it("checks the signature before reading the body", async () => {
+    const other = readRequestSigner(generateRequestSigningKeys().privateKey);
+    const url = "http://g/v1/app-keys";
+    const headers = other.sign(
+      { method: "POST", url, body: new Uint8Array() },
+      AT,
+    );
+    const endless = new ReadableStream<Uint8Array>({
+      pull: () => new Promise(() => {}),
+    });
+    const request = new Request(url, {
+      method: "POST",
+      headers,
+      body: endless,
+      duplex: "half",
+    } as RequestInit);
+    expect(await verifier().verify(request)).toEqual({
+      ok: false,
+      reason: "bad signature",
+    });
+  });
+
+  it("refuses a body over the cap once the signature holds", async () => {
+    const body = "x".repeat(1024 * 1024 + 1);
+    expect(await verifier().verify(signed({ body }))).toEqual({
+      ok: false,
+      reason: "body too large",
+    });
+    const small = createSignedRequestVerifier(keys.publicKey, () => AT, 16);
+    expect(await small.verify(signed({ body: "x".repeat(17) }))).toEqual({
+      ok: false,
+      reason: "body too large",
+    });
+  });
+
+  it("refuses a signature made before the verifier started, so a restart allows no replay", async () => {
+    const request = signed({}, AT);
+    expect(await verifier(AT + 10_000).verify(request)).toEqual({
+      ok: false,
+      reason: "signature older than the verifier",
+    });
+  });
+
   it("signs with RFC 9421 headers and a RFC 9530 content digest", () => {
     const headers = new Headers(
       signer.sign(

@@ -39,6 +39,7 @@ function call(at: string, fields: Partial<UsageRecord>): UsageRecord {
     outcome: "completed",
     durationMs: 900,
     usage: NO_USAGE,
+    usageUnknown: false,
     costMicroUsd: 1_000,
     priceListVersion: "test-2030-01-01",
     ...fields,
@@ -128,7 +129,7 @@ describe("consumption reports", () => {
         reportedAt: receipt.reportedAt,
         costMicroUsd: 1_250_000,
         calls: 2,
-        callsWithoutPrice: 1,
+        callsWithUnknownCost: 1,
       },
     ]);
   });

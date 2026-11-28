@@ -93,19 +93,32 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
 
 - **Resumed work**: whether results reused from an earlier attempt count
   toward the copy ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
-- **What the apps' statement shows**: the copies and their debits only, not
-  the grants, adjustments or credit notes
-  ([ADR 0019](docs/adr/0019-consumption-reported-to-the-gateway.md)).
 - **An expensive copy alert**: a mail when a copy costs more than expected
   is not built.
-- **Safety cap** unit and window, and **routes per key**, not enforced in
-  phase 1 ([ADR 0006](docs/adr/0006-fixed-app-key-on-the-internal-network.md),
-  [ADR 0014](docs/adr/0014-app-keys-before-the-admin.md)).
+- **Safety cap** unit and window, and **routes and models per key**, not
+  enforced in phase 1 ([ADR 0006](docs/adr/0006-fixed-app-key-on-the-internal-network.md),
+  [ADR 0014](docs/adr/0014-app-keys-before-the-admin.md)); they are a
+  condition of the fixed app key
+  ([ADR 0023](docs/adr/0023-security-deviations-for-a-single-operator.md)).
+  Whether a model missing from the price list is refused rather than
+  relayed without a cost
+  ([ADR 0011](docs/adr/0011-own-price-list-cost-in-micro-dollars.md)).
+- **Provider-side storage**: whether the gateway refuses OpenAI Responses
+  calls that do not set `store: false`
+  ([ADR 0005](docs/adr/0005-no-content-kept.md)).
 - **Retention**: how long the gateway keeps usage records
   ([ADR 0007](docs/adr/0007-sqlite-usage-store.md)).
-- **Admin sign-in**: an inactivity timeout, passkey checks bound to the
-  operation, recovery from the console, the private network's identity
-  header ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)).
+- **Admin sign-in**: an inactivity timeout, a list of sessions, passkey
+  checks bound to the operation, longer recovery codes and a session opened
+  by one limited to enrolling a passkey, recovery from the console, the
+  private network's identity header as a required check
+  ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)).
+- **Signed requests**: a tag and the authority in what the signature
+  covers, `admin` reserved as an app name, two admin keys accepted during a
+  rotation, the rate limit applied after the signature
+  ([ADR 0015](docs/adr/0015-gateway-internal-api-for-the-admin.md)).
+- **Secrets as files** rather than environment variables, out of reach of
+  `docker inspect`.
 - **Anchoring the audit log's head** off the server
   ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)).
 - **Package names.** The workspace packages are named `@metered/*` and
