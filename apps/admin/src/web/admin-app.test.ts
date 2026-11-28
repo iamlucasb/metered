@@ -778,3 +778,68 @@ describe("admin: app signing keys", () => {
     expect(gateway.signingKeys).toEqual([]);
   });
 });
+
+describe("admin: ledger safeguards", () => {
+  it("refuses an invoice above the ceiling of a movement", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/clients");
+    await browser.form("/clients", {
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      lowBalanceThreshold: "0",
+      notes: "",
+    });
+    await browser.page("/clients/1");
+    const response = await browser.form("/clients/1/invoices", {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "10000,01",
+    });
+    expect(response.headers.get("location")).toBe(
+      "/clients/1?error=over-limit",
+    );
+    expect(ledger.balance(1)).toBe(0);
+  });
+
+  it("shows copies of unknown cost as waiting, and debits their known cost once the operator accepts", async () => {
+    const browser = await signedInBrowser();
+    clients.create({
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      active: true,
+    });
+    clients.setExchangeRate(800_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    clients.attachApp(1, "sample-app-preprod");
+    ledger.recordReports([
+      {
+        id: 1,
+        app: "sample-app-preprod",
+        copyRef: FAKE_COPY_REF,
+        attemptRef: "attempt-ref-000000002",
+        finishedAt: "2030-01-15T08:00:00.000Z",
+        reportedAt: "2030-01-15T08:00:01.000Z",
+        costMicroUsd: 1_250_000,
+        calls: 3,
+        callsWithoutPrice: 1,
+      },
+    ]);
+    ledger.debitPendingReports();
+    const page = await browser.page("/clients/1");
+    expect(page).toContain("certains de leurs appels n&#39;ont pas de coût");
+    expect(page).toContain("Débiter au coût connu");
+    expect(ledger.balance(1)).toBe(0);
+    const response = await browser.form("/clients/1/accept-known-cost");
+    expect(response.headers.get("location")).toBe(
+      "/clients/1?ok=known-cost-accepted",
+    );
+    ledger.debitPendingReports();
+    expect(ledger.balance(1)).toBe(-500);
+  });
+});

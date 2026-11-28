@@ -75,10 +75,17 @@ function BalanceBadge(props: { client: ClientRecord; balance: number }) {
 const WAITING_REASONS: Record<WaitingReports["reason"], string> = {
   no_client: "l'app n'est rattachée à aucun client",
   no_pricing: "aucun tarif ou taux en vigueur à la date du rapport",
+  unknown_cost:
+    "certains de leurs appels n'ont pas de coût (modèle absent de la grille de prix)",
 };
 
-function WaitingNotice(props: { waiting: readonly WaitingReports[] }) {
+function WaitingNotice(props: {
+  waiting: readonly WaitingReports[];
+  /** On a client's page: the form to debit the known cost. */
+  acceptKnownCost?: { readonly action: string; readonly csrfToken: string };
+}) {
   if (props.waiting.length === 0) return null;
+  const unknownCost = props.waiting.some((w) => w.reason === "unknown_cost");
   return (
     <div class="notice notice-warn" role="status">
       <strong>Copies signalées et pas encore débitées.</strong>
@@ -91,6 +98,24 @@ function WaitingNotice(props: { waiting: readonly WaitingReports[] }) {
         ))}
       </ul>
       Elles seront débitées au tarif de leur date dès que c'est possible.
+      {unknownCost && props.acceptKnownCost !== undefined && (
+        <ActionForm
+          action={props.acceptKnownCost.action}
+          csrfToken={props.acceptKnownCost.csrfToken}
+          needsRecentCheck
+          confirm="Débiter ces copies à leur coût connu ? Les appels sans prix resteront à votre charge."
+          class="inline"
+        >
+          <span class="hint">
+            Coût incomplet : complétez la grille de prix pour les prochaines
+            copies ; pour celles-ci, le coût des appels sans prix reste à votre
+            charge si vous les débitez.
+          </span>
+          <button type="submit" class="secondary">
+            Débiter au coût connu
+          </button>
+        </ActionForm>
+      )}
     </div>
   );
 }
@@ -336,7 +361,13 @@ export function ClientView(props: {
           flag={(props.margin?.marginMicroEur ?? 0) < 0}
         />
       </section>
-      <WaitingNotice waiting={props.waiting} />
+      <WaitingNotice
+        waiting={props.waiting}
+        acceptKnownCost={{
+          action: `${base}/accept-known-cost`,
+          csrfToken: session.csrfToken,
+        }}
+      />
       <p class="hint">{RECENT_HINT}</p>
 
       <h2>Apps</h2>

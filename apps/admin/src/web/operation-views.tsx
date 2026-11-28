@@ -373,6 +373,7 @@ const ACTION_LABELS: Record<string, string> = {
   "credit_note.recorded": "Avoir enregistré (crédits retirés)",
   "ledger.adjusted": "Ajustement de solde",
   "ledger.refunded": "Débit d'une copie remboursé",
+  "ledger.known_cost_accepted": "Copies au coût incomplet acceptées",
   "ledger.debited": "Copie débitée",
   "reminder.sent": "Relance envoyée",
   "mail.test_sent": "Mail de test envoyé",

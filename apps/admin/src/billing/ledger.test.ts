@@ -33,6 +33,7 @@ beforeEach(() => {
       enqueue: (clientId, kind, balanceHundredths) =>
         alerts.push({ clientId, kind, balanceHundredths }),
     },
+    maxMovementHundredths: 100_000,
     now: () => now,
   });
   clients.create({
@@ -157,6 +158,38 @@ describe("invoices", () => {
   });
 });
 
+describe("ceiling per movement", () => {
+  it("refuses an invoice, an adjustment or a credit note above the ceiling, either way", () => {
+    expect(
+      ledger.recordInvoice(1, {
+        number: "INV-BIG",
+        issuedOn: "2030-01-01",
+        amountCents: 1,
+        creditsHundredths: 100_001,
+      }),
+    ).toEqual({ kind: "over_limit" });
+    expect(
+      ledger.adjust(1, {
+        hundredths: -100_001,
+        note: "Typo",
+        idempotencyKey: "form-big",
+      }),
+    ).toEqual({ kind: "over_limit" });
+    expect(
+      ledger.recordCreditNote(1, {
+        number: "CN-BIG",
+        issuedOn: "2030-01-01",
+        amountCents: 1,
+        creditsHundredths: 100_001,
+        note: "Typo",
+      }),
+    ).toEqual({ kind: "over_limit" });
+    expect(ledger.movements(1)).toEqual([]);
+    expect(ledger.invoices(1)).toEqual([]);
+    expect(grant(1_000)).toEqual({ kind: "recorded", invoiceId: 1 });
+  });
+});
+
 describe("adjustments, refunds and credit notes", () => {
   it("records an adjustment once per idempotency key", () => {
     const adjustment = {
@@ -257,6 +290,33 @@ describe("debits of consumption reports", () => {
     expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
   });
 
+  it("holds a report with calls of unknown cost until the operator accepts its known cost", () => {
+    ledger.recordReports([
+      report({ calls: 3, callsWithoutPrice: 1 }),
+      report({ calls: 2, callsWithoutPrice: 2, costMicroUsd: 0 }),
+      report(),
+    ]);
+    expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
+    expect(ledger.waitingReports()).toEqual([
+      {
+        app: "sample-app-prod",
+        clientId: 1,
+        reports: 2,
+        reason: "unknown_cost",
+      },
+    ]);
+    expect(ledger.acceptKnownCost(1)).toBe(2);
+    expect(auditLog.entries()[0]).toMatchObject({
+      actor: "operator",
+      action: "ledger.known_cost_accepted",
+      details: { clientId: 1, reports: 2 },
+    });
+    expect(ledger.debitPendingReports()).toEqual({ debited: 2 });
+    expect(ledger.waitingReports()).toEqual([]);
+    expect(ledger.balance(1)).toBe(-1_000);
+    expect(ledger.acceptKnownCost(1)).toBe(0);
+  });
+
   it("moves the report cursor to the last report it holds", () => {
     expect(ledger.reportCursor()).toBe(0);
     ledger.recordReports([report(), report()]);
@@ -338,6 +398,7 @@ describe("balance alerts", () => {
 describe("statement", () => {
   it("lists the month's debits per copy, with the cost in euros and the credits", () => {
     ledger.recordReports([report({ calls: 4, callsWithoutPrice: 1 })]);
+    ledger.acceptKnownCost(1);
     ledger.debitPendingReports();
     expect(ledger.statement(1, "2030-01")).toEqual([
       {

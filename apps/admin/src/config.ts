@@ -53,6 +53,10 @@ const envSchema = z.object({
   MAIL_FROM: optional(z.string().min(3).max(200)),
   /** Every reminder is copied to this address; test mails go there. */
   OPERATOR_EMAIL: optional(z.email()),
+  /** The most credits one invoice, adjustment or credit note may move. */
+  MAX_MOVEMENT_CREDITS: optional(
+    z.coerce.number().int().positive().max(1_000_000_000),
+  ).transform((value) => value ?? 10_000),
 });
 
 export type Config = {
@@ -64,6 +68,8 @@ export type Config = {
   readonly signingKey: string;
   /** Null when no SMTP server is set. */
   readonly mail: MailSettings | null;
+  /** The ceiling of one grant, adjustment or credit note, in hundredths. */
+  readonly maxMovementHundredths: number;
 };
 
 /** Errors name the variable, never its value. */
@@ -124,5 +130,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     gatewayUrl: e.GATEWAY_INTERNAL_URL,
     signingKey: e.ADMIN_SIGNING_KEY,
     mail,
+    maxMovementHundredths: e.MAX_MOVEMENT_CREDITS * 100,
   };
 }

@@ -147,6 +147,9 @@ CREATE TRIGGER credit_notes_kept_delete
   BEFORE DELETE ON credit_notes
   BEGIN SELECT RAISE(ABORT, 'credit notes are kept as recorded'); END;
 `,
+  // A report with calls of unknown cost waits until the operator accepts to
+  // debit its known cost (ADR 0019).
+  "ALTER TABLE consumption_reports ADD COLUMN known_cost_accepted_at TEXT",
 ];
 
 /** Creates or updates the billing tables. */

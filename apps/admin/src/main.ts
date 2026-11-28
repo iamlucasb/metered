@@ -61,6 +61,7 @@ const ledger = createLedger({
   auditLog,
   clients,
   balanceAlerts: reminders,
+  maxMovementHundredths: config.maxMovementHundredths,
 });
 const sync = createLedgerSync({ gateway, ledger });
 
@@ -75,7 +76,16 @@ const reason = (error: unknown) =>
 /** Pulls and debits the reports, sends the balances, then the reminders. */
 async function billingTick(scheduleReminders: boolean) {
   try {
-    await sync.run();
+    const outcome = await sync.run();
+    if (outcome.refusedDebits > 0) {
+      // The gateway holds other amounts for these reports: a restored
+      // backup on one side, most likely. Nothing is overwritten.
+      log({
+        level: "error",
+        msg: "debits refused by the gateway",
+        refused: outcome.refusedDebits,
+      });
+    }
   } catch (error) {
     log({ level: "error", msg: "ledger sync failed", reason: reason(error) });
   }

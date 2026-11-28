@@ -17,6 +17,7 @@ import { createLedger, type Ledger } from "./ledger";
 import { createLedgerSync, type LedgerSync } from "./ledger-sync";
 
 const NOW = Date.UTC(2030, 0, 15, 12, 0, 0);
+let now: number;
 
 let db: Database;
 let gateway: FakeGateway;
@@ -38,6 +39,7 @@ function report(id: number, app = "sample-app-prod"): ConsumptionReportRecord {
 }
 
 beforeEach(() => {
+  now = NOW;
   db = openAdminDatabase(":memory:");
   const keys = generateRequestSigningKeys();
   gateway = createFakeGateway(keys.publicKey);
@@ -80,7 +82,7 @@ beforeEach(() => {
       fetch: gateway.fetch,
     }),
     ledger,
-    now: () => NOW,
+    now: () => now,
   });
 });
 
@@ -99,6 +101,8 @@ describe("ledger sync", () => {
       pulled: 4,
       debited: 3,
       pushedDebits: 3,
+      refusedDebits: 0,
+      staleBalances: false,
     });
     expect(ledger.balance(1)).toBe(10_000 - 3 * 500);
     expect(gateway.debits).toEqual([
@@ -128,9 +132,19 @@ describe("ledger sync", () => {
       pulled: 0,
       debited: 0,
       pushedDebits: 0,
+      refusedDebits: 0,
+      staleBalances: false,
     });
     expect(gateway.debits).toHaveLength(1);
     expect(gateway.balances).not.toBeNull();
+  });
+
+  it("takes a refusal of older balances as a lost race, not an error", async () => {
+    await sync.run();
+    now -= 60_000;
+    const outcome = await sync.run();
+    expect(outcome.staleBalances).toBe(true);
+    expect(gateway.balances?.asOf).toBe("2030-01-15T12:00:00.000Z");
   });
 
   it("debits nothing twice when the gateway sends a report again", async () => {

@@ -21,7 +21,18 @@ describe("loadConfig", () => {
       gatewayUrl: "http://gateway:8081",
       signingKey: privateKey,
       mail: null,
+      maxMovementHundredths: 1_000_000,
     });
+  });
+
+  it("reads the ceiling of a movement in credits", () => {
+    expect(
+      loadConfig({ ...minimal, MAX_MOVEMENT_CREDITS: "500" })
+        .maxMovementHundredths,
+    ).toBe(50_000);
+    expect(() =>
+      loadConfig({ ...minimal, MAX_MOVEMENT_CREDITS: "-1" }),
+    ).toThrow("MAX_MOVEMENT_CREDITS");
   });
 
   it("keeps the origin alone, without a path or a trailing slash", () => {

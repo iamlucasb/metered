@@ -120,11 +120,20 @@ describe("gateway client: consumption and signing keys", () => {
       await client.recordConsumptionDebits([
         { reportId: 1, debitedHundredths: 5, refunded: false },
       ]),
-    ).toBe(1);
-    await client.replaceCreditBalances({
-      asOf: "2030-01-15T09:00:00.000Z",
-      balances: [],
-    });
+    ).toEqual({ recorded: 1, refused: 0 });
+    expect(
+      await client.replaceCreditBalances({
+        asOf: "2030-01-15T09:00:00.000Z",
+        balances: [],
+      }),
+    ).toBe("replaced");
+    expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
+    expect(
+      await client.replaceCreditBalances({
+        asOf: "2030-01-15T08:00:00.000Z",
+        balances: [],
+      }),
+    ).toBe("stale");
     expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
   });
 

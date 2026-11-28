@@ -253,12 +253,15 @@ export function createFakeGateway(publicKey: string): FakeGateway {
       return c.json({ error: { type: "invalid_debits", message: "" } }, 400);
     }
     fake.debits.push(parsed.data.debits);
-    return c.json({ recorded: parsed.data.debits.length });
+    return c.json({ recorded: parsed.data.debits.length, refused: 0 });
   });
   app.post(INTERNAL_API_PATHS.creditBalances, async (c) => {
     const parsed = creditBalancesSchema.safeParse(await c.req.json());
     if (!parsed.success) {
       return c.json({ error: { type: "invalid_balances", message: "" } }, 400);
+    }
+    if (fake.balances !== null && fake.balances.asOf >= parsed.data.asOf) {
+      return c.json({ error: { type: "stale_balances", message: "" } }, 409);
     }
     fake.balances = parsed.data;
     return c.json({ apps: parsed.data.balances.length });

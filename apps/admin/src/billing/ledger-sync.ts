@@ -7,6 +7,10 @@ export type SyncOutcome = {
   readonly debited: number;
   /** Debits sent to the gateway, new or changed by a refund. */
   readonly pushedDebits: number;
+  /** Debits the gateway refused: it holds another amount for the report. */
+  readonly refusedDebits: number;
+  /** The gateway already held newer balances (another run won the race). */
+  readonly staleBalances: boolean;
 };
 
 /**
@@ -52,16 +56,23 @@ export function createLedgerSync(dependencies: {
     }
     const { debited } = ledger.debitPendingReports();
     const debits = ledger.unpushedDebits();
+    let refusedDebits = 0;
     for (let start = 0; start < debits.length; start += debitBatchSize) {
       const batch = debits.slice(start, start + debitBatchSize);
-      await gateway.recordConsumptionDebits(batch);
+      refusedDebits += (await gateway.recordConsumptionDebits(batch)).refused;
       ledger.markDebitsPushed(batch);
     }
-    await gateway.replaceCreditBalances({
+    const balances = await gateway.replaceCreditBalances({
       asOf: new Date(now()).toISOString(),
       balances: ledger.appBalances(),
     });
-    return { pulled, debited, pushedDebits: debits.length };
+    return {
+      pulled,
+      debited,
+      pushedDebits: debits.length,
+      refusedDebits,
+      staleBalances: balances === "stale",
+    };
   }
 
   let running: Promise<SyncOutcome> | null = null;

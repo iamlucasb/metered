@@ -97,8 +97,12 @@ export type WaitingReports = {
   readonly app: string;
   readonly clientId: number | null;
   readonly reports: number;
-  /** No client has the app, or no rate or client price was in force then. */
-  readonly reason: "no_client" | "no_pricing";
+  /**
+   * No client has the app; no rate or client price was in force then; or
+   * some of its calls have no cost (a model missing from the price list),
+   * so the operator decides whether to debit the known cost.
+   */
+  readonly reason: "no_client" | "no_pricing" | "unknown_cost";
 };
 
 export type BalanceAlertKind = "low_balance" | "zero_balance";
@@ -134,7 +138,8 @@ export type Ledger = {
   ):
     | { readonly kind: "recorded"; readonly invoiceId: number }
     | { readonly kind: "duplicate" }
-    | { readonly kind: "unknown_client" };
+    | { readonly kind: "unknown_client" }
+    | { readonly kind: "over_limit" };
   markInvoicePaid(
     invoiceId: number,
     paidOn: string,
@@ -146,7 +151,9 @@ export type Ledger = {
   recordCreditNote(
     clientId: number,
     creditNote: CreditNoteInput,
-  ): { readonly kind: "recorded" | "duplicate" | "unknown_client" };
+  ): {
+    readonly kind: "recorded" | "duplicate" | "unknown_client" | "over_limit";
+  };
   /** A signed change with a required note, once per idempotency key. */
   adjust(
     clientId: number,
@@ -155,7 +162,9 @@ export type Ledger = {
       readonly note: string;
       readonly idempotencyKey: string;
     },
-  ): { readonly kind: "recorded" | "replayed" | "unknown_client" };
+  ): {
+    readonly kind: "recorded" | "replayed" | "unknown_client" | "over_limit";
+  };
   /** Gives a copy's debit back in full, once; the note is required. */
   refund(
     clientId: number,
@@ -166,8 +175,16 @@ export type Ledger = {
   reportCursor(): number;
   /** Keeps the gateway's reports; a report already held is left as is. */
   recordReports(reports: readonly ConsumptionReportRecord[]): void;
-  /** Debits every report that can be: its app has a client, a price was in force. */
+  /**
+   * Debits every report that can be: its app has a client, a price was in
+   * force, and its cost is known in full or accepted as known.
+   */
   debitPendingReports(): { readonly debited: number };
+  /**
+   * The operator accepts to debit the known cost of a client's waiting
+   * reports whose cost is incomplete; returns how many.
+   */
+  acceptKnownCost(clientId: number): number;
   waitingReports(): WaitingReports[];
   /** The debits the gateway has not got in their current state. */
   unpushedDebits(): ConsumptionDebits["debits"];
@@ -209,7 +226,15 @@ type ReportRow = {
   cost_micro_usd: number;
   calls: number;
   calls_without_price: number;
+  known_cost_accepted_at: string | null;
 };
+
+/** A report whose cost the gateway does not know in full, not accepted yet. */
+const UNKNOWN_COST = `(r.calls = 0 OR r.calls_without_price > 0)
+  AND r.known_cost_accepted_at IS NULL`;
+
+/** The default ceiling of a grant, an adjustment or a credit note: 10 000 credits. */
+const DEFAULT_MAX_MOVEMENT_HUNDREDTHS = 1_000_000;
 
 /** The movement as written: what every kind needs, and what some add. */
 type NewMovement = {
@@ -275,9 +300,14 @@ export function createLedger(dependencies: {
   readonly auditLog: AuditLog;
   readonly clients: Pick<Clients, "get" | "pricingAt">;
   readonly balanceAlerts: BalanceAlerts;
+  /** The most credits, in hundredths, one grant, adjustment or credit note may move. */
+  readonly maxMovementHundredths?: number;
   readonly now?: () => number;
 }): Ledger {
   const { db, auditLog, clients, balanceAlerts } = dependencies;
+  const maxMovement =
+    dependencies.maxMovementHundredths ?? DEFAULT_MAX_MOVEMENT_HUNDREDTHS;
+  const overLimit = (hundredths: number) => Math.abs(hundredths) > maxMovement;
   const now = dependencies.now ?? Date.now;
   migrateBilling(db);
   const isoNow = () => new Date(now()).toISOString();
@@ -342,6 +372,9 @@ export function createLedger(dependencies: {
     (clientId: number, invoice: InvoiceInput) => {
       if (clients.get(clientId) === null) {
         return { kind: "unknown_client" } as const;
+      }
+      if (overLimit(invoice.creditsHundredths)) {
+        return { kind: "over_limit" } as const;
       }
       const known = db
         .query<{ id: number }, [string]>(
@@ -417,6 +450,9 @@ export function createLedger(dependencies: {
       if (clients.get(clientId) === null) {
         return { kind: "unknown_client" } as const;
       }
+      if (overLimit(creditNote.creditsHundredths)) {
+        return { kind: "over_limit" } as const;
+      }
       const known = db
         .query<{ id: number }, [string]>(
           "SELECT id FROM credit_notes WHERE number = ?",
@@ -470,6 +506,9 @@ export function createLedger(dependencies: {
       const note = requireNote(adjustment.note);
       if (clients.get(clientId) === null) {
         return { kind: "unknown_client" } as const;
+      }
+      if (overLimit(adjustment.hundredths)) {
+        return { kind: "over_limit" } as const;
       }
       const key = `adjustment:${adjustment.idempotencyKey}`;
       if (keyTaken.get(key) !== null) return { kind: "replayed" } as const;
@@ -572,8 +611,27 @@ export function createLedger(dependencies: {
     `SELECT r.*, a.client_id FROM consumption_reports r
      JOIN client_apps a ON a.app = r.app
      WHERE NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
+       AND NOT (${UNKNOWN_COST})
      ORDER BY r.id`,
   );
+  const acceptKnownCost = db.transaction((clientId: number) => {
+    const accepted = db
+      .query(
+        `UPDATE consumption_reports AS r SET known_cost_accepted_at = ?
+         WHERE r.app IN (SELECT app FROM client_apps WHERE client_id = ?)
+           AND ${UNKNOWN_COST}
+           AND NOT EXISTS
+             (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)`,
+      )
+      .run(isoNow(), clientId).changes;
+    if (accepted > 0) {
+      auditLog.append("operator", "ledger.known_cost_accepted", {
+        clientId,
+        reports: accepted,
+      });
+    }
+    return accepted;
+  });
   const debitReport = db.transaction(
     (report: ReportRow & { client_id: number }) => {
       const pricing = clients.pricingAt(report.client_id, report.reported_at);
@@ -732,14 +790,22 @@ export function createLedger(dependencies: {
       }
       return { debited };
     },
+    acceptKnownCost: (clientId) => acceptKnownCost.immediate(clientId),
     waitingReports() {
       const waiting = new Map<string, WaitingReports>();
       for (const row of db
         .query<
-          { app: string; reported_at: string; client_id: number | null },
+          {
+            app: string;
+            reported_at: string;
+            client_id: number | null;
+            unknown_cost: number;
+          },
           []
         >(
-          `SELECT r.app, r.reported_at, a.client_id FROM consumption_reports r
+          `SELECT r.app, r.reported_at, a.client_id,
+             (${UNKNOWN_COST}) AS unknown_cost
+           FROM consumption_reports r
            LEFT JOIN client_apps a ON a.app = r.app
            WHERE NOT EXISTS
              (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
@@ -751,7 +817,9 @@ export function createLedger(dependencies: {
             ? "no_client"
             : clients.pricingAt(row.client_id, row.reported_at) === null
               ? "no_pricing"
-              : null;
+              : row.unknown_cost === 1
+                ? "unknown_cost"
+                : null;
         if (reason === null) continue;
         const key = `${row.app}\n${reason}`;
         const known = waiting.get(key);

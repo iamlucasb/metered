@@ -86,6 +86,7 @@ All settings come from the environment, checked at start: see
 | `SMTP_PASSWORD`        |            | Secret.                                                                      |
 | `MAIL_FROM`            |            | The sender of reminders; needed with `SMTP_HOST`.                            |
 | `OPERATOR_EMAIL`       |            | Every reminder is copied there; needed with `SMTP_HOST`.                     |
+| `MAX_MOVEMENT_CREDITS` | `10000`    | The most credits one invoice, adjustment or credit note may move.            |
 
 `bun run admin:signing-key` prints a new key pair: `ADMIN_SIGNING_KEY` for
 the admin, `ADMIN_PUBLIC_KEY` for the gateway. Changing `ADMIN_ORIGIN`
@@ -111,7 +112,8 @@ and the backups.
 Logs are JSON lines on stdout: `admin started`, `admin stopping`, `admin
 not started`, `gateway unavailable` (with the reason, such as `status 401`
 when the gateway does not know the admin's public key), `request failed`,
-`ledger sync failed`, `reminders failed` and `mail not sent` (with an SMTP
+`ledger sync failed`, `debits refused by the gateway`, `reminders failed`
+and `mail not sent` (with an SMTP
 or network code). They never hold a token, a key, a code or a mail.
 
 ## Tests

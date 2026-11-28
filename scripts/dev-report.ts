@@ -12,8 +12,8 @@ import {
 // `bun run dev:report`, with `bun run dev` running: plays a consuming app
 // against the local gateway. It gives `sample-app-prod` a new app key and a
 // signing key in the development store (the admin does this in production),
-// sends two calls for a new copy, reports the copy finished, and reads the
-// balance until the admin has debited it, then the month's statement line.
+// sends two calls for a new copy, reports the copy finished, waits for the
+// admin to debit it (its statement line), then reads the balance.
 // Fictitious refs; the fake provider answers.
 
 const root = new URL("..", import.meta.url).pathname;
@@ -82,22 +82,22 @@ console.log(
 );
 
 console.log("waiting for the admin's sync (every 30 s)…");
+const month = new Date().toISOString().slice(0, 7);
+const statementPath = `${CONSUMPTION_API_PATHS.statement}?month=${month}`;
 for (let i = 0; i < 45; i += 1) {
   await Bun.sleep(1_000);
-  const balance = creditBalanceSchema.safeParse(
-    (await signed("GET", CONSUMPTION_API_PATHS.balance)).json,
+  const statement = statementSchema.parse(
+    (await signed("GET", statementPath)).json,
   );
-  if (balance.success && balance.data.pendingReports === 0) {
-    console.log("balance:", balance.data);
+  const line = statement.lines.find((l) => l.copyRef === copyRef);
+  if (line?.debitedHundredths != null) {
+    console.log("statement line:", line);
     break;
   }
 }
-const month = new Date().toISOString().slice(0, 7);
-const statement = statementSchema.parse(
-  (await signed("GET", `${CONSUMPTION_API_PATHS.statement}?month=${month}`))
-    .json,
-);
 console.log(
-  "statement line:",
-  statement.lines.find((line) => line.copyRef === copyRef),
+  "balance:",
+  creditBalanceSchema.parse(
+    (await signed("GET", CONSUMPTION_API_PATHS.balance)).json,
+  ),
 );

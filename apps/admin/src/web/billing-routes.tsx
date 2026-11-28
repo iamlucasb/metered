@@ -106,6 +106,14 @@ const NOTICES: Record<string, Notice> = {
     text: "Un ajustement demande un nombre de crédits non nul (deux décimales au plus) et une note.",
   },
   refunded: { kind: "success", text: "Débit rendu au client." },
+  "known-cost-accepted": {
+    kind: "success",
+    text: "Les copies au coût incomplet seront débitées à leur coût connu.",
+  },
+  "over-limit": {
+    kind: "error",
+    text: "Ce montant dépasse le plafond d'un mouvement (MAX_MOVEMENT_CREDITS) : vérifiez-le, ou découpez-le.",
+  },
   "refund-refused": {
     kind: "error",
     text: "Ce débit est déjà remboursé, ou n'est pas celui d'une copie.",
@@ -411,6 +419,7 @@ export function addBillingRoutes(
       amountCents: parsed.data.amount,
       creditsHundredths: parsed.data.credits,
     });
+    if (recorded.kind === "over_limit") return "error=over-limit";
     if (recorded.kind !== "recorded") return "error=invoice-duplicate";
     billing.syncSoon();
     return "ok=invoice-recorded";
@@ -445,6 +454,7 @@ export function addBillingRoutes(
       creditsHundredths: parsed.data.credits,
       note: parsed.data.note,
     });
+    if (recorded.kind === "over_limit") return "error=over-limit";
     if (recorded.kind !== "recorded") return "error=credit-note-duplicate";
     billing.syncSoon();
     return "ok=credit-note-recorded";
@@ -464,9 +474,16 @@ export function addBillingRoutes(
       note: parsed.data.note,
       idempotencyKey: parsed.data.idempotencyKey,
     });
+    if (adjusted.kind === "over_limit") return "error=over-limit";
     if (adjusted.kind === "replayed") return "ok=adjustment-replayed";
     billing.syncSoon();
     return "ok=adjusted";
+  });
+
+  clientChange("/clients/:id/accept-known-cost", (_c, clientId) => {
+    ledger.acceptKnownCost(clientId);
+    billing.syncSoon();
+    return "ok=known-cost-accepted";
   });
 
   routes.post("/clients/:id/refunds", async (c) => {

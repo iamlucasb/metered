@@ -44,9 +44,15 @@ export type GatewayClient = {
   priceList(): Promise<PriceList>;
   /** The consumption reports after the id `after`, oldest first. */
   consumptionReports(after: number): Promise<ConsumptionReportPage>;
-  /** Returns how many reports the gateway knew. */
-  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): Promise<number>;
-  replaceCreditBalances(balances: CreditBalances): Promise<void>;
+  /** `refused`: debits the gateway already held with another amount. */
+  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): Promise<{
+    readonly recorded: number;
+    readonly refused: number;
+  }>;
+  /** `stale`: the gateway already holds newer balances, and kept them. */
+  replaceCreditBalances(
+    balances: CreditBalances,
+  ): Promise<"replaced" | "stale">;
   appSigningKeys(): Promise<AppSigningKeyListing[]>;
   /** Null when the gateway refuses the key (not an Ed25519 public key). */
   addAppSigningKey(
@@ -57,7 +63,10 @@ export type GatewayClient = {
   revokeAppSigningKey(id: number): Promise<boolean>;
 };
 
-const recordedSchema = z.object({ recorded: z.number().int() });
+const recordedSchema = z.object({
+  recorded: z.number().int(),
+  refused: z.number().int(),
+});
 const createdSigningKeySchema = z.object({ id: z.number().int().positive() });
 
 /** The gateway could not be reached, refused the admin, or answered oddly. */
@@ -200,11 +209,10 @@ export function createGatewayClient(options: {
       );
     },
     async recordConsumptionDebits(debits) {
-      const answer = await read(
+      return read(
         await call("POST", INTERNAL_API_PATHS.consumptionDebits, { debits }),
         recordedSchema,
       );
-      return answer.recorded;
     },
     async replaceCreditBalances(balances) {
       const response = await call(
@@ -212,9 +220,11 @@ export function createGatewayClient(options: {
         INTERNAL_API_PATHS.creditBalances,
         balances,
       );
+      if (response.status === 409) return "stale";
       if (!response.ok) {
         throw new GatewayUnavailableError(`status ${response.status}`);
       }
+      return "replaced";
     },
     async appSigningKeys() {
       return read(
