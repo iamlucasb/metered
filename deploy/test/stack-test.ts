@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -206,6 +206,7 @@ type ProbeAnswer = {
   readonly headers: Record<string, string>;
   readonly body: string;
   readonly bodySha256: string;
+  readonly requestSha256: string;
   readonly firstByteMs: number | null;
   readonly totalMs: number;
   readonly error: string | null;
@@ -249,9 +250,6 @@ const jsonOf = <T>(answer: ProbeAnswer): T => {
     return {} as T;
   }
 };
-
-const sha256 = (text: string) =>
-  createHash("sha256").update(text).digest("hex");
 
 const newRef = (prefix: string) =>
   `${prefix}_${randomBytes(12).toString("hex")}`;
@@ -1089,7 +1087,7 @@ function relayChecks(appKey: string) {
     "request bodies reach the providers byte for byte (store: false untouched)",
     records.length === calls.length &&
       records.every(
-        (record, i) => record.bodySha256 === sha256(calls[i]?.body ?? ""),
+        (record, i) => record.bodySha256 === answers[i]?.requestSha256,
       ),
   );
   check(
@@ -1224,7 +1222,7 @@ function relayChecks(appKey: string) {
   check(
     "a 12 MB document reaches the provider byte for byte and is metered",
     document?.status === 200 &&
-      moreRecords[1]?.bodySha256 === sha256(more[1]?.body ?? "") &&
+      moreRecords[1]?.bodySha256 === document.requestSha256 &&
       moreLines[1]?.costMicroUsd === EXAMPLE_COSTS.ocr,
     { status: document?.status, body: document?.body.slice(0, 200) },
   );

@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 // cannot reach (the consuming app's network, the admin's network). Reads a
 // JSON array of requests on standard input, sends them one after the other,
 // and prints a JSON array of the answers: status, headers, body as text,
-// its SHA-256, and when its first and last bytes arrived.
+// its SHA-256, when its first and last bytes arrived, and the SHA-256 of the
+// request's body as sent.
 
 type ProbeRequest = {
   readonly url: string;
@@ -21,6 +22,8 @@ type ProbeAnswer = {
   readonly headers: Record<string, string>;
   readonly body: string;
   readonly bodySha256: string;
+  /** The request's body as sent, to compare with what its target received. */
+  readonly requestSha256: string;
   readonly firstByteMs: number | null;
   readonly totalMs: number;
   /** The kind of error that ended the request or its body, if one did. */
@@ -66,6 +69,9 @@ async function send(request: ProbeRequest): Promise<ProbeAnswer> {
     headers,
     body: body.toString("utf8"),
     bodySha256: createHash("sha256").update(body).digest("hex"),
+    requestSha256: createHash("sha256")
+      .update(request.body ?? "")
+      .digest("hex"),
     firstByteMs,
     totalMs: performance.now() - started,
     error,
