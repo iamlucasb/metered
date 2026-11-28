@@ -979,6 +979,107 @@ describe("unknown usage", () => {
   });
 });
 
+describe("resources", () => {
+  /** A call whose body arrives as `body` streams it, never ending if told so. */
+  function postStreamed(body: ReadableStream<Uint8Array>) {
+    return fetch(`${gateway.url}/openai/responses`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${gateway.key}`,
+        "content-type": "application/json",
+        ...REFS,
+      },
+      body,
+      duplex: "half",
+    } as RequestInit);
+  }
+  const never = () =>
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"input":'));
+        await new Promise(() => {});
+      },
+    });
+
+  it("counts a call against its key's limit before reading its body, and frees it when the body does not come in time", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_CONCURRENT_CALLS_PER_KEY: "1", UPSTREAM_TIMEOUT_MS: "400" },
+    });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const first = postStreamed(never());
+    await Bun.sleep(100);
+    const second = await gateway.post("/openai/responses", { headers: REFS });
+    expect(second.status).toBe(429);
+    expect((await first).status).toBe(408);
+    const third = await gateway.post("/openai/responses", { headers: REFS });
+    expect(third.status).toBe(200);
+    expect(gateway.provider.received).toHaveLength(1);
+  });
+
+  it("refuses a streamed body over the cap as it comes, without a length", async () => {
+    gateway.stop();
+    gateway = startGateway({ env: { MAX_BODY_BYTES: "1024" } });
+    let sent = 0;
+    const response = await postStreamed(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += 512;
+          controller.enqueue(new Uint8Array(512).fill(32));
+          if (sent >= 64 * 1024) controller.close();
+        },
+      }),
+    );
+    expect(response.status).toBe(413);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("keeps a relayed call open through a silence longer than the server's idle timeout", async () => {
+    gateway.stop();
+    gateway = startGateway({ idleTimeoutSeconds: 1 });
+    const stream = fixture("openai-responses-stream.sse");
+    gateway.provider.respond = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(stream.subarray(0, 100));
+            await Bun.sleep(5000);
+            controller.enqueue(stream.subarray(100));
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(await bytesOf(response)).toEqual(stream);
+  }, 15_000);
+
+  it("answers an unexpected error with a 500 that logs its kind only", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      store: (store) => ({
+        ...store,
+        appOfKey: () => {
+          throw new TypeError(`${REQUEST_MARKER} in an error message`);
+        },
+      }),
+    });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain(REQUEST_MARKER);
+    expect(gateway.logs).toContainEqual({
+      level: "error",
+      msg: "request failed",
+      error: "TypeError",
+    });
+    expect(JSON.stringify(gateway.logs)).not.toContain(REQUEST_MARKER);
+  });
+});
+
 describe("usage records and logs", () => {
   it("records a model missing from the price list without a cost, and says so", async () => {
     gateway.provider.respond = () =>

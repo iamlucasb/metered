@@ -20,6 +20,9 @@
 #                          must exist before this compose starts
 #   ADMIN_PORT             the host loopback port of the admin (default
 #                          8090), served to the tailnet by `tailscale serve`
+#   GATEWAY_MEM_LIMIT      the gateway's memory limit (default 1g); it must
+#                          hold MAX_BODY_BYTES for each call in flight
+#   ADMIN_MEM_LIMIT        the admin's memory limit (default 256m)
 #
 # The consuming app reaches the gateway on its own network at
 #   AI_GATEWAY_URL=http://metered-gateway:8080
@@ -34,6 +37,12 @@ x-logging: &logging
     max-size: "10m"
     max-file: "5"
 
+# No core dump: the memory of a call in flight holds its content (ADR 0005).
+x-no-core-dumps: &no-core-dumps
+  core:
+    soft: 0
+    hard: 0
+
 services:
   gateway:
     image: ${METERED_GATEWAY_IMAGE:?}
@@ -43,6 +52,10 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/tmp]
+    # A runaway gateway is stopped and restarted alone, never the host.
+    mem_limit: ${GATEWAY_MEM_LIMIT:-1g}
+    pids_limit: 256
+    ulimits: *no-core-dumps
     env_file: ${GATEWAY_ENV_FILE:?}
     environment:
       DATA_DIR: /data
@@ -89,6 +102,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/tmp]
+    mem_limit: ${ADMIN_MEM_LIMIT:-256m}
+    pids_limit: 128
+    ulimits: *no-core-dumps
     env_file: ${ADMIN_ENV_FILE:?}
     environment:
       DATA_DIR: /data
