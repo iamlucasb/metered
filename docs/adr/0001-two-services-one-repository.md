@@ -22,6 +22,10 @@ Rules that follow:
   one app into the other.
 - Phase 1 ships the gateway alone. `apps/admin` comes later.
 
+Since phase 2, the gateway keeps the balance the admin last sent for each
+app, to answer the app (ADR 0019); it still never uses it to refuse a
+call.
+
 ## Considered options
 
 - **One service.** Simpler to deploy, but any admin outage or deploy would

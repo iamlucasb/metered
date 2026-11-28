@@ -1,8 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 
-/** Who did it: the signed-in operator, a command on the server, or nobody known. */
-export type AuditActor = "operator" | "console" | "anonymous";
+/**
+ * Who did it: the signed-in operator, a command on the server, nobody known,
+ * or the admin itself on its own schedule (debits of consumption reports,
+ * reminders).
+ */
+export type AuditActor = "operator" | "console" | "anonymous" | "system";
 
 /** Details of an entry: ids, names and counts, never a secret or a key. */
 export type AuditDetails = Readonly<

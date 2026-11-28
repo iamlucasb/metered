@@ -1,0 +1,282 @@
+import type { Database } from "bun:sqlite";
+import type { AuditLog } from "../audit-log";
+import { formatCents, formatCredits, formatDay } from "../web/format";
+import { migrateBilling } from "./billing-schema";
+import type { Clients } from "./clients";
+import type { BalanceAlertKind, BalanceAlerts } from "./ledger";
+import { MailError, type Mailer, type OutgoingMail } from "./mailer";
+
+export type ReminderKind =
+  | "invoice_30"
+  | "invoice_45"
+  | "invoice_60"
+  | BalanceAlertKind;
+
+/** A reminder queued or sent: what it was about, never its text. */
+export type ReminderListing = {
+  readonly id: number;
+  readonly kind: ReminderKind;
+  readonly invoiceNumber: string | null;
+  readonly balanceHundredths: number | null;
+  readonly createdAt: string;
+  readonly sentAt: string | null;
+  readonly attempts: number;
+};
+
+export type ReminderLogLine = {
+  readonly level: "error";
+  readonly msg: "mail not sent";
+  readonly reminderId: number | null;
+  readonly kind: ReminderKind | "test";
+  /** A code (an SMTP status, a network error), never the mail or the server's words. */
+  readonly reason: string;
+};
+
+/**
+ * The mails the admin sends clients (ADR 0021), each copied to the
+ * operator: a reminder of an invoice still unpaid 30, 45 and 60 days after
+ * its date, and an alert when a balance falls under its threshold, then to
+ * zero. Reminders are queued in the admin's file and sent afterwards, so a
+ * mail server that is down delays them and loses none. Mails hold the
+ * client's name, the invoice's number, date and amount, and balances:
+ * never a copy ref, an app or anything of a copy.
+ */
+export type Reminders = BalanceAlerts & {
+  /** Queues the invoice reminders due now; returns how many. */
+  schedule(): number;
+  /** Sends the queued reminders; one refused stays queued for next time. */
+  deliver(): Promise<{ readonly sent: number; readonly failed: number }>;
+  /** A client's reminders, newest first. */
+  list(clientId: number): ReminderListing[];
+  /** Where mails go out and the operator's copy; null when no SMTP server is set. */
+  mailerSettings(): {
+    readonly description: string;
+    readonly operatorEmail: string;
+  } | null;
+  /** A mail to the operator, to check the settings. */
+  sendTestMail(): Promise<"sent" | "not_configured" | "failed">;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Days after the invoice date, and the reminder each one sends. */
+const INVOICE_STEPS: readonly { days: number; kind: ReminderKind }[] = [
+  { days: 60, kind: "invoice_60" },
+  { days: 45, kind: "invoice_45" },
+  { days: 30, kind: "invoice_30" },
+];
+
+type QueuedRow = {
+  id: number;
+  client_id: number;
+  kind: ReminderKind;
+  invoice_id: number | null;
+  balance_hundredths: number | null;
+  created_at: string;
+  sent_at: string | null;
+  attempts: number;
+  client_name: string;
+  billing_email: string;
+  low_balance_threshold_hundredths: number;
+  invoice_number: string | null;
+  issued_on: string | null;
+  amount_cents: number | null;
+};
+
+function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
+  const to = row.billing_email;
+  if (row.kind === "low_balance" || row.kind === "zero_balance") {
+    const balance = formatCredits(row.balance_hundredths ?? 0);
+    const low = row.kind === "low_balance";
+    return {
+      to,
+      subject: `${low ? "Solde de crédits bas" : "Solde de crédits épuisé"} : ${row.client_name}`,
+      text: [
+        "Bonjour,",
+        "",
+        low
+          ? `Le solde de crédits de ${row.client_name} est passé à ${balance} crédits, sous le seuil d'alerte de ${formatCredits(row.low_balance_threshold_hundredths)} crédits.`
+          : `Le solde de crédits de ${row.client_name} est épuisé : il est passé à ${balance} crédits.`,
+        "",
+        "Pour le recharger, répondez à ce message : une nouvelle facture de crédits vous sera adressée.",
+        "",
+        "Cordialement,",
+      ].join("\n"),
+    };
+  }
+  const issued = row.issued_on ?? "";
+  const days = Math.floor((nowMs - Date.parse(`${issued}T00:00:00Z`)) / DAY_MS);
+  return {
+    to,
+    subject: `Facture ${row.invoice_number ?? ""} : paiement en attente`,
+    text: [
+      "Bonjour,",
+      "",
+      `Sauf erreur de notre part, la facture n° ${row.invoice_number ?? ""} du ${formatDay(issued)}, d'un montant de ${formatCents(row.amount_cents ?? 0)}, n'est pas encore réglée, ${days} jours après sa date.`,
+      "",
+      "Si le paiement est en cours, merci de ne pas tenir compte de ce message.",
+      "",
+      "Cordialement,",
+    ].join("\n"),
+  };
+}
+
+export function createReminders(dependencies: {
+  readonly db: Database;
+  readonly auditLog: AuditLog;
+  readonly clients: Pick<Clients, "get">;
+  /** Null: no SMTP server set; reminders wait in the queue. */
+  readonly mailer: Mailer | null;
+  readonly log: (line: ReminderLogLine) => void;
+  readonly now?: () => number;
+}): Reminders {
+  const { db, auditLog, mailer, log } = dependencies;
+  const now = dependencies.now ?? Date.now;
+  migrateBilling(db);
+  const isoNow = () => new Date(now()).toISOString();
+
+  const insert = db.query(
+    `INSERT INTO reminders (client_id, kind, invoice_id, balance_hundredths,
+       created_at) VALUES (?, ?, ?, ?, ?)`,
+  );
+  const queued = db.query<QueuedRow, []>(
+    `SELECT r.*, c.name AS client_name, c.billing_email,
+       c.low_balance_threshold_hundredths, i.number AS invoice_number,
+       i.issued_on, i.amount_cents
+     FROM reminders r
+     JOIN clients c ON c.id = r.client_id
+     LEFT JOIN invoices i ON i.id = r.invoice_id
+     WHERE r.sent_at IS NULL ORDER BY r.id`,
+  );
+
+  const schedule = db.transaction(() => {
+    let count = 0;
+    const unpaid = db
+      .query<{ id: number; client_id: number; issued_on: string }, []>(
+        "SELECT id, client_id, issued_on FROM invoices WHERE paid_on IS NULL",
+      )
+      .all();
+    const sentKinds = db.query<{ kind: ReminderKind }, [number]>(
+      "SELECT kind FROM reminders WHERE invoice_id = ?",
+    );
+    for (const invoice of unpaid) {
+      const days = Math.floor(
+        (now() - Date.parse(`${invoice.issued_on}T00:00:00Z`)) / DAY_MS,
+      );
+      // The latest step reached only: after a pause, the missed ones are not sent.
+      const step = INVOICE_STEPS.find((candidate) => days >= candidate.days);
+      if (step === undefined) continue;
+      const kinds = new Set(sentKinds.all(invoice.id).map((row) => row.kind));
+      const reached = INVOICE_STEPS.filter((s) => s.days >= step.days);
+      if (reached.some((s) => kinds.has(s.kind))) continue;
+      insert.run(invoice.client_id, step.kind, invoice.id, null, isoNow());
+      count += 1;
+    }
+    return count;
+  });
+
+  return {
+    enqueue(clientId, kind, balanceHundredths) {
+      insert.run(clientId, kind, null, balanceHundredths, isoNow());
+    },
+    schedule: () => schedule.immediate(),
+    async deliver() {
+      if (mailer === null) return { sent: 0, failed: 0 };
+      let sent = 0;
+      let failed = 0;
+      for (const row of queued.all()) {
+        try {
+          await mailer.send({
+            ...mailOf(row, now()),
+            cc: mailer.operatorEmail,
+          });
+        } catch (error) {
+          failed += 1;
+          db.query(
+            "UPDATE reminders SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+          ).run(error instanceof MailError ? error.reason : "unknown", row.id);
+          log({
+            level: "error",
+            msg: "mail not sent",
+            reminderId: row.id,
+            kind: row.kind,
+            reason: error instanceof MailError ? error.reason : "unknown",
+          });
+          continue;
+        }
+        sent += 1;
+        db.transaction(() => {
+          db.query(
+            "UPDATE reminders SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?",
+          ).run(isoNow(), row.id);
+          auditLog.append("system", "reminder.sent", {
+            clientId: row.client_id,
+            reminderId: row.id,
+            kind: row.kind,
+            invoiceId: row.invoice_id,
+          });
+        }).immediate();
+      }
+      return { sent, failed };
+    },
+    list(clientId) {
+      return db
+        .query<
+          Pick<
+            QueuedRow,
+            | "id"
+            | "kind"
+            | "invoice_number"
+            | "balance_hundredths"
+            | "created_at"
+            | "sent_at"
+            | "attempts"
+          >,
+          [number]
+        >(
+          `SELECT r.id, r.kind, i.number AS invoice_number,
+             r.balance_hundredths, r.created_at, r.sent_at, r.attempts
+           FROM reminders r LEFT JOIN invoices i ON i.id = r.invoice_id
+           WHERE r.client_id = ? ORDER BY r.id DESC`,
+        )
+        .all(clientId)
+        .map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          invoiceNumber: row.invoice_number,
+          balanceHundredths: row.balance_hundredths,
+          createdAt: row.created_at,
+          sentAt: row.sent_at,
+          attempts: row.attempts,
+        }));
+    },
+    mailerSettings: () =>
+      mailer === null
+        ? null
+        : {
+            description: mailer.description,
+            operatorEmail: mailer.operatorEmail,
+          },
+    async sendTestMail() {
+      if (mailer === null) return "not_configured";
+      try {
+        await mailer.send({
+          to: mailer.operatorEmail,
+          subject: "metered : mail de test",
+          text: "Ce mail confirme que l'admin de metered sait envoyer ses relances.",
+        });
+      } catch (error) {
+        log({
+          level: "error",
+          msg: "mail not sent",
+          reminderId: null,
+          kind: "test",
+          reason: error instanceof MailError ? error.reason : "unknown",
+        });
+        return "failed";
+      }
+      auditLog.append("operator", "mail.test_sent", {});
+      return "sent";
+    },
+  };
+}

@@ -2,9 +2,10 @@ import type { PriceList, Provider } from "@metered/protocol";
 import { createPricer, NO_USAGE, type Usage } from "../pricing";
 import type { CallOutcome, Store } from "../store";
 
-// Development support: fictitious usage records for a local gateway, so the
-// admin has something to show. Example apps, example models, random refs;
-// never real data. Deterministic: the same `now` gives the same records.
+// Development support: fictitious usage records and consumption reports for
+// a local gateway, so the admin has something to show. Example apps, example
+// models, random refs; never real data. Deterministic: the same `now` gives
+// the same records.
 
 /** A small seeded random generator (mulberry32). */
 function randomFrom(seed: number) {
@@ -41,6 +42,7 @@ type Call = {
 const APPS = [
   { app: "sample-app-preprod", copiesPerMonth: 12 },
   { app: "sample-app-prod", copiesPerMonth: 36 },
+  { app: "demo-app-prod", copiesPerMonth: 10 },
 ] as const;
 
 /** The month `back` months before the month of `now`, `YYYY-MM`. */
@@ -55,11 +57,12 @@ function monthBefore(
 
 /**
  * Records three months of fictitious calls (this month up to `now`, and the
- * two before) for two example apps, priced with `priceList`; adds an app key
- * per app. Returns how many records it wrote.
+ * two before) for three example apps, priced with `priceList`, and the
+ * consumption report of most copies (a few never finish); adds an app key
+ * per app. Returns how many usage records it wrote.
  */
 export function seedDevUsage(
-  store: Pick<Store, "addAppKey" | "recordUsage">,
+  store: Pick<Store, "addAppKey" | "recordUsage" | "recordConsumptionReport">,
   priceList: PriceList,
   now: number,
 ): number {
@@ -165,8 +168,9 @@ export function seedDevUsage(
           random.int(0, 59),
         );
         const attempts = random.next() < 0.15 ? 2 : 1;
+        let refs: [string, string] = [copyRef, ""];
         for (let attempt = 0; attempt < attempts; attempt += 1) {
-          const refs: [string, string] = [copyRef, random.ref()];
+          refs = [copyRef, random.ref()];
           const pages = random.int(2, 12);
           for (let page = 0; page < pages; page += 1) {
             at += random.int(5_000, 40_000);
@@ -175,6 +179,19 @@ export function seedDevUsage(
           at += random.int(10_000, 60_000);
           record(at, app, refs, review());
           at += random.int(60_000, 600_000);
+        }
+        // Most copies finish and are reported; a few fail in the app.
+        const reportedAt = at + random.int(1_000, 30_000);
+        if (random.next() < 0.95 && reportedAt <= now) {
+          store.recordConsumptionReport(
+            app,
+            {
+              copyRef,
+              attemptRef: refs[1],
+              finishedAt: new Date(at).toISOString(),
+            },
+            new Date(reportedAt).toISOString(),
+          );
         }
       }
       // Calls tied to no copy: reference material read once in a while.

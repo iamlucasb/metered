@@ -34,8 +34,8 @@ _Avoid_: Proxy, router
 
 **Admin**:
 The operator's service, on a private network: it reads the gateway's usage
-records and manages its app keys, and will hold the clients, the credit
-ledger, statements and reminders.
+records, manages its app keys, and holds the clients, the credit ledger,
+statements and reminders.
 _Avoid_: Dashboard, back office
 
 **Internal API**:
@@ -57,6 +57,11 @@ _Avoid_: Privileged action, protected action
 The fixed secret a consuming app presents to the gateway, one per app and
 per environment.
 _Avoid_: Virtual key, token, API key (that is the provider's)
+
+**App signing key**:
+The key pair a consuming app signs its consumption reports and balance
+reads with; the gateway holds only its public half.
+_Avoid_: App secret, client key
 
 **Safety cap**:
 The spending limit attached to an app key, a guard against runaway loops,
@@ -127,11 +132,87 @@ What a call costs the operator at the provider, computed from the price list,
 in integer micro-units of the price list currency.
 _Avoid_: Price, spend, charge
 
+**Consumption report**:
+What a consuming app sends when a copy is finished and billable: the copy
+ref, the last attempt ref and when it finished.
+_Avoid_: Completion, consumption event, usage report
+
+## Credits
+
 **Credit**:
 The unit a client buys and its copies consume, counted in integer hundredths.
 _Avoid_: Token, point
 
-**Cost per credit**:
-The cost one credit covers for a given client; the gap between it and the
-credit's price is the operator's margin.
-_Avoid_: Exchange rate, credit value
+**Exchange rate**:
+The fixed number of euros per dollar the operator sets to turn real costs
+into euros, versioned.
+_Avoid_: FX rate, conversion rate
+
+**Cost multiple**:
+What a client's real cost in euros is multiplied by to price its copies,
+versioned per client.
+_Avoid_: Markup, coefficient
+
+**Credit price**:
+What one credit costs a given client, in euros, versioned per client.
+_Avoid_: Credit value, unit price
+
+**Credit ledger**:
+The append-only list of a client's movements of credits; its sum is the
+balance.
+_Avoid_: Wallet, account
+
+**Movement**:
+One entry of the credit ledger: a grant, a debit, a refund, an adjustment
+or a credit note.
+_Avoid_: Transaction, entry, operation
+
+**Grant**:
+The credits an invoice gives the client, when its reference is recorded.
+_Avoid_: Top-up, recharge, purchase
+
+**Debit**:
+The credits a copy takes from the balance, once, when its app reports it
+finished.
+_Avoid_: Charge, consumption
+
+**Refund**:
+A copy's debit given back to the client in full.
+_Avoid_: Reversal, credit (the unit)
+
+**Adjustment**:
+A correction of the balance by the operator, either way, with a note.
+_Avoid_: Correction, manual entry
+
+**Credit note**:
+Credits taken out of the balance because their price is paid back to the
+client, against a credit note of the e-invoicing platform.
+_Avoid_: Refund (that is a copy's debit given back)
+
+**Balance**:
+The sum of a client's movements, never stored.
+_Avoid_: Credit count, remaining credits
+
+**Low-balance threshold**:
+The balance under which the client and the operator are alerted.
+_Avoid_: Limit, floor, blocking threshold (that is the app's)
+
+**Invoice reference**:
+What the admin keeps of an invoice issued in the e-invoicing platform: its
+number, date, amount, the credits it grants and when it was paid.
+_Avoid_: Invoice (metered issues none), bill
+
+**Reminder**:
+A mail to a client's billing address, copied to the operator: an invoice
+still unpaid 30, 45 or 60 days after its date, or a balance falling under
+its threshold or to zero.
+_Avoid_: Dunning, notification
+
+**Statement**:
+A client's debited copies of a month, each with its real cost and credits.
+_Avoid_: Report, invoice
+
+**Margin**:
+For a client and a month, the debited credits in euros less the real cost
+of every call of its apps.
+_Avoid_: Profit, markup

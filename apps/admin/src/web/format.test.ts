@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatCents,
   formatCount,
+  formatCredits,
   formatDateTime,
+  formatDay,
+  formatEuros,
+  formatMultiple,
   formatPrice,
+  formatRate,
   formatUsd,
   formatUsdExact,
   monthLabel,
   monthOf,
+  parseDecimal,
 } from "./format";
 
 describe("formatUsd", () => {
@@ -61,4 +68,59 @@ describe("dates and months", () => {
   it("finds the UTC month of a time", () => {
     expect(monthOf(Date.UTC(2030, 0, 31, 23, 59))).toBe("2030-01");
   });
+});
+
+const NNBSP = "\u202f";
+
+describe("money and credits", () => {
+  it.each([
+    [0, "0,00"],
+    [24, "0,24"],
+    [123_456, `1${NNBSP}234,56`],
+    [-150, "-1,50"],
+    [-5, "-0,05"],
+  ])("shows %i hundredths as %s credits", (hundredths, text) => {
+    expect(formatCredits(hundredths)).toBe(text);
+  });
+
+  it.each([
+    [0, "0,00\u00a0€"],
+    [4_999, "0,00\u00a0€"],
+    [5_000, "0,01\u00a0€"],
+    [1_234_567_890, `1${NNBSP}234,57\u00a0€`],
+    [-2_500_000, "-2,50\u00a0€"],
+  ])("shows %i micro-euros as %s, half up", (microEur, text) => {
+    expect(formatEuros(microEur)).toBe(text);
+  });
+
+  it("shows cents, a day, a multiple and a rate the French way", () => {
+    expect(formatCents(123_456)).toBe(`1${NNBSP}234,56\u00a0€`);
+    expect(formatDay("2030-01-10")).toBe("10/01/2030");
+    expect(formatMultiple(2_500)).toBe("×\u00a02,5");
+    expect(formatMultiple(3_000)).toBe("×\u00a03");
+    expect(formatRate(800_000)).toBe("0,80");
+    expect(formatRate(912_345)).toBe("0,912345");
+  });
+});
+
+describe("parseDecimal", () => {
+  it.each([
+    ["12", 2, 1_200],
+    ["12,5", 2, 1_250],
+    ["12.05", 2, 1_205],
+    [" 1 234,56 ", 2, 123_456],
+    [`1${NNBSP}234,56`, 2, 123_456],
+    ["-3,5", 2, -350],
+    ["0,92", 6, 920_000],
+    ["2,5", 3, 2_500],
+  ])("reads %s with %i decimals as %i", (text, decimals, value) => {
+    expect(parseDecimal(text, decimals)).toBe(value);
+  });
+
+  it.each([["12,345"], [""], ["abc"], ["1,2,3"], ["1e3"], ["--1"]])(
+    "refuses %s",
+    (text) => {
+      expect(parseDecimal(text, 2)).toBeNull();
+    },
+  );
 });

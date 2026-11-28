@@ -42,7 +42,22 @@ describe("dev seed", () => {
     expect(store.listAppKeys().map((key) => key.app)).toEqual([
       "sample-app-preprod",
       "sample-app-prod",
+      "demo-app-prod",
     ]);
+  });
+
+  it("reports most copies as finished, each with the cost of its last attempt", () => {
+    seedDevUsage(store, readPriceList(EXAMPLE_PRICES), NOW);
+    const { reports } = store.consumptionReports({ after: 0, limit: 1_000 });
+    const copies = store
+      .copyUsage({ limit: 1_000 })
+      .copies.filter((copy) => copy.copyRef !== "internal");
+    expect(reports.length).toBeGreaterThan(copies.length * 0.8);
+    expect(reports.length).toBeLessThan(copies.length);
+    expect(reports.every((report) => report.calls > 0)).toBe(true);
+    expect(
+      reports.every((report) => Date.parse(report.reportedAt) <= NOW),
+    ).toBe(true);
   });
 
   it("records nothing after now", () => {

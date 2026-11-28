@@ -36,12 +36,6 @@ Rules that follow:
 
 ## Open questions
 
-- **Currency.** The gateway records costs in USD micro-dollars (ADR 0011);
-  client statements are in another currency. Which exchange rate the admin
-  uses (fixed, monthly, or the provider invoice's) is not set.
-- **Rounding of credits.** Proposed: nearest hundredth, half up, computed in
-  integers. Not confirmed. (The rounding of costs is set: nearest
-  micro-dollar, half up, ADR 0011.)
 - **Resumed work.** When a retry reuses results of an earlier attempt (OCR
   pages already read), do those count toward the copy or stay the
   operator's cost?
@@ -49,3 +43,8 @@ Rules that follow:
 Settled in phase 1: the ref format, calls without a copy and missing or
 malformed refs (ADR 0012); the price list schema, now in
 `packages/protocol` (ADR 0011).
+
+Settled in phase 2: the currency and the rounding of credits, with a fixed
+exchange rate and a cost multiple and credit price per client instead of a
+cost per credit (ADR 0018); how the app declares an attempt billable, a
+consumption report to the gateway (ADR 0019).

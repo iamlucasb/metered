@@ -94,3 +94,59 @@ describe("gateway client", () => {
     await expect(odd.usageMonths()).rejects.toThrow(GatewayUnavailableError);
   });
 });
+
+describe("gateway client: consumption and signing keys", () => {
+  it("reads the consumption reports after a cursor", async () => {
+    gateway.reports.push({
+      id: 1,
+      app: "sample-app-prod",
+      copyRef: "copy-ref-0000000000000001",
+      attemptRef: "attempt-ref-000000001",
+      finishedAt: "2030-01-15T09:00:00.000Z",
+      reportedAt: "2030-01-15T09:00:01.000Z",
+      costMicroUsd: 1_000,
+      calls: 1,
+      callsWithUnknownCost: 0,
+    });
+    expect((await client.consumptionReports(0)).reports).toHaveLength(1);
+    expect(await client.consumptionReports(1)).toEqual({
+      reports: [],
+      more: false,
+    });
+  });
+
+  it("sends debits and balances", async () => {
+    expect(
+      await client.recordConsumptionDebits([
+        { reportId: 1, debitedHundredths: 5, refunded: false },
+      ]),
+    ).toEqual({ recorded: 1, refused: 0 });
+    expect(
+      await client.replaceCreditBalances({
+        asOf: "2030-01-15T09:00:00.000Z",
+        balances: [],
+      }),
+    ).toBe("replaced");
+    expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
+    expect(
+      await client.replaceCreditBalances({
+        asOf: "2030-01-15T08:00:00.000Z",
+        balances: [],
+      }),
+    ).toBe("stale");
+    expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
+  });
+
+  it("registers, lists and revokes an app's signing key", async () => {
+    const publicKey = generateRequestSigningKeys().publicKey;
+    expect(await client.addAppSigningKey("sample-app-prod", publicKey)).toEqual(
+      { id: 1 },
+    );
+    expect(await client.addAppSigningKey("sample-app-prod", "x")).toBeNull();
+    expect(await client.appSigningKeys()).toMatchObject([
+      { id: 1, app: "sample-app-prod", publicKey },
+    ]);
+    expect(await client.revokeAppSigningKey(1)).toBe(true);
+    expect(await client.revokeAppSigningKey(1)).toBe(false);
+  });
+});

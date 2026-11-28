@@ -1,0 +1,158 @@
+import type { Database } from "bun:sqlite";
+import { migrate } from "../admin-database";
+
+/**
+ * The tables of the clients and their credit ledger (ADR 0018, ADR 0020),
+ * in the admin's own file. Steps are only ever appended. Amounts are
+ * integers: hundredths of a credit, micro-dollars, micro-euros, cents,
+ * thousandths for the cost multiple. Versions (rates, prices) and ledger
+ * movements are append-only; an invoice only changes to be marked paid.
+ */
+const BILLING_MIGRATIONS: readonly string[] = [
+  `
+CREATE TABLE clients (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  billing_email TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  low_balance_threshold_hundredths INTEGER NOT NULL
+    CHECK (low_balance_threshold_hundredths >= 0),
+  created_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE client_apps (
+  app TEXT PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  attached_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE client_prices (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  from_at TEXT NOT NULL,
+  cost_multiple_thousandths INTEGER NOT NULL
+    CHECK (cost_multiple_thousandths > 0),
+  credit_price_micro_eur INTEGER NOT NULL CHECK (credit_price_micro_eur > 0)
+) STRICT;
+CREATE INDEX client_prices_by_time ON client_prices (client_id, from_at);
+
+CREATE TABLE exchange_rates (
+  id INTEGER PRIMARY KEY,
+  from_at TEXT NOT NULL,
+  micro_eur_per_usd INTEGER NOT NULL CHECK (micro_eur_per_usd > 0)
+) STRICT;
+CREATE INDEX exchange_rates_by_time ON exchange_rates (from_at);
+
+CREATE TABLE invoices (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  number TEXT NOT NULL UNIQUE,
+  issued_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+  credits_hundredths INTEGER NOT NULL CHECK (credits_hundredths > 0),
+  paid_on TEXT,
+  recorded_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE credit_notes (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  number TEXT NOT NULL UNIQUE,
+  issued_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+  credits_hundredths INTEGER NOT NULL CHECK (credits_hundredths > 0),
+  recorded_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE consumption_reports (
+  id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL,
+  copy_ref TEXT NOT NULL,
+  attempt_ref TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  reported_at TEXT NOT NULL,
+  cost_micro_usd INTEGER NOT NULL,
+  calls INTEGER NOT NULL,
+  calls_with_unknown_cost INTEGER NOT NULL,
+  -- What the gateway last got of its debit: hundredths, and 1 if refunded.
+  pushed_state TEXT,
+  UNIQUE (app, copy_ref)
+) STRICT;
+
+CREATE TABLE ledger_movements (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  kind TEXT NOT NULL
+    CHECK (kind IN ('grant', 'debit', 'refund', 'adjustment', 'credit_note')),
+  hundredths INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  note TEXT,
+  invoice_id INTEGER UNIQUE REFERENCES invoices (id),
+  credit_note_id INTEGER UNIQUE REFERENCES credit_notes (id),
+  report_id INTEGER UNIQUE REFERENCES consumption_reports (id),
+  refunded_movement_id INTEGER UNIQUE REFERENCES ledger_movements (id),
+  micro_eur_per_usd INTEGER,
+  cost_multiple_thousandths INTEGER,
+  credit_price_micro_eur INTEGER
+) STRICT;
+CREATE INDEX ledger_movements_by_client ON ledger_movements (client_id, at);
+
+CREATE TABLE reminders (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  kind TEXT NOT NULL CHECK (kind IN ('invoice_30', 'invoice_45',
+    'invoice_60', 'low_balance', 'zero_balance')),
+  invoice_id INTEGER REFERENCES invoices (id),
+  balance_hundredths INTEGER,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT
+) STRICT;
+CREATE UNIQUE INDEX reminders_once_per_invoice
+  ON reminders (invoice_id, kind) WHERE invoice_id IS NOT NULL;
+
+CREATE TRIGGER ledger_movements_append_only_update
+  BEFORE UPDATE ON ledger_movements
+  BEGIN SELECT RAISE(ABORT, 'ledger movements are append-only'); END;
+CREATE TRIGGER ledger_movements_append_only_delete
+  BEFORE DELETE ON ledger_movements
+  BEGIN SELECT RAISE(ABORT, 'ledger movements are append-only'); END;
+CREATE TRIGGER client_prices_append_only_update
+  BEFORE UPDATE ON client_prices
+  BEGIN SELECT RAISE(ABORT, 'price versions are append-only'); END;
+CREATE TRIGGER client_prices_append_only_delete
+  BEFORE DELETE ON client_prices
+  BEGIN SELECT RAISE(ABORT, 'price versions are append-only'); END;
+CREATE TRIGGER exchange_rates_append_only_update
+  BEFORE UPDATE ON exchange_rates
+  BEGIN SELECT RAISE(ABORT, 'exchange rates are append-only'); END;
+CREATE TRIGGER exchange_rates_append_only_delete
+  BEFORE DELETE ON exchange_rates
+  BEGIN SELECT RAISE(ABORT, 'exchange rates are append-only'); END;
+CREATE TRIGGER invoices_only_paid_changes
+  BEFORE UPDATE OF client_id, number, issued_on, amount_cents,
+    credits_hundredths ON invoices
+  BEGIN SELECT RAISE(ABORT, 'an invoice only changes to be marked paid'); END;
+CREATE TRIGGER invoices_kept
+  BEFORE DELETE ON invoices
+  BEGIN SELECT RAISE(ABORT, 'invoices are kept'); END;
+CREATE TRIGGER credit_notes_kept
+  BEFORE UPDATE ON credit_notes
+  BEGIN SELECT RAISE(ABORT, 'credit notes are kept as recorded'); END;
+CREATE TRIGGER credit_notes_kept_delete
+  BEFORE DELETE ON credit_notes
+  BEGIN SELECT RAISE(ABORT, 'credit notes are kept as recorded'); END;
+`,
+  // A report with calls of unknown cost waits until the operator accepts to
+  // debit its known cost (ADR 0019).
+  "ALTER TABLE consumption_reports ADD COLUMN known_cost_accepted_at TEXT",
+];
+
+/** Creates or updates the billing tables. */
+export function migrateBilling(db: Database): void {
+  migrate(db, "billing", BILLING_MIGRATIONS);
+}

@@ -65,3 +65,6 @@ cannot be replayed.
   both services; there is one key id, `admin`.
 - Settles ADR 0007's open question on how the admin reads usage. Retention
   of usage records stays open.
+- Since ADR 0019, the admin also reads the consumption reports, sends back
+  their debits and the apps' balances, and registers the apps' signing
+  keys through this API.

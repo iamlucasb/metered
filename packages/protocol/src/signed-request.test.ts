@@ -247,3 +247,65 @@ describe("signed requests", () => {
     );
   });
 });
+
+describe("signed requests from consuming apps", () => {
+  const appKeys = generateRequestSigningKeys();
+  const appSigner = readRequestSigner(appKeys.privateKey, "sample-app");
+  const url = "http://gateway.example:8080/v1/balance";
+
+  function appRequest(at = AT): Request {
+    return new Request(url, {
+      headers: appSigner.sign(
+        { method: "GET", url, body: new Uint8Array() },
+        at,
+      ),
+    });
+  }
+
+  it("names the app as the key id, and the verifier checks it against that app's keys", async () => {
+    const asked: string[] = [];
+    const check = createSignedRequestVerifier(
+      (keyId) => {
+        asked.push(keyId);
+        return keyId === "sample-app" ? [appKeys.publicKey] : [];
+      },
+      () => AT,
+    );
+    const result = await check.verify(appRequest());
+    expect(result).toMatchObject({ ok: true, keyId: "sample-app" });
+    expect(asked).toEqual(["sample-app"]);
+  });
+
+  it("accepts the new or the old key during a rotation", async () => {
+    const check = createSignedRequestVerifier(
+      () => [generateRequestSigningKeys().publicKey, appKeys.publicKey],
+      () => AT,
+    );
+    expect((await check.verify(appRequest())).ok).toBe(true);
+  });
+
+  it("refuses a key id with no key", async () => {
+    const check = createSignedRequestVerifier(
+      () => [],
+      () => AT,
+    );
+    expect(await check.verify(appRequest())).toEqual({
+      ok: false,
+      reason: "unknown key",
+    });
+  });
+
+  it("refuses an app's signature where only the admin's key is accepted", async () => {
+    const check = createSignedRequestVerifier(appKeys.publicKey, () => AT);
+    expect(await check.verify(appRequest())).toEqual({
+      ok: false,
+      reason: "unknown key",
+    });
+  });
+
+  it("refuses a key id that is not an app name", () => {
+    expect(() => readRequestSigner(appKeys.privateKey, "Not An App")).toThrow(
+      "key id",
+    );
+  });
+});

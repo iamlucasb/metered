@@ -31,6 +31,19 @@ to 64 characters of `A-Z a-z 0-9 _ -`
 ([ADR 0012](../../docs/adr/0012-usage-ref-format.md)). Without them, the
 call is metered under the `internal` ref.
 
+A consuming app also reports its finished copies and reads its client's
+credit balance on this port
+([ADR 0019](../../docs/adr/0019-consumption-reported-to-the-gateway.md));
+each of these requests needs the app key and a signature by the app's own
+Ed25519 key. The contract is in
+[`docs/consuming-apps.md`](../../docs/consuming-apps.md).
+
+| Gateway path               | What                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `POST /v1/consumptions`    | A finished copy, `Idempotency-Key: <copyRef>`; the cost of its attempt is frozen then. |
+| `GET /v1/balance`          | The client's balance as the admin last sent it, its date, the reports not debited yet. |
+| `GET /v1/statement?month=` | The copies reported that month and their debits.                                       |
+
 Errors the gateway answers itself (`400` bad refs or a refused call, `401`
 bad key, `404`, `408` body not received in time, `413` body too large,
 `429` too many calls in flight, `500` gateway failure, `502` provider
@@ -144,16 +157,21 @@ publish it. `INTERNAL_HOST` set to the gateway's alias on that network
 binds the port to that network alone. If the internal API cannot start,
 the gateway logs `internal API not started` and relays anyway.
 
-| Path                               | What                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /v1/usage/months`             | Every month with calls: calls, without price, with unknown usage, failed, cost. |
-| `GET /v1/usage/month?month=`       | The month per app, provider and model.                                          |
-| `GET /v1/usage/copies?month=&ref=` | Copies, newest first, by month or by part of their ref.                         |
-| `GET /v1/usage/summary?month=`     | The text of `usage:summary`.                                                    |
-| `GET /v1/app-keys`                 | The keys, never the keys themselves.                                            |
-| `POST /v1/app-keys`                | `{ "app": "…" }`: a new key, returned once.                                     |
-| `POST /v1/app-keys/{id}/revoke`    | Revokes a key.                                                                  |
-| `GET /v1/price-list`               | The price list in force.                                                        |
+| Path                                    | What                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /v1/usage/months`                  | Every month with calls: calls, without price, with unknown usage, failed, cost. |
+| `GET /v1/usage/month?month=`            | The month per app, provider and model.                                          |
+| `GET /v1/usage/copies?month=&ref=`      | Copies, newest first, by month or by part of their ref.                         |
+| `GET /v1/usage/summary?month=`          | The text of `usage:summary`.                                                    |
+| `GET /v1/app-keys`                      | The keys, never the keys themselves.                                            |
+| `POST /v1/app-keys`                     | `{ "app": "…" }`: a new key, returned once.                                     |
+| `POST /v1/app-keys/{id}/revoke`         | Revokes a key.                                                                  |
+| `GET /v1/price-list`                    | The price list in force.                                                        |
+| `GET /v1/consumption-reports?after=`    | The consumption reports after an id, 500 at most a page.                        |
+| `POST /v1/consumption-reports/debits`   | What the admin debited per report.                                              |
+| `GET /v1/app-signing-keys`              | The apps' public signing keys.                                                  |
+| `POST /v1/app-signing-keys`             | `{ "app": "…", "publicKey": "…" }`: registers a public key.                     |
+| `POST /v1/app-signing-keys/{id}/revoke` | Revokes a signing key.                                                          |
 
 The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
 
@@ -198,6 +216,8 @@ of its usage record), `call refused` lines (status and reason), and
 `price missing`, `usage unknown`, `provider unreachable`,
 `provider stream cut`, `usage record not written`, `request failed` (an
 unexpected error, by its kind only), `app key added`, `app key revoked`,
+`consumption reported` (app, refs, cost), `consumption request refused`
+(with its status, such as `422` for an attempt without calls),
 `internal request refused` and `internal API not started` lines. They
 never hold a body, a prompt, an output or a key.
 

@@ -20,7 +20,19 @@ describe("loadConfig", () => {
       origin: "https://admin.example.test",
       gatewayUrl: "http://gateway:8081",
       signingKey: privateKey,
+      mail: null,
+      maxMovementHundredths: 1_000_000,
     });
+  });
+
+  it("reads the ceiling of a movement in credits", () => {
+    expect(
+      loadConfig({ ...minimal, MAX_MOVEMENT_CREDITS: "500" })
+        .maxMovementHundredths,
+    ).toBe(50_000);
+    expect(() =>
+      loadConfig({ ...minimal, MAX_MOVEMENT_CREDITS: "-1" }),
+    ).toThrow("MAX_MOVEMENT_CREDITS");
   });
 
   it("keeps the origin alone, without a path or a trailing slash", () => {
@@ -56,5 +68,54 @@ describe("loadConfig", () => {
   it("names a missing variable", () => {
     const { GATEWAY_INTERNAL_URL: _url, ...missing } = minimal;
     expect(() => loadConfig(missing)).toThrow("GATEWAY_INTERNAL_URL");
+  });
+});
+
+describe("loadConfig: mail", () => {
+  const smtp = {
+    ...minimal,
+    SMTP_HOST: "smtp.example.test",
+    SMTP_USER: "metered",
+    SMTP_PASSWORD: "do-not-echo-me",
+    MAIL_FROM: "Billing <billing@operator.example>",
+    OPERATOR_EMAIL: "operator@operator.example",
+  };
+
+  it("reads the SMTP server, STARTTLS on 587 by default", () => {
+    expect(loadConfig(smtp).mail).toEqual({
+      host: "smtp.example.test",
+      port: 587,
+      security: "starttls",
+      user: "metered",
+      password: "do-not-echo-me",
+      from: "Billing <billing@operator.example>",
+      operatorEmail: "operator@operator.example",
+    });
+  });
+
+  it("needs a sender and the operator's address with a server", () => {
+    const { OPERATOR_EMAIL: _operator, ...missing } = smtp;
+    expect(() => loadConfig(missing)).toThrow("OPERATOR_EMAIL");
+  });
+
+  it("allows SMTP without TLS only on this machine", () => {
+    expect(() => loadConfig({ ...smtp, SMTP_SECURITY: "none" })).toThrow(
+      "SMTP_SECURITY",
+    );
+    expect(
+      loadConfig({ ...smtp, SMTP_HOST: "127.0.0.1", SMTP_SECURITY: "none" })
+        .mail?.security,
+    ).toBe("none");
+  });
+
+  it("never echoes the SMTP password", () => {
+    let message = "";
+    try {
+      loadConfig({ ...smtp, SMTP_PORT: "nope" });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("SMTP_PORT");
+    expect(message).not.toContain("do-not-echo-me");
   });
 });

@@ -1,0 +1,63 @@
+// What a copy costs a client in credits, and amounts in euros, computed in
+// integers only (ADR 0004, ADR 0018): costs in micro-dollars, the exchange
+// rate in micro-euros per dollar, the cost multiple in thousandths, the
+// credit price in micro-euros, credits in hundredths. Products go through
+// BigInt, so no intermediate value loses a digit.
+
+/** How a client's copies are priced at a given time. */
+export type DebitPricing = {
+  /** The USD → EUR rate in force: micro-euros per dollar. */
+  readonly microEurPerUsd: number;
+  /** The client's multiple of real cost, in thousandths (2.5 → 2500). */
+  readonly costMultipleThousandths: number;
+  /** The price of one credit for the client, in micro-euros. */
+  readonly creditPriceMicroEur: number;
+};
+
+/** `numerator / denominator`, both non-negative, to the nearest, half up. */
+function roundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  return (2n * numerator + denominator) / (2n * denominator);
+}
+
+/** The same, for a numerator of either sign: half away from zero. */
+function roundSigned(numerator: bigint, denominator: bigint): bigint {
+  return numerator < 0n
+    ? -roundHalfUp(-numerator, denominator)
+    : roundHalfUp(numerator, denominator);
+}
+
+/**
+ * The debit of a copy, in hundredths of a credit: its real cost in dollars
+ * × the rate × the multiple ÷ the credit price, rounded once to the nearest
+ * hundredth, half up. No minimum: a copy can cost 0.
+ */
+export function debitOf(costMicroUsd: number, pricing: DebitPricing): number {
+  // cost (µ$ / 10⁶) × rate (µ€ / 10⁶) × multiple (/ 10³) ÷ price (µ€ / 10⁶)
+  // × 100 hundredths = cost × rate × multiple / (10⁷ × price).
+  const numerator =
+    BigInt(costMicroUsd) *
+    BigInt(pricing.microEurPerUsd) *
+    BigInt(pricing.costMultipleThousandths);
+  const denominator = 10_000_000n * BigInt(pricing.creditPriceMicroEur);
+  return Number(roundHalfUp(numerator, denominator));
+}
+
+/** Micro-dollars in micro-euros at a rate, half up. */
+export function eurosOfUsd(
+  costMicroUsd: number,
+  microEurPerUsd: number,
+): number {
+  return Number(
+    roundHalfUp(BigInt(costMicroUsd) * BigInt(microEurPerUsd), 1_000_000n),
+  );
+}
+
+/** Hundredths of a credit in micro-euros at a credit price, half away from zero. */
+export function eurosOfCredits(
+  hundredths: number,
+  creditPriceMicroEur: number,
+): number {
+  return Number(
+    roundSigned(BigInt(hundredths) * BigInt(creditPriceMicroEur), 100n),
+  );
+}

@@ -10,8 +10,10 @@ sends. It keeps no content: no prompts, no documents, no outputs.
 
 The **admin** is the operator's interface, on a private network, signed in
 with passkeys: usage and cost per month, app, model and copy ref, app keys,
-the price list in force, and a hash-chained audit log. Clients, the credit
-ledger, statements and reminders come later.
+the price list in force, the clients and their credit ledger (invoice
+references, debits per copy, refunds, adjustments, statements, margin),
+reminders by mail, and a hash-chained audit log. Invoices themselves are
+issued in the operator's e-invoicing platform, never by metered.
 
 ## Status
 
@@ -22,22 +24,27 @@ run it, and [`docs/runbook.md`](docs/runbook.md) to deploy, back up and
 upgrade it. Not yet in the gateway: routes allowed per key and the safety
 cap (ADR 0006, ADR 0014).
 
-Phase 2 has started with the admin's first slice: passkey sign-in, usage,
-app keys, the price list (read-only) and the audit log, reading the gateway
-through its signed internal API. See
-[`apps/admin/README.md`](apps/admin/README.md).
+Phase 2: the admin signs in with passkeys and shows usage, app keys, the
+price list (read-only) and the audit log, reading the gateway through its
+signed internal API. It holds the clients and their credit ledger: a
+consuming app reports each finished copy to the gateway, the admin debits
+it at the client's price and sends the balance back for the app to read.
+See [`apps/admin/README.md`](apps/admin/README.md), and
+[`docs/consuming-apps.md`](docs/consuming-apps.md) for what a consuming app
+implements.
 
 ## Layout
 
-| Path                   | What                                                     | Licence           |
-| ---------------------- | -------------------------------------------------------- | ----------------- |
-| `apps/gateway`         | The gateway service                                      | AGPL-3.0-or-later |
-| `apps/admin`           | The admin service                                        | AGPL-3.0-or-later |
-| `deploy/`              | Compose files, backup and restore scripts                | AGPL-3.0-or-later |
-| `packages/protocol`    | Shared contracts between the services and consuming apps | Apache-2.0        |
-| `docs/adr/`            | Architecture decision records                            | AGPL-3.0-or-later |
-| `docs/threat-model.md` | Threat model                                             | AGPL-3.0-or-later |
-| `docs/runbook.md`      | Deployment, backups, upgrades                            | AGPL-3.0-or-later |
+| Path                     | What                                                     | Licence           |
+| ------------------------ | -------------------------------------------------------- | ----------------- |
+| `apps/gateway`           | The gateway service                                      | AGPL-3.0-or-later |
+| `apps/admin`             | The admin service                                        | AGPL-3.0-or-later |
+| `deploy/`                | Compose files, backup and restore scripts                | AGPL-3.0-or-later |
+| `packages/protocol`      | Shared contracts between the services and consuming apps | Apache-2.0        |
+| `docs/adr/`              | Architecture decision records                            | AGPL-3.0-or-later |
+| `docs/threat-model.md`   | Threat model                                             | AGPL-3.0-or-later |
+| `docs/runbook.md`        | Deployment, backups, upgrades                            | AGPL-3.0-or-later |
+| `docs/consuming-apps.md` | What a consuming app implements                          | AGPL-3.0-or-later |
 
 Vocabulary: [`GLOSSARY.md`](GLOSSARY.md). Decisions: [`docs/adr/`](docs/adr/).
 
@@ -51,10 +58,13 @@ bun run dev      # gateway, fake providers and admin, with fictitious data
 
 `bun run dev` starts, on this machine only, a fake OpenAI and Mistral, a
 gateway in front of them (port 4310, its internal API on 4312) and the admin
-(<http://localhost:4311>), with three months of fictitious usage
-(`bun run dev:seed`). On the first run it prints a setup token: open the
-admin, paste it and enrol a passkey (Touch ID, a password manager, or a
-security key). Its data stays in `.dev/`; delete the folder to start over.
+(<http://localhost:4311>), with three months of fictitious usage, copies
+reported and two fictitious clients (`bun run dev:seed`), and a fake SMTP
+server that prints each reminder's subject. On the first run it prints a
+setup token: open the admin, paste it and enrol a passkey (Touch ID, a
+password manager, or a security key). `bun run dev:report` then plays a
+consuming app: a copy, its report, the balance. Data stays in `.dev/`;
+delete the folder to start over.
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -81,9 +91,10 @@ Report vulnerabilities privately: see [`SECURITY.md`](SECURITY.md).
 
 Decisions not taken yet. Questions specific to one decision are in its ADR.
 
-- **Currency** of client statements, and the **rounding of credits**: the
-  gateway records costs in USD micro-dollars; conversion belongs to the
-  admin ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
+- **Resumed work**: whether results reused from an earlier attempt count
+  toward the copy ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
+- **An expensive copy alert**: a mail when a copy costs more than expected
+  is not built.
 - **Safety cap** unit and window, and **routes and models per key**, not
   enforced in phase 1 ([ADR 0006](docs/adr/0006-fixed-app-key-on-the-internal-network.md),
   [ADR 0014](docs/adr/0014-app-keys-before-the-admin.md)); they are a
@@ -92,10 +103,6 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   Whether a model missing from the price list is refused rather than
   relayed without a cost
   ([ADR 0011](docs/adr/0011-own-price-list-cost-in-micro-dollars.md)).
-- **Debiting with unknown usage**: how the credit ledger treats an attempt
-  with calls of unknown usage
-  ([ADR 0022](docs/adr/0022-metering-that-cannot-be-bypassed.md)), and when
-  the cost of an attempt is fixed.
 - **Provider-side storage**: whether the gateway refuses OpenAI Responses
   calls that do not set `store: false`
   ([ADR 0005](docs/adr/0005-no-content-kept.md)).
@@ -133,4 +140,14 @@ gateway's signed internal API
 ([ADR 0015](docs/adr/0015-gateway-internal-api-for-the-admin.md)); it signs
 in with passkeys, without an auth framework
 ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)); its audit log
-is hash-chained ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)).
+is hash-chained ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)); a
+fixed USD → EUR rate and a cost multiple and credit price per client, all
+versioned, with one rounding per copy
+([ADR 0018](docs/adr/0018-credits-priced-from-real-cost.md)); consumption
+reported to the gateway and pulled by the admin, a copy debited once for
+its last attempt
+([ADR 0019](docs/adr/0019-consumption-reported-to-the-gateway.md)); the
+credit ledger in the admin, invoices as references only
+([ADR 0020](docs/adr/0020-the-admin-holds-the-credit-ledger.md)); reminders
+of unpaid invoices and balance alerts by mail, never a cut-off
+([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md)).

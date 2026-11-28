@@ -1,10 +1,17 @@
 import {
   type AppKeyListing,
+  type AppSigningKeyListing,
+  type ConsumptionDebits,
+  type ConsumptionReportRecord,
   type CopyUsage,
+  type CreditBalances,
+  consumptionDebitsSchema,
   createSignedRequestVerifier,
+  creditBalancesSchema,
   INTERNAL_API_PATHS,
   type MonthUsage,
   newAppKeyRequestSchema,
+  newAppSigningKeyRequestSchema,
   type PriceList,
   priceListSchema,
   type UsageMonth,
@@ -140,6 +147,15 @@ export const FAKE_SUMMARY =
 export type FakeGateway = {
   readonly fetch: (request: Request) => Promise<Response>;
   readonly keys: AppKeyListing[];
+  readonly signingKeys: AppSigningKeyListing[];
+  /** The consumption reports the gateway holds, ids from 1. */
+  readonly reports: ConsumptionReportRecord[];
+  /** Every batch of debits the admin sent. */
+  readonly debits: ConsumptionDebits["debits"][];
+  /** The last balances the admin sent. */
+  balances: CreditBalances | null;
+  /** The most reports a page holds. */
+  reportPageSize: number;
   /** Answers every request with this status instead, while set. */
   failWith: number | null;
 };
@@ -157,6 +173,11 @@ export function createFakeGateway(publicKey: string): FakeGateway {
   const app = new Hono();
   const fake: FakeGateway = {
     keys,
+    signingKeys: [],
+    reports: [],
+    debits: [],
+    balances: null,
+    reportPageSize: 500,
     failWith: null,
     fetch: async (request) => {
       if (fake.failWith !== null) {
@@ -224,5 +245,68 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     return c.json({ id: key.id, revoked: true });
   });
   app.get(INTERNAL_API_PATHS.priceList, (c) => c.json(FAKE_PRICE_LIST));
+  app.get(INTERNAL_API_PATHS.consumptionReports, (c) => {
+    const after = Number(c.req.query("after") ?? "0");
+    const limit = fake.reportPageSize;
+    const next = fake.reports.filter((report) => report.id > after);
+    return c.json({
+      reports: next.slice(0, limit),
+      more: next.length > limit,
+    });
+  });
+  app.post(INTERNAL_API_PATHS.consumptionDebits, async (c) => {
+    const parsed = consumptionDebitsSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: { type: "invalid_debits", message: "" } }, 400);
+    }
+    fake.debits.push(parsed.data.debits);
+    return c.json({ recorded: parsed.data.debits.length, refused: 0 });
+  });
+  app.post(INTERNAL_API_PATHS.creditBalances, async (c) => {
+    const parsed = creditBalancesSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: { type: "invalid_balances", message: "" } }, 400);
+    }
+    if (fake.balances !== null && fake.balances.asOf >= parsed.data.asOf) {
+      return c.json({ error: { type: "stale_balances", message: "" } }, 409);
+    }
+    fake.balances = parsed.data;
+    return c.json({ apps: parsed.data.balances.length });
+  });
+  app.get(INTERNAL_API_PATHS.appSigningKeys, (c) => c.json(fake.signingKeys));
+  app.post(INTERNAL_API_PATHS.appSigningKeys, async (c) => {
+    const parsed = newAppSigningKeyRequestSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json(
+        { error: { type: "invalid_signing_key", message: "" } },
+        400,
+      );
+    }
+    const id = fake.signingKeys.length + 1;
+    fake.signingKeys.push({
+      id,
+      app: parsed.data.app,
+      publicKey: parsed.data.publicKey,
+      createdAt: "2030-01-15T09:00:00.000Z",
+      revokedAt: null,
+    });
+    return c.json({ id, app: parsed.data.app }, 201);
+  });
+  app.post("/v1/app-signing-keys/:id/revoke", (c) => {
+    const key = fake.signingKeys.find(
+      (k) => k.id === Number(c.req.param("id")),
+    );
+    if (key === undefined || key.revokedAt !== null) {
+      return c.json(
+        { error: { type: "unknown_signing_key", message: "" } },
+        404,
+      );
+    }
+    fake.signingKeys[fake.signingKeys.indexOf(key)] = {
+      ...key,
+      revokedAt: "2030-01-15T10:00:00.000Z",
+    };
+    return c.json({ id: key.id, revoked: true });
+  });
   return fake;
 }

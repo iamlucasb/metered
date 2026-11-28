@@ -10,12 +10,14 @@ import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { AdminEnv } from "./admin-env";
 import {
   ReauthView,
   RecoveryCodesView,
   SetupView,
   SignInView,
 } from "./auth-views";
+import { addBillingRoutes, type Billing } from "./billing-routes";
 import { monthOf } from "./format";
 import { BarePage, type Notice, Page, type PageSession } from "./layout";
 import {
@@ -32,6 +34,8 @@ export type AdminAppDependencies = {
   readonly auth: Auth;
   readonly auditLog: AuditLog;
   readonly gateway: GatewayClient;
+  /** The clients, their credit ledger and the reminders. */
+  readonly billing: Billing;
   /** The origin the operator opens; every change must come from it. */
   readonly origin: string;
   readonly now?: () => number;
@@ -45,13 +49,6 @@ export type AdminLogLine = {
   readonly level: "error";
   readonly msg: "gateway unavailable" | "request failed";
   readonly reason: string;
-};
-
-type AdminEnv = {
-  Variables: {
-    session: Session | null;
-    token: string | undefined;
-  };
 };
 
 const STATIC = {
@@ -101,6 +98,10 @@ const setupFinishSchema = ceremonySchema.extend({
 });
 const passkeyFinishSchema = ceremonySchema.extend({
   name: z.string().max(64).default(""),
+});
+const signingKeyFormSchema = z.object({
+  app: appNameSchema,
+  publicKey: z.string().trim().max(120),
 });
 
 /** A field of a posted form; Hono keeps the parsed body for the next reader. */
@@ -358,6 +359,10 @@ export function createAdminApp(
     "/",
     "/usage",
     "/usage/*",
+    "/clients",
+    "/clients/*",
+    "/settings",
+    "/settings/*",
     "/keys",
     "/keys/*",
     "/prices",
@@ -477,20 +482,76 @@ export function createAdminApp(
     if (c.req.query("missing") !== undefined) {
       return { kind: "error", text: "Aucune clé active ne porte ce numéro." };
     }
+    const added = c.req.query("signing-key-added");
+    if (added !== undefined && /^\d+$/.test(added)) {
+      return {
+        kind: "success",
+        text: `Clé de signature n° ${added} enregistrée.`,
+      };
+    }
+    const revokedSigning = c.req.query("signing-key-revoked");
+    if (revokedSigning !== undefined && /^\d+$/.test(revokedSigning)) {
+      return {
+        kind: "success",
+        text: `Clé de signature n° ${revokedSigning} révoquée.`,
+      };
+    }
+    if (c.req.query("invalid-signing-key") !== undefined) {
+      return {
+        kind: "error",
+        text: "Il faut un nom d'app et une clé publique Ed25519 (base64url, SPKI DER).",
+      };
+    }
     return null;
   }
 
   app.get("/keys", async (c) => {
-    const keys = await gateway.appKeys();
+    const [keys, signingKeys] = await Promise.all([
+      gateway.appKeys(),
+      gateway.appSigningKeys(),
+    ]);
     return c.html(
       document(
         <KeysView
           session={pageSession(signedInSession(c))}
           keys={keys}
+          signingKeys={signingKeys}
           notice={keysNotice(c)}
         />,
       ),
     );
+  });
+
+  app.post("/keys/signing-keys", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/keys");
+    if (redirect !== null) return redirect;
+    const parsed = signingKeyFormSchema.safeParse(await c.req.parseBody());
+    const added = parsed.success
+      ? await gateway.addAppSigningKey(parsed.data.app, parsed.data.publicKey)
+      : null;
+    if (!parsed.success || added === null) {
+      return c.redirect("/keys?invalid-signing-key=1", 303);
+    }
+    auditLog.append("operator", "app_signing_key.added", {
+      signingKeyId: added.id,
+      app: parsed.data.app,
+    });
+    return c.redirect(`/keys?signing-key-added=${added.id}`, 303);
+  });
+
+  app.post("/keys/signing-keys/:id/revoke", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/keys");
+    if (redirect !== null) return redirect;
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id) || !(await gateway.revokeAppSigningKey(id))) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    auditLog.append("operator", "app_signing_key.revoked", {
+      signingKeyId: id,
+    });
+    return c.redirect(`/keys?signing-key-revoked=${id}`, 303);
   });
 
   app.post("/keys", async (c) => {
@@ -499,7 +560,10 @@ export function createAdminApp(
     if (redirect !== null) return redirect;
     const app = appNameSchema.safeParse(await formField(c, "app"));
     if (!app.success) {
-      const keys = await gateway.appKeys();
+      const [keys, signingKeys] = await Promise.all([
+        gateway.appKeys(),
+        gateway.appSigningKeys(),
+      ]);
       const notice: Notice = {
         kind: "error",
         text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
@@ -509,6 +573,7 @@ export function createAdminApp(
           <KeysView
             session={pageSession(session)}
             keys={keys}
+            signingKeys={signingKeys}
             notice={notice}
           />,
         ),
@@ -642,6 +707,18 @@ export function createAdminApp(
       ),
     );
   });
+
+  addBillingRoutes(
+    app,
+    { billing: dependencies.billing, gateway, auditLog },
+    {
+      render: (c, content, status = 200) => c.html(document(content), status),
+      pageSession: (c) => pageSession(signedInSession(c)),
+      recentCheckRedirect: (c, next) =>
+        recentCheckRedirect(c, signedInSession(c), next),
+      now,
+    },
+  );
 
   app.notFound((c) => {
     const session = c.get("session");

@@ -4,20 +4,25 @@ The operator's interface to the gateway, in French, on a private network
 only, signed in with passkeys. It reads the gateway through the gateway's
 signed internal API
 ([ADR 0015](../../docs/adr/0015-gateway-internal-api-for-the-admin.md)) and
-keeps its own SQLite file for passkeys, sessions, recovery codes and the
-audit log. It never sees a prompt, a document or an output: usage records
-hold none (ADR 0005).
+keeps its own SQLite file for passkeys, sessions, recovery codes, the audit
+log, and the clients with their credit ledger
+([ADR 0020](../../docs/adr/0020-the-admin-holds-the-credit-ledger.md)). It
+never sees a prompt, a document or an output: usage records hold none
+(ADR 0005).
 
 ## Screens
 
-| Screen         | What                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Vue d'ensemble | The month: calls, cost in USD per provider, calls without a price, failed calls, price list in force.                                      |
-| Consommation   | The month per app and per provider and model, every month, and the copies with their attempts and cost, searchable by ref. Monthly export. |
-| Clés d'app     | The app keys; create one (shown once) or revoke one.                                                                                       |
-| Grille de prix | The price list the gateway uses: version, prices, official source, check date, prices to confirm. Read-only: edit the file.                |
-| Journal        | The audit log, its chain checked on every view.                                                                                            |
-| Sécurité       | Passkeys (add, remove) and recovery codes (how many left, replace them).                                                                   |
+| Screen         | What                                                                                                                                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Vue d'ensemble | The month: calls, cost in USD per provider, calls without a price, failed calls, price list in force.                                              |
+| Consommation   | The month per app and per provider and model, every month, and the copies with their attempts and cost, searchable by ref. Monthly export.         |
+| Clients        | Each client's balance, the month's consumption in credits and euros, its real cost and margin; a new client.                                       |
+| Client         | Apps, price versions, invoice references (grant credits, mark paid), adjustments, credit notes, reminders; its ledger and monthly statement (TSV). |
+| Clés d'app     | The app keys; create one (shown once) or revoke one. The apps' public signing keys.                                                                |
+| Grille de prix | The price list the gateway uses: version, prices, official source, check date, prices to confirm. Read-only: edit the file.                        |
+| Réglages       | The USD → EUR rate and its history; the SMTP server and a test mail.                                                                               |
+| Journal        | The audit log, its chain checked on every view.                                                                                                    |
+| Sécurité       | Passkeys (add, remove) and recovery codes (how many left, replace them).                                                                           |
 
 The monthly export (`Exporter … (TSV)`) is the text of
 `bun run usage:summary --month YYYY-MM`, to set against the providers'
@@ -42,22 +47,46 @@ ID) or a security key, with user verification.
    Enrol a new passkey, remove the lost one.
 
 A session lasts 12 hours from sign-in. Creating or revoking an app key,
-adding or removing a passkey and replacing the recovery codes need a
-passkey check younger than 15 minutes: the admin asks for one first.
+adding or removing a passkey, replacing the recovery codes, and every change
+of a client, a price, a rate or the ledger need a passkey check younger than
+15 minutes: the admin asks for one first.
+
+## Credits
+
+A consuming app reports each finished copy to the gateway; every 30
+seconds, and after each change, the admin pulls the new reports, debits
+each copy once at the client's price in force when it was reported, and
+sends the debits and every app's balance back to the gateway, which serves
+them to the apps
+([ADR 0019](../../docs/adr/0019-consumption-reported-to-the-gateway.md)).
+The debit is real cost × USD → EUR rate × the client's multiple ÷ its credit
+price, rounded once to the hundredth of a credit, half up
+([ADR 0018](../../docs/adr/0018-credits-priced-from-real-cost.md)). In the
+same loop it sends the reminders due: unpaid invoices at 30, 45 and 60
+days, and balances falling under their threshold or to zero
+([ADR 0021](../../docs/adr/0021-reminders-and-balance-alerts-by-mail.md)).
 
 ## Settings
 
 All settings come from the environment, checked at start: see
 [`.env.example`](.env.example).
 
-| Variable               | Default   | What                                                                         |
-| ---------------------- | --------- | ---------------------------------------------------------------------------- |
-| `DATA_DIR`             | required  | The data volume; the SQLite file is `admin.sqlite` there.                    |
-| `ADMIN_ORIGIN`         | required  | The address the operator opens, `https://…`; passkeys are bound to its host. |
-| `GATEWAY_INTERNAL_URL` | required  | The gateway's internal API, such as `http://gateway:8081`.                   |
-| `ADMIN_SIGNING_KEY`    | required  | The admin's Ed25519 private key; the gateway gets the public half.           |
-| `PORT`                 | `8090`    |                                                                              |
-| `HOST`                 | `0.0.0.0` | The address to listen on.                                                    |
+| Variable               | Default    | What                                                                         |
+| ---------------------- | ---------- | ---------------------------------------------------------------------------- |
+| `DATA_DIR`             | required   | The data volume; the SQLite file is `admin.sqlite` there.                    |
+| `ADMIN_ORIGIN`         | required   | The address the operator opens, `https://…`; passkeys are bound to its host. |
+| `GATEWAY_INTERNAL_URL` | required   | The gateway's internal API, such as `http://gateway:8081`.                   |
+| `ADMIN_SIGNING_KEY`    | required   | The admin's Ed25519 private key; the gateway gets the public half.           |
+| `PORT`                 | `8090`     |                                                                              |
+| `HOST`                 | `0.0.0.0`  | The address to listen on.                                                    |
+| `SMTP_HOST`            |            | The SMTP server of reminders; absent: they wait in the queue.                |
+| `SMTP_PORT`            | `587`      | `465` with `SMTP_SECURITY=tls`.                                              |
+| `SMTP_SECURITY`        | `starttls` | `starttls`, `tls`, or `none` for a server on this machine only.              |
+| `SMTP_USER`            |            |                                                                              |
+| `SMTP_PASSWORD`        |            | Secret.                                                                      |
+| `MAIL_FROM`            |            | The sender of reminders; needed with `SMTP_HOST`.                            |
+| `OPERATOR_EMAIL`       |            | Every reminder is copied there; needed with `SMTP_HOST`.                     |
+| `MAX_MOVEMENT_CREDITS` | `10000`    | The most credits one invoice, adjustment or credit note may move.            |
 
 `bun run admin:signing-key` prints a new key pair: `ADMIN_SIGNING_KEY` for
 the admin, `ADMIN_PUBLIC_KEY` for the gateway. Changing `ADMIN_ORIGIN`
@@ -82,12 +111,15 @@ and the backups.
 
 Logs are JSON lines on stdout: `admin started`, `admin stopping`, `admin
 not started`, `gateway unavailable` (with the reason, such as `status 401`
-when the gateway does not know the admin's public key) and `request
-failed`. They never hold a token, a key or a code.
+when the gateway does not know the admin's public key), `request failed`,
+`ledger sync failed`, `debits refused by the gateway`, `reminders failed`
+and `mail not sent` (with an SMTP
+or network code). They never hold a token, a key, a code or a mail.
 
 ## Tests
 
 `bun run check` from the repository root. The tests drive WebAuthn with a
-software authenticator (`src/testing/soft-authenticator.ts`) and the
-gateway with an in-memory fake of its internal API that checks the admin's
-signatures (`src/testing/fake-gateway.ts`).
+software authenticator (`src/testing/soft-authenticator.ts`), the gateway
+with an in-memory fake of its internal API that checks the admin's
+signatures (`src/testing/fake-gateway.ts`), and mail with a fake SMTP
+server on 127.0.0.1 (`src/testing/fake-smtp.ts`).

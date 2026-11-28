@@ -1,5 +1,6 @@
 import { readRequestSigner } from "@metered/protocol";
 import { z } from "zod";
+import type { MailSettings } from "./billing/mailer";
 
 /** An empty variable counts as absent. */
 const optional = <T extends z.ZodType>(schema: T) =>
@@ -42,6 +43,20 @@ const envSchema = z.object({
     .transform((value) => value.replace(/\/+$/, "")),
   /** The admin's Ed25519 private key; the gateway holds its public half. */
   ADMIN_SIGNING_KEY: z.string().min(1),
+  /** The SMTP server of reminders; absent: reminders wait in the queue. */
+  SMTP_HOST: optional(z.string().regex(/^[A-Za-z0-9.:_-]{1,253}$/)),
+  SMTP_PORT: optional(z.coerce.number().int().positive().max(65_535)),
+  SMTP_SECURITY: optional(z.enum(["starttls", "tls", "none"])),
+  SMTP_USER: optional(z.string()),
+  SMTP_PASSWORD: optional(z.string()),
+  /** The sender of reminders, such as `Billing <billing@operator.example>`. */
+  MAIL_FROM: optional(z.string().min(3).max(200)),
+  /** Every reminder is copied to this address; test mails go there. */
+  OPERATOR_EMAIL: optional(z.email()),
+  /** The most credits one invoice, adjustment or credit note may move. */
+  MAX_MOVEMENT_CREDITS: optional(
+    z.coerce.number().int().positive().max(1_000_000_000),
+  ).transform((value) => value ?? 10_000),
 });
 
 export type Config = {
@@ -51,6 +66,10 @@ export type Config = {
   readonly origin: string;
   readonly gatewayUrl: string;
   readonly signingKey: string;
+  /** Null when no SMTP server is set. */
+  readonly mail: MailSettings | null;
+  /** The ceiling of one grant, adjustment or credit note, in hundredths. */
+  readonly maxMovementHundredths: number;
 };
 
 /** Errors name the variable, never its value. */
@@ -77,6 +96,32 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   } catch {
     throw new ConfigError(["ADMIN_SIGNING_KEY: not an Ed25519 private key"]);
   }
+  let mail: MailSettings | null = null;
+  if (e.SMTP_HOST !== undefined) {
+    const missing = (["MAIL_FROM", "OPERATOR_EMAIL"] as const).filter(
+      (name) => e[name] === undefined,
+    );
+    if (missing.length > 0) {
+      throw new ConfigError(
+        missing.map((name) => `${name}: needed with SMTP_HOST`),
+      );
+    }
+    const security = e.SMTP_SECURITY ?? "starttls";
+    if (security === "none" && !LOCAL_HOSTS.has(e.SMTP_HOST)) {
+      throw new ConfigError([
+        "SMTP_SECURITY: none only for a server on this machine",
+      ]);
+    }
+    mail = {
+      host: e.SMTP_HOST,
+      port: e.SMTP_PORT ?? (security === "tls" ? 465 : 587),
+      security,
+      user: e.SMTP_USER ?? null,
+      password: e.SMTP_PASSWORD ?? null,
+      from: e.MAIL_FROM ?? "",
+      operatorEmail: e.OPERATOR_EMAIL ?? "",
+    };
+  }
   return {
     port: e.PORT,
     host: e.HOST,
@@ -84,5 +129,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     origin: e.ADMIN_ORIGIN,
     gatewayUrl: e.GATEWAY_INTERNAL_URL,
     signingKey: e.ADMIN_SIGNING_KEY,
+    mail,
+    maxMovementHundredths: e.MAX_MOVEMENT_CREDITS * 100,
   };
 }

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   appKeyListingsSchema,
+  appSigningKeyListingsSchema,
+  consumptionReportPageSchema,
   copyUsageListSchema,
   createSignedRequestVerifier,
   generateRequestSigningKeys,
@@ -401,5 +403,245 @@ describe("internal API: price list", () => {
     expect(priceListSchema.parse(await response.json())).toEqual(
       TEST_PRICE_LIST,
     );
+  });
+});
+
+describe("internal API: consumption reports", () => {
+  function reportCopy(copyRef: string, attemptRef: string) {
+    return store.recordConsumptionReport(
+      "sample-app",
+      { copyRef, attemptRef, finishedAt: "2030-01-05T09:00:00Z" },
+      "2030-01-05T09:00:01.000Z",
+    );
+  }
+
+  it("lists the reports after an id, oldest first, page by page", async () => {
+    store.recordUsage(
+      record("2030-01-05T08:00:00.000Z", { copyRef: "Zx3_kQ-9mP2rT7vWbbbb" }),
+    );
+    reportCopy(COPY_A, ATTEMPT_2);
+    reportCopy("Zx3_kQ-9mP2rT7vWbbbb", ATTEMPT_1);
+    const first = consumptionReportPageSchema.parse(
+      await (
+        await call(`${INTERNAL_API_PATHS.consumptionReports}?after=0&limit=1`)
+      ).json(),
+    );
+    expect(first.more).toBe(true);
+    expect(first.reports).toEqual([
+      {
+        id: 1,
+        app: "sample-app",
+        copyRef: COPY_A,
+        attemptRef: ATTEMPT_2,
+        finishedAt: "2030-01-05T09:00:00.000Z",
+        reportedAt: "2030-01-05T09:00:01.000Z",
+        costMicroUsd: 2_500_000,
+        calls: 1,
+        callsWithUnknownCost: 0,
+      },
+    ]);
+    const rest = consumptionReportPageSchema.parse(
+      await (
+        await call(`${INTERNAL_API_PATHS.consumptionReports}?after=1`)
+      ).json(),
+    );
+    expect(rest.more).toBe(false);
+    expect(rest.reports.map((report) => report.id)).toEqual([2]);
+  });
+
+  it("refuses a cursor that is not a number", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.consumptionReports}?after=x`,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("takes the debits of the reports, for the apps' statements", async () => {
+    reportCopy(COPY_A, ATTEMPT_2);
+    const response = await call(INTERNAL_API_PATHS.consumptionDebits, {
+      method: "POST",
+      body: {
+        debits: [
+          { reportId: 1, debitedHundredths: 412, refunded: false },
+          { reportId: 99, debitedHundredths: 1, refunded: false },
+        ],
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ recorded: 1, refused: 0 });
+    expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
+      { copyRef: COPY_A, debitedHundredths: 412 },
+    ]);
+  });
+
+  it("writes a debit once: another amount is refused, a refund only goes one way", async () => {
+    reportCopy(COPY_A, ATTEMPT_2);
+    const send = async (debitedHundredths: number, refunded: boolean) =>
+      (
+        await call(INTERNAL_API_PATHS.consumptionDebits, {
+          method: "POST",
+          body: { debits: [{ reportId: 1, debitedHundredths, refunded }] },
+        })
+      ).json();
+    expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(999, false)).toEqual({ recorded: 0, refused: 1 });
+    expect(await send(412, true)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(412, false)).toEqual({ recorded: 0, refused: 1 });
+    expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
+      { debitedHundredths: 412, refunded: true },
+    ]);
+  });
+
+  it("refuses debits that do not follow the schema", async () => {
+    const response = await call(INTERNAL_API_PATHS.consumptionDebits, {
+      method: "POST",
+      body: { debits: [{ reportId: 1, debitedHundredths: 0.5 }] },
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it("replaces the apps' balances with the admin's", async () => {
+    const send = (balances: object[]) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: { asOf: "2030-01-05T10:00:00.000Z", balances },
+      });
+    expect(
+      (
+        await send([
+          {
+            app: "sample-app",
+            balanceHundredths: -150,
+            lowBalanceThresholdHundredths: 1_000,
+          },
+          {
+            app: "other-app",
+            balanceHundredths: 10,
+            lowBalanceThresholdHundredths: 0,
+          },
+        ])
+      ).status,
+    ).toBe(200);
+    expect(store.creditBalance("sample-app")).toMatchObject({
+      balanceHundredths: -150,
+      asOf: "2030-01-05T10:00:00.000Z",
+    });
+    const send2 = (asOf: string, balanceHundredths: number) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: {
+          asOf,
+          balances: [
+            {
+              app: "sample-app",
+              balanceHundredths,
+              lowBalanceThresholdHundredths: 1_000,
+            },
+          ],
+        },
+      });
+    expect((await send2("2030-01-05T10:01:00.000Z", 50)).status).toBe(200);
+    expect(store.creditBalance("other-app")).toBeNull();
+    expect(store.creditBalance("sample-app")?.balanceHundredths).toBe(50);
+  });
+
+  it("never lets an older set of balances replace a newer one", async () => {
+    const send = (asOf: string, balanceHundredths: number) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: {
+          asOf,
+          balances: [
+            {
+              app: "sample-app",
+              balanceHundredths,
+              lowBalanceThresholdHundredths: 0,
+            },
+          ],
+        },
+      });
+    // Two sends race: the newer one lands first, the older one after.
+    const [newer, older] = await Promise.all([
+      send("2030-01-05T10:00:30.000Z", 200),
+      Bun.sleep(1).then(() => send("2030-01-05T10:00:00.000Z", 900)),
+    ]);
+    expect(newer.status).toBe(200);
+    expect(older.status).toBe(409);
+    expect(await older.json()).toMatchObject({
+      error: { type: "stale_balances" },
+    });
+    const same = await send("2030-01-05T10:00:30.000Z", 300);
+    expect(same.status).toBe(409);
+    expect(store.creditBalance("sample-app")).toMatchObject({
+      balanceHundredths: 200,
+      asOf: "2030-01-05T10:00:30.000Z",
+    });
+  });
+
+  it("keeps the date of an empty set of balances, so an older one cannot come back", async () => {
+    const send = (asOf: string, balances: object[]) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: { asOf, balances },
+      });
+    await send("2030-01-05T10:00:00.000Z", [
+      {
+        app: "sample-app",
+        balanceHundredths: 5,
+        lowBalanceThresholdHundredths: 0,
+      },
+    ]);
+    expect((await send("2030-01-05T11:00:00.000Z", [])).status).toBe(200);
+    expect(store.creditBalance("sample-app")).toBeNull();
+    const stale = await send("2030-01-05T10:30:00.000Z", [
+      {
+        app: "sample-app",
+        balanceHundredths: 5,
+        lowBalanceThresholdHundredths: 0,
+      },
+    ]);
+    expect(stale.status).toBe(409);
+    expect(store.creditBalance("sample-app")).toBeNull();
+  });
+});
+
+describe("internal API: app signing keys", () => {
+  const appKey = generateRequestSigningKeys().publicKey;
+
+  it("registers an app's public key, lists it, and revokes it", async () => {
+    const created = await call(INTERNAL_API_PATHS.appSigningKeys, {
+      method: "POST",
+      body: { app: "sample-app", publicKey: appKey },
+    });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ id: 1, app: "sample-app" });
+    expect(store.appSigningKeys("sample-app")).toEqual([appKey]);
+    const listed = appSigningKeyListingsSchema.parse(
+      await (await call(INTERNAL_API_PATHS.appSigningKeys)).json(),
+    );
+    expect(listed).toMatchObject([
+      { id: 1, app: "sample-app", publicKey: appKey, revokedAt: null },
+    ]);
+    const revoked = await call(INTERNAL_API_PATHS.revokeAppSigningKey(1), {
+      method: "POST",
+    });
+    expect(revoked.status).toBe(200);
+    expect(store.appSigningKeys("sample-app")).toEqual([]);
+    const again = await call(INTERNAL_API_PATHS.revokeAppSigningKey(1), {
+      method: "POST",
+    });
+    expect(again.status).toBe(404);
+  });
+
+  it("refuses a key that is not an Ed25519 public key", async () => {
+    for (const publicKey of [keys.privateKey, "A".repeat(60), "not a key"]) {
+      const response = await call(INTERNAL_API_PATHS.appSigningKeys, {
+        method: "POST",
+        body: { app: "sample-app", publicKey },
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(store.listAppSigningKeys()).toEqual([]);
   });
 });

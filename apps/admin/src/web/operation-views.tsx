@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type {
   AppKeyListing,
+  AppSigningKeyListing,
   ModelPrice,
   NewAppKey,
   PriceList,
@@ -24,6 +25,7 @@ function RecentCheckHint(props: { session: PageSession }) {
 export function KeysView(props: {
   session: PageSession;
   keys: readonly AppKeyListing[];
+  signingKeys: readonly AppSigningKeyListing[];
   notice?: Notice | null | undefined;
 }) {
   return (
@@ -93,6 +95,94 @@ export function KeysView(props: {
                       csrfToken={props.session.csrfToken}
                       needsRecentCheck
                       confirm={`Révoquer la clé n° ${key.id} de ${key.app} ? Les appels qui la présentent seront refusés aussitôt.`}
+                    >
+                      <button type="submit" class="danger">
+                        Révoquer
+                      </button>
+                    </ActionForm>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h2>Clés de signature des apps</h2>
+      <p class="hint">
+        Une app signe ses rapports de consommation et ses lectures de solde avec
+        sa propre clé Ed25519 ; la passerelle n'en garde que la moitié publique,
+        collée ici. Deux clés actives par app pendant une rotation.
+      </p>
+      <ActionForm
+        action="/keys/signing-keys"
+        csrfToken={props.session.csrfToken}
+        needsRecentCheck
+        class="inline card"
+      >
+        <label>
+          App
+          <input
+            name="app"
+            required
+            pattern="[a-z0-9][a-z0-9\-]{0,62}"
+            placeholder="sample-app-prod"
+            spellcheck={false}
+            autocomplete="off"
+          />
+        </label>
+        <label class="wide">
+          Clé publique (base64url)
+          <input
+            name="publicKey"
+            required
+            maxlength={120}
+            spellcheck={false}
+            autocomplete="off"
+          />
+        </label>
+        <button type="submit">Enregistrer la clé</button>
+      </ActionForm>
+      {props.signingKeys.length === 0 ? (
+        <p class="empty">Aucune clé de signature.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th class="num">N°</th>
+              <th>App</th>
+              <th>Clé publique</th>
+              <th>Ajoutée le</th>
+              <th>État</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {props.signingKeys.map((key) => (
+              <tr class={key.revokedAt === null ? undefined : "muted"}>
+                <td class="num">{key.id}</td>
+                <td>
+                  <code>{key.app}</code>
+                </td>
+                <td>
+                  <code class="hash" title={key.publicKey}>
+                    …{key.publicKey.slice(-16)}
+                  </code>
+                </td>
+                <td>{formatDateTime(key.createdAt)}</td>
+                <td>
+                  {key.revokedAt === null ? (
+                    <span class="badge badge-ok">active</span>
+                  ) : (
+                    `révoquée le ${formatDateTime(key.revokedAt)}`
+                  )}
+                </td>
+                <td class="actions">
+                  {key.revokedAt === null && (
+                    <ActionForm
+                      action={`/keys/signing-keys/${key.id}/revoke`}
+                      csrfToken={props.session.csrfToken}
+                      needsRecentCheck
+                      confirm={`Révoquer la clé de signature n° ${key.id} de ${key.app} ? Ses requêtes signées seront refusées aussitôt.`}
                     >
                       <button type="submit" class="danger">
                         Révoquer
@@ -270,12 +360,31 @@ const ACTION_LABELS: Record<string, string> = {
   "app_key.created": "Clé d'app créée",
   "app_key.revoked": "Clé d'app révoquée",
   "usage.exported": "Export mensuel",
+  "app_signing_key.added": "Clé de signature d'app ajoutée",
+  "app_signing_key.revoked": "Clé de signature d'app révoquée",
+  "client.created": "Client créé",
+  "client.updated": "Client modifié",
+  "client.app_attached": "App rattachée à un client",
+  "client.app_detached": "App détachée d'un client",
+  "client.price_set": "Nouveau tarif client",
+  "exchange_rate.set": "Nouveau taux USD → EUR",
+  "invoice.recorded": "Facture enregistrée (crédits accordés)",
+  "invoice.paid": "Facture marquée payée",
+  "credit_note.recorded": "Avoir enregistré (crédits retirés)",
+  "ledger.adjusted": "Ajustement de solde",
+  "ledger.refunded": "Débit d'une copie remboursé",
+  "ledger.known_cost_accepted": "Copies au coût incomplet acceptées",
+  "ledger.debited": "Copie débitée",
+  "reminder.sent": "Relance envoyée",
+  "mail.test_sent": "Mail de test envoyé",
+  "statement.exported": "Export d'un relevé client",
 };
 
 const ACTOR_LABELS: Record<string, string> = {
   operator: "opérateur",
   console: "console du serveur",
   anonymous: "inconnu",
+  system: "admin (automatique)",
 };
 
 export function AuditView(props: {
