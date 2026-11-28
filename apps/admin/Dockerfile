@@ -1,8 +1,13 @@
 # The admin image. Build from the repository root:
 #   docker build -f apps/admin/Dockerfile -t metered-admin .
 # Base images are pinned by digest; bump tag and digest together.
+#
+# The build stage runs on the builder's own platform: its output (sources and
+# pure JavaScript dependencies) is the same for every target, so a
+# multi-platform build needs no emulation. Revisit this if a dependency ever
+# ships native code.
 
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS build
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/admin/package.json apps/admin/
