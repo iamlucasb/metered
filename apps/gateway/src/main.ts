@@ -3,20 +3,34 @@ import { createSignedRequestVerifier } from "@metered/protocol";
 import { loadConfig } from "./config";
 import { createGateway, gatewayServerOptions, type LogLine } from "./gateway";
 import { createInternalApi } from "./internal-api";
-import { createPricer, readPriceList } from "./pricing";
+import { openPriceLists } from "./price-lists";
+import { readPriceList } from "./pricing";
 import { openStore } from "./store";
 
 // The gateway process: checks its settings and price list, opens the usage
-// store on the data volume, and serves. Any setup error stops it at once.
+// store and the price lists on the data volume, and serves. Any setup error
+// stops it at once.
 
 const log = (line: LogLine) => console.log(JSON.stringify(line));
 
 function setUp() {
   try {
     const config = loadConfig(process.env);
-    const priceList = readPriceList(config.priceListPath);
-    const store = openStore(join(config.dataDir, "gateway.sqlite"));
-    return { config, priceList, store };
+    const fileList = readPriceList(config.priceListPath);
+    const storePath = join(config.dataDir, "gateway.sqlite");
+    const store = openStore(storePath);
+    const { priceLists, file } = openPriceLists(storePath, fileList);
+    if (file === "activated") {
+      log({
+        level: "info",
+        msg: "price list activated",
+        priceListVersion: fileList.version,
+        pricesToConfirm: fileList.models.filter((price) => price.toConfirm)
+          .length,
+        origin: "file",
+      });
+    }
+    return { config, priceLists, store };
   } catch (error) {
     // Setup errors name variables, never a value or a path.
     log({
@@ -28,11 +42,11 @@ function setUp() {
   }
 }
 
-const { config, priceList, store } = setUp();
+const { config, priceLists, store } = setUp();
 const app = createGateway({
   config,
   store,
-  pricer: createPricer(priceList),
+  pricer: priceLists.pricer,
   log,
 });
 
@@ -55,7 +69,7 @@ function serveInternalApi() {
       }),
       fetch: createInternalApi({
         store,
-        priceList,
+        priceLists,
         verifier: createSignedRequestVerifier(
           config.internalApi.adminPublicKey,
         ),
@@ -78,8 +92,9 @@ log({
   msg: "gateway started",
   port: server.port ?? null,
   internalPort: internalServer?.port ?? null,
-  priceListVersion: priceList.version,
-  pricesToConfirm: priceList.models.filter((price) => price.toConfirm).length,
+  priceListVersion: priceLists.active().version,
+  pricesToConfirm: priceLists.active().models.filter((price) => price.toConfirm)
+    .length,
   openai: config.openai !== null,
   gemini: config.vertex !== null,
   mistral: config.mistral !== null,
@@ -88,6 +103,7 @@ log({
 async function shutdown(signal: string) {
   log({ level: "info", msg: "gateway stopping", signal });
   await Promise.all([server.stop(), internalServer?.stop()]);
+  priceLists.close();
   store.close();
   process.exit(0);
 }
