@@ -1,0 +1,348 @@
+# Runbook
+
+How to run the gateway on a Docker host managed by
+[Dokploy](https://dokploy.com), next to a consuming app that Dokploy
+already runs as a compose. Every value below is a placeholder: use your own
+names and paths, and keep real keys and prices out of this repository.
+
+Placeholders used here:
+
+| Placeholder           | What                                                              |
+| --------------------- | ----------------------------------------------------------------- |
+| `<owner>`             | The GitHub owner the images are published under.                  |
+| `<gateway-app>`       | The Dokploy app name of the gateway's compose (Dokploy shows it). |
+| `<consuming-app>`     | The Dokploy app name of the consuming app's compose.              |
+| `<app-network>`       | The consuming app's Docker network the gateway joins.             |
+| `<gateway-container>` | The gateway's container: `<gateway-app>-gateway-1`.               |
+| `/srv/metered`        | A host directory for the gateway's files (any root-owned path).   |
+
+## What gets deployed
+
+- **The image** `ghcr.io/<owner>/metered-gateway`, built for `linux/amd64`
+  and `linux/arm64` by `.github/workflows/images.yml` on every push to
+  `main` (tags `main` and `sha-<commit>`) and on each version tag `vX.Y.Z`
+  (tags `X.Y.Z`, `X.Y`, `latest`). Each image carries provenance and SBOM
+  attestations and a cosign signature.
+- **The compose** [`deploy/compose.yaml`](../deploy/compose.yaml): the
+  gateway alone, on the consuming app's network, with no published port and
+  no Traefik label (ADR 0006), a data volume for its SQLite file
+  (ADR 0007), a read-only root file system, and a health check on
+  `/healthz`.
+- **Two host files**, outside the repository: the settings and provider
+  secrets, and the price list.
+
+The gateway is one process on one SQLite file: one replica per store.
+
+## First deployment
+
+### 1. Pick and check the image
+
+New GHCR packages are private. Either make the package
+`metered-gateway` public (GitHub, Packages, Package settings), or add a
+registry with a `read:packages` token in Dokploy (Settings, Registry).
+
+Pin the image by digest, never by a moving tag. Read the digest of a tag
+and check its signature, from any machine with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+
+```sh
+cosign verify ghcr.io/<owner>/metered-gateway:main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/<owner>/metered/\.github/workflows/images\.yml@refs/(heads/main|tags/v.+)$'
+```
+
+The output names the signed digest (`sha256:…`). The provenance and the
+SBOM: `docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
+(or `.SBOM`).
+
+### 2. Prepare the host files
+
+On the host, as root:
+
+```sh
+install -d -m 755 /srv/metered
+install -m 600 /dev/null /srv/metered/gateway.env
+install -m 644 /dev/null /srv/metered/price-list.json
+```
+
+- `gateway.env`: the settings of
+  [`apps/gateway/.env.example`](../apps/gateway/.env.example), with the
+  real provider keys. Docker reads it as root at start; it never enters the
+  image, the repository or Dokploy. `GOOGLE_SERVICE_ACCOUNT_JSON` is the
+  whole JSON key on one line. Leave `DATA_DIR`, `PRICE_LIST_PATH` and
+  `PORT` out: the compose sets them.
+- `price-list.json`: see [Filling the price list](#filling-the-price-list).
+  The container's user (65532) reads it, hence mode 644; it holds no
+  secret.
+
+### 3. Find the consuming app's network
+
+Dokploy runs a compose with its app name as the compose project, so a
+network `private` declared in the consuming app's compose is the Docker
+network `<consuming-app>_private`, and the default one is
+`<consuming-app>_default`. With Dokploy's "Isolated deployment" turned on,
+the network is named `<consuming-app>`. Check on the host:
+
+```sh
+docker network ls --filter name=<consuming-app>
+docker network inspect <app-network> --format '{{ range .Containers }}{{ .Name }} {{ end }}'
+```
+
+Pick the network the calling service (the one that makes the AI calls) is
+on. The gateway can reach, and be reached by, every container of that
+network: prefer a network that holds the app's services only.
+
+### 4. Create the compose in Dokploy
+
+1. In the project of your choice: Create Service, Compose.
+2. Source: this repository (Git, branch `main` or a tag), compose path
+   `./deploy/compose.yaml`; or "Raw" with the content of that file.
+3. Environment:
+
+   ```sh
+   METERED_GATEWAY_IMAGE=ghcr.io/<owner>/metered-gateway@sha256:<digest>
+   GATEWAY_ENV_FILE=/srv/metered/gateway.env
+   PRICE_LIST_FILE=/srv/metered/price-list.json
+   APP_NETWORK=<app-network>
+   ```
+
+4. No domain, and leave "Isolated deployment" off: the gateway has no
+   route from outside.
+5. Deploy.
+
+The consuming app's network must exist first. If the consuming app's stack
+is ever removed and created again, its network is new: redeploy the
+gateway.
+
+### 5. Check it
+
+```sh
+docker ps --filter name=<gateway-container> --format '{{ .Status }} {{ .Ports }}'
+docker logs <gateway-container> 2>&1 | head -n 5
+```
+
+- The status says `healthy`, and the ports column only shows `8080/tcp`,
+  with no `0.0.0.0:` or `[::]:` binding: nothing is published on the host.
+- The first log line is `gateway started`, with the price list version,
+  `pricesToConfirm`, and `true` for each configured provider. A missing or
+  invalid setting stops the gateway with `gateway not started`, naming the
+  variable.
+- From the consuming app's calling container, `http://metered-gateway:8080/healthz`
+  answers `ok` (for example `docker exec <calling-container> wget -qO- http://metered-gateway:8080/healthz`,
+  or the same with `curl -s`, `bun -e` or `node -e` and `fetch`, whatever
+  the image has).
+- From outside the host, nothing answers: no domain points at the
+  gateway, and port 8080 of the host's public address is closed.
+
+## Creating an app key
+
+One key per consuming app and per environment (ADR 0006, ADR 0014). The
+image has no shell: run the command with `docker exec`, not in a terminal.
+
+```sh
+docker exec <gateway-container> bun apps/gateway/src/key-cli.ts add <consuming-app>-<environment>
+docker exec <gateway-container> bun apps/gateway/src/key-cli.ts list
+```
+
+`add` prints the key once; only its hash is stored. Put it straight into
+the consuming app's `AI_GATEWAY_KEY` (Dokploy, the consuming app's
+Environment); never paste it into a ticket or a chat. If the command ran in
+a place that keeps its output (a scheduled task's log), delete that log.
+
+Rotation, every 90 days and at once on any doubt: add a new key, switch the
+app to it, then `revoke <id>` the old one. A revocation takes effect at
+once.
+
+## Filling the price list
+
+Start from
+[`apps/gateway/prices/price-list.example.json`](../apps/gateway/prices/price-list.example.json)
+and follow [the gateway README](../apps/gateway/README.md#price-list):
+
+1. List every model the consuming app calls, with the id the provider
+   reports (the `model` of the response for OpenAI and Mistral, dated
+   snapshots under `aliases`; the model of the path for Gemini).
+2. Copy each price by hand from the provider's official pricing page, in
+   USD: per million tokens (`input`, `output`, `cachedInput` or
+   `cacheWrite`), or per page for OCR (`perUnit`). Never from a script or a
+   community list. Check the region and the tier the app really uses (for
+   Vertex AI: the location, and the price band of long prompts).
+3. Set `source` to the page and `checkedOn` to the day you read it. Keep
+   `toConfirm: true` until an invoice confirms the price.
+4. Give the file a new `version`, write it to `/srv/metered/price-list.json`
+   and redeploy the gateway (the price list is read at start). The
+   `gateway started` line shows the new version.
+
+A call to a model missing from the list is still relayed and recorded
+without a cost, and logged as `price missing`.
+
+## Switching a consuming app to the gateway
+
+Only the consuming app's settings change. For an app that chooses a route
+per provider family with these settings (as the client library of the
+consuming apps does), in the environment of the service that makes the AI
+calls:
+
+```sh
+AI_GATEWAY_URL=http://metered-gateway:8080
+AI_GATEWAY_KEY=<the key from key-cli add>
+OPENAI_ROUTE=gateway
+GEMINI_ROUTE=gateway
+MISTRAL_ROUTE=gateway
+```
+
+- Switch one family at a time if you prefer: a family left on its direct
+  route keeps working as before.
+- **Keep the direct provider keys in the app's settings**: they are the
+  reserve for switching back.
+- The app sends `X-Copy-Ref` and `X-Attempt-Ref` on each call of a copy
+  (ADR 0012); calls without them are metered under the `internal` ref.
+- Redeploy the app, then watch the gateway's `call` lines:
+
+  ```sh
+  docker logs -f <gateway-container> 2>&1 | grep '"msg":"call"'
+  ```
+
+  Each holds the app, the refs, the provider, the model, the status,
+  `usageFound` (the provider's usage counters were read), the counters and
+  `costMicroUsd`. A `price missing` line names a model to add to the price
+  list.
+
+## Switching back to the direct routes
+
+If the gateway is down for long, or a family misbehaves through it
+(ADR 0008), set that family's route back to its provider in the consuming
+app's settings and redeploy the app:
+
+```sh
+OPENAI_ROUTE=openai     # or the app's direct route name
+GEMINI_ROUTE=vertex
+MISTRAL_ROUTE=mistral
+```
+
+(with that client library, an empty or absent variable also means the
+direct route). The app then uses its direct keys again.
+
+Calls on a direct route are **not metered by the gateway**: write down
+when (UTC) each family left the gateway and when it came back, so the
+monthly check can account for the gap, and so the app's own cost measure is
+used for those copies. Switch back to the gateway the same way once it is
+healthy.
+
+## Monthly check against the invoices
+
+When the providers' invoices for a month arrive:
+
+```sh
+docker exec <gateway-container> bun apps/gateway/src/usage-cli.ts --month YYYY-MM
+```
+
+It prints, per provider and model, the calls, the calls without a price,
+the counters and the cost in USD, the totals, and the price list versions
+used. Then follow
+[the gateway README](../apps/gateway/README.md#monthly-check-against-the-invoices):
+set each provider's total against its invoice (UTC month), and explain any
+gap with the calls without a price, the prices and their sources, and the
+direct-route windows. Once an invoice confirms a price, set its
+`toConfirm` to `false`.
+
+## Backups
+
+[`deploy/backup.sh`](../deploy/backup.sh) takes a consistent snapshot of
+the SQLite file while the gateway runs (`VACUUM INTO`, never a copy of a
+file in WAL mode), checks it, encrypts it with [age](https://age-encryption.org)
+to your public key(s), and keeps the newest `BACKUP_KEEP` (default 14).
+
+Once:
+
+1. On a machine you trust, **not the server**: `age-keygen -o gateway-backup.key`.
+   Keep that private key offline (paper, or a hardware key); it is the only
+   way to read the backups. Note its public key (`age1…`).
+2. On the host, as root: install `sqlite3` and `age` (`apt install sqlite3 age`
+   on Debian or Ubuntu), copy `deploy/backup.sh` to `/srv/metered/`, and
+   write the public key, one per line, to `/srv/metered/backup-recipients.txt`.
+   Add a second recipient (a second key kept elsewhere) if you want two ways
+   to restore.
+3. Find the data volume: `docker volume inspect <gateway-app>_gateway-data --format '{{ .Mountpoint }}'`.
+4. Run it every night as root, for example with cron:
+
+   ```sh
+   GATEWAY_DB=<mountpoint>/gateway.sqlite
+   BACKUP_DIR=/srv/metered/backups
+   AGE_RECIPIENTS_FILE=/srv/metered/backup-recipients.txt
+   17 3 * * * root /srv/metered/backup.sh
+   ```
+
+   (in `/etc/cron.d/metered-backup`, with the three variables above the
+   job line).
+5. Copy `BACKUP_DIR` off the host (an object store, another machine): a
+   backup on the same disk does not survive the disk. The files are
+   encrypted; the copy needs no other protection. Make a missed backup
+   visible, for example with a heartbeat pinged after `backup.sh` succeeds.
+
+## Restoring a backup
+
+[`deploy/restore.sh`](../deploy/restore.sh) decrypts a backup into a new
+file and checks it: integrity, the gateway's tables, and their counts. It
+never overwrites a file.
+
+**Test a restore every month**, without touching the running gateway, on
+the machine that holds the private key or on the host with the key typed
+in:
+
+```sh
+AGE_IDENTITY_FILE=- ./restore.sh gateway-<time>.sqlite.age /tmp/restore-test.sqlite < gateway-backup.key
+```
+
+It prints the number of app keys and usage records and the time of the
+last record: compare them with the live gateway (`key-cli list`,
+`usage-cli`). Then delete the test file.
+
+**To put a backup back** under the gateway:
+
+1. Restore and check it into a new file next to the store, on the host:
+   `AGE_IDENTITY_FILE=- ./restore.sh <backup> <mountpoint>/gateway.restored.sqlite`
+   (paste the private key on standard input; it never touches the disk).
+2. Stop the gateway (Dokploy: Stop). Switch the consuming apps to their
+   direct routes first if the stop will last.
+3. In `<mountpoint>`: move `gateway.sqlite`, `gateway.sqlite-wal` and
+   `gateway.sqlite-shm` aside (keep them until the restore is checked), then
+   `mv gateway.restored.sqlite gateway.sqlite` and
+   `chown 65532:65532 gateway.sqlite`.
+4. Start the gateway; check `gateway started` and `key-cli list`.
+
+Usage records written after the backup are lost; the `call` lines of the
+gateway's logs for that window still hold their metadata, so they can be
+re-entered by hand. Keys added after the backup must be added again.
+
+## Upgrading
+
+1. Read the changes between the running commit and the new one (the
+   commits of `main`, or the release notes of a tag), the ADRs they touch,
+   and `apps/gateway/.env.example` for new settings.
+2. Read the new digest and verify its signature (first deployment, step 1).
+3. Take a backup (`backup.sh`) just before.
+4. In Dokploy, set `METERED_GATEWAY_IMAGE` to the new digest and redeploy,
+   at a quiet time: the gateway lets calls in flight end before it stops
+   (up to `stop_grace_period`), and the consuming apps get errors until the
+   new container is healthy.
+5. Check `gateway started`, the health status, and a few `call` lines.
+
+To go back, redeploy the previous digest. If the new version changed the
+store's schema, restore the backup of step 3 as well.
+
+## The admin
+
+The admin service does not exist yet. When it does, it gets no Traefik
+label and no public port either: the commented `admin` service of
+`deploy/compose.yaml` publishes its port on the host's loopback only
+(`127.0.0.1:<port>`), and the host serves it to the operator's tailnet with
+[Tailscale Serve](https://tailscale.com/kb/1312/serve), never Funnel:
+
+```sh
+tailscale serve --bg --https=<tailnet-port> http://127.0.0.1:<port>
+```
+
+Restrict that port to the operator's devices with the tailnet's access
+rules. How the admin reads the gateway's usage records is not decided yet
+(ADR 0007).
