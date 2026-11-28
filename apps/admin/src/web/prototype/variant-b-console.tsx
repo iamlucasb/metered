@@ -37,6 +37,12 @@ import {
 // (⌘K), keyboard shortcuts (g then a letter), dense tables, monospace
 // numbers, status chips, month tabs.
 
+/** B is dark; E is the same console in a light theme. */
+const STYLESHEETS: Partial<Record<Frame["variant"], string>> = {
+  B: "variant-b.css",
+  E: "variant-e.css",
+};
+
 const NAV = [
   {
     group: "Pilotage",
@@ -115,7 +121,7 @@ function Bar(props: { value: number; max: number; tone?: string }) {
   );
 }
 
-function Palette(props: { frame: Frame; open: boolean }) {
+export function Palette(props: { frame: Frame; open: boolean }) {
   const { frame } = props;
   const commands: { label: string; hint: string; path: string }[] = [
     ...NAV.flatMap((group) =>
@@ -201,7 +207,7 @@ function Shell(props: {
     <ProtoDocument
       frame={frame}
       title={props.path.at(-1) ?? "metered"}
-      stylesheet="variant-b.css"
+      stylesheet={STYLESHEETS[frame.variant] ?? "variant-b.css"}
     >
       <div class="console">
         <aside class="side">
@@ -922,6 +928,10 @@ export const variantB: Variant = {
           </a>
         }
       >
+        <p class="no-content dim">
+          Aucun contenu n'est conservé : seules les métadonnées des appels le
+          sont.
+        </p>
         <Panel
           title="App × fournisseur"
           meta={<span class="mono dim">coût USD · appels · échecs</span>}
@@ -1475,7 +1485,7 @@ export const variantB: Variant = {
       <ProtoDocument
         frame={frame}
         title="Connexion"
-        stylesheet="variant-b.css"
+        stylesheet={STYLESHEETS[frame.variant] ?? "variant-b.css"}
         bodyClass="signin"
       >
         <main class="signin-box">
@@ -1498,4 +1508,11 @@ export const variantB: Variant = {
       </ProtoDocument>
     );
   },
+};
+
+/** E « Console claire »: B's structure, shortcuts and density, light theme. */
+export const variantE: Variant = {
+  ...variantB,
+  key: "E",
+  name: "Console claire",
 };

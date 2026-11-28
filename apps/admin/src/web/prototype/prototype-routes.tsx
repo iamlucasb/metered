@@ -28,14 +28,16 @@ import type {
   VariantKey,
 } from "./prototype-frame";
 import { variantA } from "./variant-a-sobre";
-import { variantB } from "./variant-b-console";
+import { variantB, variantE } from "./variant-b-console";
 import { variantC } from "./variant-c-finance";
 import { variantD } from "./variant-d-cartes";
+import { variantF } from "./variant-f-epuree";
 
 // PROTOTYPE, throwaway (branch prototype/admin-styles, never merged).
 // Question: « Quel style et quelle structure pour l'admin de metered ? »
-// Plan: four variants of every admin screen (A Sobre, B Console, C Finance,
-// D Cartes), switchable via `?variant=` on the admin's own routes, with a
+// Plan: variants of every admin screen (A Sobre, B Console, C Finance,
+// D Cartes; then, B having been chosen, E Console claire and F Console
+// épurée), switchable via `?variant=` on the admin's own routes, with a
 // floating bar and the arrow keys; the clients screens are prototype-only
 // routes with stub data. On only with METERED_PROTOTYPE=1, never when
 // NODE_ENV is production. Run: `bun run prototype`.
@@ -45,6 +47,8 @@ export const VARIANTS: Record<VariantKey, Variant> = {
   B: variantB,
   C: variantC,
   D: variantD,
+  E: variantE,
+  F: variantF,
 };
 
 export function prototypeEnabled(): boolean {
@@ -192,6 +196,9 @@ const STATIC_FILES = [
   "variant-b.css",
   "variant-c.css",
   "variant-d.css",
+  "variant-e.css",
+  "variant-f.css",
+  "theme.js",
 ];
 
 function monthOfQuery(c: Context): string {

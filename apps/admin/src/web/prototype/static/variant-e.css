@@ -1,0 +1,107 @@
+/* PROTOTYPE, throwaway. Variant E « Console claire »: B's console, light theme. */
+
+@import url("/static/proto/variant-b.css");
+
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --panel-2: #f2f4f7;
+  --line: #e3e7ec;
+  --line-2: #cfd6de;
+  --ink: #26303b;
+  --bright: #0f151c;
+  --dim: #66727f;
+  --accent: #2d5bd2;
+  --ok: #12855a;
+  --warn: #a4650a;
+  --error: #c43a30;
+  --info: #1d72b0;
+  color-scheme: light;
+}
+
+.console {
+  background: linear-gradient(to right, #eef1f4 236px, transparent 236px);
+}
+
+.side {
+  background: #eef1f4;
+}
+
+.side nav a:hover,
+.search {
+  background: #ffffff;
+}
+
+.side nav a[aria-current="page"] {
+  background: #ffffff;
+  box-shadow:
+    inset 2px 0 0 var(--ok),
+    0 1px 2px rgba(15, 21, 28, 0.06);
+}
+
+.bar {
+  background: rgba(245, 246, 248, 0.94);
+}
+
+.grid tbody tr:hover td,
+.log li:hover {
+  background: #f6f8fb;
+}
+
+.log li {
+  border-bottom-color: #eef1f4;
+}
+
+.grid tr[aria-current="true"] td {
+  background: rgba(45, 91, 210, 0.07);
+}
+
+.btn.primary {
+  color: #ffffff;
+}
+
+.btn.primary kbd {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.once-key,
+.ref-search input,
+.signin input {
+  background: #f6f8fa;
+}
+
+.palette-backdrop {
+  background: rgba(30, 38, 50, 0.32);
+}
+
+.palette {
+  box-shadow: 0 30px 80px rgba(15, 21, 28, 0.25);
+}
+
+.chip-ok {
+  background: rgba(18, 133, 90, 0.08);
+}
+
+.chip-warn {
+  background: rgba(164, 101, 10, 0.08);
+}
+
+.chip-error {
+  background: rgba(196, 58, 48, 0.08);
+}
+
+.chip-info {
+  background: rgba(29, 114, 176, 0.08);
+}
+
+.meter rect.meter-track {
+  fill: #e9edf2;
+}
+
+@media (max-width: 1200px) {
+  .console {
+    background: linear-gradient(to right, #eef1f4 200px, transparent 200px);
+  }
+}

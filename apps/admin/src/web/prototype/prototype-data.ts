@@ -138,7 +138,7 @@ const CLIENT_BASE = [
     slug: "atelier-nord",
     name: "Atelier Nord",
     contact: "facturation@atelier-nord.example",
-    since: "2030-01-04",
+    since: "2030-01-02",
     multiple: 4,
     creditPriceCents: 20,
   },
@@ -146,7 +146,7 @@ const CLIENT_BASE = [
     slug: "cabinet-rive",
     name: "Cabinet Rive",
     contact: "compta@cabinet-rive.example",
-    since: "2030-01-09",
+    since: "2030-01-02",
     multiple: 3,
     creditPriceCents: 25,
   },
@@ -154,7 +154,7 @@ const CLIENT_BASE = [
     slug: "studio-lumen",
     name: "Studio Lumen",
     contact: "admin@studio-lumen.example",
-    since: "2030-01-21",
+    since: "2030-01-02",
     multiple: 5,
     creditPriceCents: 30,
   },
@@ -180,7 +180,7 @@ const INVOICE_SEEDS: readonly InvoiceSeed[] = [
   {
     client: "atelier-nord",
     number: "F-2030-001",
-    issuedOn: "2030-01-05",
+    issuedOn: "2030-01-02",
     credits: 3000,
     paidOn: "2030-01-12",
     reminders: [],
@@ -188,7 +188,7 @@ const INVOICE_SEEDS: readonly InvoiceSeed[] = [
   {
     client: "cabinet-rive",
     number: "F-2030-002",
-    issuedOn: "2030-01-10",
+    issuedOn: "2030-01-02",
     credits: 1000,
     paidOn: "2030-01-24",
     reminders: [],
@@ -196,7 +196,7 @@ const INVOICE_SEEDS: readonly InvoiceSeed[] = [
   {
     client: "studio-lumen",
     number: "F-2030-003",
-    issuedOn: "2030-01-22",
+    issuedOn: "2030-01-02",
     credits: 500,
     paidOn: "2030-02-03",
     reminders: [],
@@ -229,7 +229,7 @@ const INVOICE_SEEDS: readonly InvoiceSeed[] = [
     client: "atelier-nord",
     number: "F-2030-007",
     issuedOn: "2030-05-06",
-    credits: 5000,
+    credits: 5500,
     paidOn: "2030-05-15",
     reminders: [],
   },
@@ -446,17 +446,31 @@ export function copiesOf(app: string, month: string): ProtoCopy[] {
   const appIndex = PROTO_APPS.findIndex((candidate) => candidate.app === app);
   const count = PROTO_APPS[appIndex]?.copies[index] ?? 0;
   const random = prng(7000 + appIndex * 97 + index * 13);
-  const start = Date.parse(`${month}-01T07:00:00Z`);
-  const end =
-    month === CURRENT_MONTH
-      ? PROTOTYPE_NOW - 3_600_000
-      : Date.parse(`${month}-28T19:00:00Z`);
+  const days = dayWeights(month);
+  const totalWeight = days.reduce((sum, day) => sum + day.weight, 0);
   const copies: ProtoCopy[] = [];
+  let dayIndex = 0;
+  let before = 0;
   for (let i = 0; i < count; i += 1) {
     const attempts = random() < 0.06 ? 2 + Math.floor(random() * 2) : 1;
-    const perAttempt = Math.round(30_000 + random() * 32_000);
+    // A few copies cost far more than the others: long documents.
+    const perAttempt =
+      random() < 0.006
+        ? Math.round(180_000 + random() * 240_000)
+        : Math.round(30_000 + random() * 32_000);
     const failedCalls = attempts > 1 ? attempts - 1 : random() < 0.02 ? 1 : 0;
-    const first = start + Math.floor(((end - start) * i) / Math.max(count, 1));
+    // Copies spread over the days by weight: fewer on weekends.
+    const position = ((i + 0.5) / count) * totalWeight;
+    while (
+      dayIndex < days.length - 1 &&
+      before + (days[dayIndex]?.weight ?? 0) < position
+    ) {
+      before += days[dayIndex]?.weight ?? 0;
+      dayIndex += 1;
+    }
+    const day = days[dayIndex] ?? { start: 0, span: 0, weight: 1 };
+    const within = (position - before) / day.weight;
+    const first = day.start + Math.floor(day.span * Math.min(within, 0.999));
     const last = first + attempts * 95_000;
     copies.push({
       copyRef:
@@ -475,6 +489,38 @@ export function copiesOf(app: string, month: string): ProtoCopy[] {
   copies.reverse();
   copiesCache.set(key, copies);
   return copies;
+}
+
+function daysIn(month: string): number {
+  const [year = 0, m = 0] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, m, 0)).getUTCDate();
+}
+
+/** The days of a month so far: their start, working span and weight. */
+function dayWeights(
+  month: string,
+): { start: number; span: number; weight: number }[] {
+  const random = prng(500 + monthIndex(month));
+  const last =
+    month === CURRENT_MONTH
+      ? new Date(PROTOTYPE_NOW).getUTCDate()
+      : daysIn(month);
+  const days = [];
+  for (let d = 1; d <= last; d += 1) {
+    const start = Date.parse(
+      `${month}-${String(d).padStart(2, "0")}T07:00:00Z`,
+    );
+    const weekday = new Date(start).getUTCDay();
+    const weekend = weekday === 0 || weekday === 6;
+    const today = month === CURRENT_MONTH && d === last;
+    const span = today ? PROTOTYPE_NOW - 3_600_000 - start : 13 * 3_600_000;
+    const holiday = month === "2030-01" && d === 1;
+    const weight =
+      (holiday ? 0 : weekend ? 0.18 : 0.8 + random() * 0.4) *
+      (today ? span / (13 * 3_600_000) : 1);
+    days.push({ start, span, weight });
+  }
+  return days;
 }
 
 function allCopies(month?: string): ProtoCopy[] {
@@ -698,31 +744,31 @@ const KEYS: readonly AppKeyListing[] = [
   {
     id: 1,
     app: "atelier-nord-prod",
-    createdAt: "2030-01-04T10:12:00Z",
+    createdAt: "2030-01-02T10:12:00Z",
     revokedAt: "2030-03-02T08:30:00Z",
   },
   {
     id: 2,
     app: "atelier-nord-preprod",
-    createdAt: "2030-01-04T10:14:00Z",
+    createdAt: "2030-01-02T10:14:00Z",
     revokedAt: null,
   },
   {
     id: 3,
     app: "cabinet-rive-prod",
-    createdAt: "2030-01-09T14:02:00Z",
+    createdAt: "2030-01-02T14:02:00Z",
     revokedAt: null,
   },
   {
     id: 4,
     app: "cabinet-rive-preprod",
-    createdAt: "2030-01-09T14:03:00Z",
+    createdAt: "2030-01-02T14:03:00Z",
     revokedAt: null,
   },
   {
     id: 5,
     app: "studio-lumen-prod",
-    createdAt: "2030-01-21T16:40:00Z",
+    createdAt: "2030-01-02T16:40:00Z",
     revokedAt: null,
   },
   {
@@ -775,14 +821,14 @@ export const PROTO_PASSKEYS: readonly PasskeyListing[] = [
   {
     id: 1,
     name: "Bitwarden",
-    createdAt: "2030-01-04T09:58:00Z",
+    createdAt: "2030-01-02T09:58:00Z",
     lastUsedAt: "2030-06-18T09:40:00Z",
     backedUp: true,
   },
   {
     id: 2,
     name: "Trousseau Apple",
-    createdAt: "2030-01-04T10:03:00Z",
+    createdAt: "2030-01-02T10:03:00Z",
     lastUsedAt: "2030-06-02T17:21:00Z",
     backedUp: true,
   },
@@ -841,46 +887,46 @@ export function seedAuditLog(
 ): void {
   const at = (iso: string) => setClock(Date.parse(iso));
   const entries: [string, AuditActor, string, AuditDetails][] = [
-    ["2030-01-04T09:55:00Z", "console", "setup.token_issued", {}],
+    ["2030-01-02T09:55:00Z", "console", "setup.token_issued", {}],
     [
-      "2030-01-04T09:58:00Z",
+      "2030-01-02T09:58:00Z",
       "operator",
       "setup.completed",
       { passkey: "Bitwarden" },
     ],
-    ["2030-01-04T10:03:00Z", "operator", "passkey.added", { passkeyId: 2 }],
+    ["2030-01-02T10:03:00Z", "operator", "passkey.added", { passkeyId: 2 }],
     [
-      "2030-01-04T10:12:00Z",
+      "2030-01-02T10:12:00Z",
       "operator",
       "app_key.created",
       { keyId: 1, app: "atelier-nord-prod" },
     ],
     [
-      "2030-01-04T10:14:00Z",
+      "2030-01-02T10:14:00Z",
       "operator",
       "app_key.created",
       { keyId: 2, app: "atelier-nord-preprod" },
     ],
     [
-      "2030-01-04T10:20:00Z",
+      "2030-01-02T10:20:00Z",
       "operator",
       "client.created",
       { client: "atelier-nord" },
     ],
     [
-      "2030-01-09T14:02:00Z",
+      "2030-01-02T14:02:00Z",
       "operator",
       "app_key.created",
       { keyId: 3, app: "cabinet-rive-prod" },
     ],
     [
-      "2030-01-09T14:03:00Z",
+      "2030-01-02T14:03:00Z",
       "operator",
       "app_key.created",
       { keyId: 4, app: "cabinet-rive-preprod" },
     ],
     [
-      "2030-01-21T16:40:00Z",
+      "2030-01-02T16:40:00Z",
       "operator",
       "app_key.created",
       { keyId: 5, app: "studio-lumen-prod" },
@@ -1044,4 +1090,139 @@ export function alertsOf(clients: readonly ClientSummary[]): ProtoAlert[] {
   });
   const order = { alert: 0, watch: 1, info: 2 };
   return alerts.sort((a, b) => order[a.level] - order[b.level]);
+}
+
+// Day by day and copy by copy: what the F variant's charts need. The
+// internal API has no such series yet; here they come from the stub copies,
+// scaled to the month's totals.
+
+export type UsageDay = {
+  readonly day: number;
+  readonly costMicroUsd: number;
+  readonly copies: number;
+  readonly failedCalls: number;
+  readonly callsWithoutPrice: number;
+};
+
+/** Integers that sum to `total`, in proportion to `weights`. */
+function apportion(total: number, weights: readonly number[]): number[] {
+  const sum = weights.reduce((s, w) => s + w, 0) || 1;
+  const raw = weights.map((w) => (w / sum) * total);
+  const floors = raw.map(Math.floor);
+  let left = total - floors.reduce((s, v) => s + v, 0);
+  const order = raw
+    .map((value, i) => ({ i, rest: value - Math.floor(value) }))
+    .sort((a, b) => b.rest - a.rest);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    floors[i] = (floors[i] ?? 0) + 1;
+    left -= 1;
+  }
+  return floors;
+}
+
+/** Usage per day of the month, so far. */
+export function usageDays(month: string): UsageDay[] {
+  const count = dayWeights(month).length;
+  const copies = Array<number>(count).fill(0);
+  const cost = Array<number>(count).fill(0);
+  for (const app of PROTO_APPS) {
+    for (const copy of copiesOf(app.app, month)) {
+      const d = Number(copy.firstCallAt.slice(8, 10)) - 1;
+      copies[d] = (copies[d] ?? 0) + 1;
+      cost[d] = (cost[d] ?? 0) + copy.costMicroUsd;
+    }
+  }
+  const rows = usageRows(month);
+  const totalCost = rows.reduce((s, r) => s + r.costMicroUsd, 0);
+  const totalFailed = rows.reduce((s, r) => s + r.failedCalls, 0);
+  const totalUnpriced = rows.reduce((s, r) => s + r.callsWithoutPrice, 0);
+  // An incident at a provider on the 11th: a third of the month's failures.
+  const failedWeights = copies.map((c, i) =>
+    i === 10 && month === CURRENT_MONTH ? c * 12 : c,
+  );
+  // The unpriced model appears on the 12th.
+  const unpricedWeights = copies.map((c, i) => (i >= 11 ? c : 0));
+  const failed = apportion(totalFailed, failedWeights);
+  const unpriced = apportion(totalUnpriced, unpricedWeights);
+  const costs = apportion(totalCost, cost);
+  return copies.map((c, i) => ({
+    day: i + 1,
+    costMicroUsd: costs[i] ?? 0,
+    copies: c,
+    failedCalls: failed[i] ?? 0,
+    callsWithoutPrice: unpriced[i] ?? 0,
+  }));
+}
+
+/** Every copy of the month, its cost and whether it stands out. */
+export function copyCosts(month: string): {
+  readonly copies: ProtoCopy[];
+  readonly meanMicroUsd: number;
+  /** Copies above this cost are flagged: three times the mean. */
+  readonly thresholdMicroUsd: number;
+} {
+  const copies = PROTO_APPS.flatMap((app) => copiesOf(app.app, month)).filter(
+    (copy) => copy.copyRef !== "internal",
+  );
+  const mean =
+    copies.reduce((s, c) => s + c.costMicroUsd, 0) / Math.max(copies.length, 1);
+  return {
+    copies,
+    meanMicroUsd: Math.round(mean),
+    thresholdMicroUsd: Math.round(mean * 3),
+  };
+}
+
+export type BalancePoint = { readonly day: string; readonly balance: number };
+
+/**
+ * A client's balance at the end of each day since January, in hundredths,
+ * and where it heads at the pace of the last 30 days.
+ */
+export function balanceHistory(slug: string): {
+  readonly points: BalancePoint[];
+  /** Credits per day over the last 30 days, in hundredths. */
+  readonly dailyPace: number;
+  /** The day the balance reaches zero at that pace, if it is positive. */
+  readonly zeroOn: string | null;
+  /** The day it went below zero, if it is negative. */
+  readonly negativeSince: string | null;
+} {
+  const client = clientBySlug(slug);
+  if (client === undefined) {
+    return { points: [], dailyPace: 0, zeroOn: null, negativeSince: null };
+  }
+  const deltas = new Map<string, number>();
+  const add = (day: string, value: number) =>
+    deltas.set(day, (deltas.get(day) ?? 0) + value);
+  for (const move of ledgerOf(slug)) {
+    if (move.kind !== "consumption") add(move.on, move.creditsHundredths);
+  }
+  const today = new Date(PROTOTYPE_NOW).toISOString().slice(0, 10);
+  const since = addDays(today, -30);
+  let last30 = 0;
+  for (const month of PROTOTYPE_MONTHS) {
+    for (const line of statementOf(client, month)) {
+      const day = line.copy.lastCallAt.slice(0, 10);
+      add(day, -line.creditsHundredths);
+      if (day > since) last30 += line.creditsHundredths;
+    }
+  }
+  const points: BalancePoint[] = [];
+  let balance = 0;
+  let negativeSince: string | null = null;
+  for (let day = "2030-01-01"; day <= today; day = addDays(day, 1)) {
+    const before = balance;
+    balance += deltas.get(day) ?? 0;
+    if (balance < 0 && before >= 0) negativeSince = day;
+    if (balance >= 0) negativeSince = null;
+    points.push({ day, balance });
+  }
+  const dailyPace = Math.round(last30 / 30);
+  const zeroOn =
+    balance > 0 && dailyPace > 0
+      ? addDays(today, Math.floor(balance / dailyPace))
+      : null;
+  return { points, dailyPace, zeroOn, negativeSince };
 }

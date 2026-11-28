@@ -33,6 +33,21 @@ document.addEventListener("keydown", (event) => {
     openPalette(false);
     return;
   }
+  if (
+    (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+    palette() &&
+    !palette().hidden
+  ) {
+    const links = [...palette().querySelectorAll("li:not([hidden]) a")];
+    const at = links.indexOf(document.activeElement);
+    const next =
+      event.key === "ArrowDown"
+        ? Math.min(at + 1, links.length - 1)
+        : Math.max(at - 1, 0);
+    links[next]?.focus();
+    event.preventDefault();
+    return;
+  }
   if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
     return;
   }

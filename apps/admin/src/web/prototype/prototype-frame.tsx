@@ -22,13 +22,15 @@ import type {
 // every variant of the admin receives, the floating variant switcher, and
 // small formatting helpers. Each variant owns its whole layout.
 
-export const VARIANT_KEYS = ["A", "B", "C", "D"] as const;
+export const VARIANT_KEYS = ["A", "B", "C", "D", "E", "F"] as const;
 export type VariantKey = (typeof VARIANT_KEYS)[number];
 export const VARIANT_NAMES: Record<VariantKey, string> = {
   A: "Sobre",
   B: "Console",
   C: "Finance",
   D: "Cartes",
+  E: "Console claire",
+  F: "Console épurée",
 };
 
 export type Frame = {
@@ -135,10 +137,18 @@ export function href(
 }
 
 /** The `<head>` of a variant: its own stylesheet, the switcher's assets. */
-export function ProtoHead(props: { title: string; stylesheet: string }) {
+export function ProtoHead(props: {
+  title: string;
+  stylesheet: string;
+  /** A blocking script run before the page paints (variant F's theme). */
+  headScript?: string | undefined;
+}) {
   return (
     <head>
       <meta charset="utf-8" />
+      {props.headScript !== undefined && (
+        <script src={`/static/proto/${props.headScript}`} />
+      )}
       <meta name="viewport" content="width=device-width, initial-scale=1" />
       <meta name="referrer" content="same-origin" />
       <title>{`${props.title} · metered (prototype)`}</title>
@@ -331,11 +341,16 @@ export function ProtoDocument(props: {
   title: string;
   stylesheet: string;
   bodyClass?: string;
+  headScript?: string;
   children?: Child;
 }) {
   return (
     <html lang="fr">
-      <ProtoHead title={props.title} stylesheet={props.stylesheet} />
+      <ProtoHead
+        title={props.title}
+        stylesheet={props.stylesheet}
+        headScript={props.headScript}
+      />
       <body class={props.bodyClass}>
         {props.children}
         <Switcher frame={props.frame} />
