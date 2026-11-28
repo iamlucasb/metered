@@ -1,5 +1,6 @@
 import { type Provider, readUsageRefs } from "@metered/protocol";
 import { Hono } from "hono";
+import { refusalBeforeBody, refusalOfBody } from "./call-checks";
 import type { Config } from "./config";
 import { NO_USAGE, type Pricer } from "./pricing";
 import type { CallOutcome, Store, UsageRecord } from "./store";
@@ -183,6 +184,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         `The gateway has no credentials for ${match.provider}.`,
       );
     }
+    const call = match.call;
+    const early = refusalBeforeBody(call, url.search, request.headers);
+    if (early !== null) return refused(400, early.type, early.message);
     let body: Uint8Array | null;
     try {
       body = await readBody(request, config.maxBodyBytes);
@@ -195,6 +199,10 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         "request_too_large",
         `The request is larger than ${config.maxBodyBytes} bytes.`,
       );
+    }
+    const bodyRefusal = refusalOfBody(call, body);
+    if (bodyRefusal !== null) {
+      return refused(400, bodyRefusal.type, bodyRefusal.message);
     }
     const inFlight = callsInFlight.get(owner.keyId) ?? 0;
     if (inFlight >= config.maxConcurrentCallsPerKey) {
@@ -211,7 +219,6 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       else callsInFlight.set(owner.keyId, count);
     };
 
-    const call = match.call;
     const started = performance.now();
     const abort = new AbortController();
     let timedOut = false;

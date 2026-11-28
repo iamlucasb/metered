@@ -392,11 +392,13 @@ describe("Gemini on Vertex AI", () => {
     });
   });
 
-  it("drops an API key put in the query", async () => {
-    gateway.provider.respond = () =>
-      jsonResponse("gemini-generate-content.json");
-    await gateway.post(`${path}?key=${gateway.key}`, { headers: REFS });
-    expect(gateway.provider.received[0]?.path).not.toContain("key=");
+  it("refuses an API key put in the query, without logging it", async () => {
+    const response = await gateway.post(`${path}?key=${gateway.key}`, {
+      headers: REFS,
+    });
+    expect(response.status).toBe(400);
+    expect(gateway.provider.received).toHaveLength(0);
+    expect(JSON.stringify(gateway.logs)).not.toContain(gateway.key);
   });
 
   it("refuses a model name that could change the address", async () => {
@@ -602,6 +604,201 @@ describe("limits", () => {
     expect(second.status).toBe(429);
     release();
     expect((await first).status).toBe(200);
+  });
+});
+
+describe("requests that would hide the usage or be billed apart", () => {
+  const gemini =
+    "/genai/v1beta/models/example-gemini-vision-model:generateContent";
+  const geminiStream =
+    "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent";
+
+  async function expectRefused(response: Response, type: string) {
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { type } });
+    expect(gateway.provider.received).toHaveLength(0);
+    expect(gateway.store.usageRecords()).toHaveLength(0);
+  }
+
+  it.each([
+    ["/openai/responses?fields=output"],
+    ["/openai/embeddings?alt=proto"],
+    ["/v1/ocr?prettyPrint=false"],
+    [`${gemini}?$fields=candidates`],
+    [`${gemini}?fields=candidates`],
+    [`${gemini}?alt=proto`],
+    [`${gemini}?alt=sse`],
+    [`${geminiStream}?alt=json`],
+    [`${geminiStream}?alt=sse&$alt=json`],
+    [`${geminiStream}?alt=sse&alt=proto`],
+    [`${geminiStream}?alt=sse&quotaUser=other`],
+    [`${gemini}?key=mtr_${"k".repeat(43)}`],
+  ])("refuses the query of %s with 400, forwarding nothing", async (path) => {
+    await expectRefused(
+      await gateway.post(path, { headers: REFS }),
+      "unsupported_query",
+    );
+  });
+
+  it("refuses a field mask header, which strips the usage from the response", async () => {
+    await expectRefused(
+      await gateway.post(gemini, {
+        auth: "goog",
+        headers: { ...REFS, "X-Goog-FieldMask": "candidates" },
+      }),
+      "unsupported_header",
+    );
+  });
+
+  it("refuses an OpenAI call run in the background, metered nowhere", async () => {
+    await expectRefused(
+      await gateway.post("/openai/responses", {
+        headers: REFS,
+        body: JSON.stringify({
+          model: "example-openai-text-model",
+          background: true,
+          store: true,
+          input: "synthetic",
+        }),
+      }),
+      "unsupported_option",
+    );
+  });
+
+  it.each([
+    [{ type: "web_search" }],
+    [{ type: "web_search_preview" }],
+    [{ type: "file_search", vector_store_ids: ["vs_example"] }],
+    [{ type: "code_interpreter", container: { type: "auto" } }],
+    [{ type: "image_generation" }],
+    [{ type: "mcp", server_label: "example" }],
+  ])(
+    "refuses the OpenAI hosted tool %j, billed apart and not priced",
+    async (tool) => {
+      await expectRefused(
+        await gateway.post("/openai/responses", {
+          headers: REFS,
+          body: JSON.stringify({
+            model: "example-openai-text-model",
+            tools: [{ type: "function", name: "lookup", parameters: {} }, tool],
+            input: "synthetic",
+          }),
+        }),
+        "unsupported_tool",
+      );
+    },
+  );
+
+  it.each([
+    [{ background: "yes" }],
+    [{ service_tier: "priority" }],
+    [{ service_tier: "flex" }],
+    [{ prompt: { id: "pmpt_example" } }],
+  ])("refuses the OpenAI option %j, run or priced apart", async (option) => {
+    await expectRefused(
+      await gateway.post("/openai/responses", {
+        headers: REFS,
+        body: JSON.stringify({
+          model: "example-openai-text-model",
+          input: "synthetic",
+          ...option,
+        }),
+      }),
+      "unsupported_option",
+    );
+  });
+
+  it.each<[string, { body: string; headers?: Record<string, string> }]>([
+    ["not JSON", { body: "model=example" }],
+    ["a JSON array", { body: "[]" }],
+    [
+      "sent as another type",
+      { body: "{}", headers: { "content-type": "application/x-protobuf" } },
+    ],
+  ])("refuses a body %s", async (_case, init) => {
+    const response = await gateway.post("/openai/embeddings", {
+      ...init,
+      headers: { ...REFS, ...init.headers },
+    });
+    expect(response.status).toBe(400);
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it.each([
+    [{ googleSearch: {} }],
+    [{ googleSearchRetrieval: {} }],
+    [{ enterpriseWebSearch: {} }],
+    [{ googleMaps: {} }],
+    [{ retrieval: { vertexAiSearch: { datastore: "example" } } }],
+  ])(
+    "refuses the Gemini tool %j, billed apart and not priced",
+    async (tool) => {
+      await expectRefused(
+        await gateway.post(gemini, {
+          auth: "goog",
+          headers: REFS,
+          body: JSON.stringify({ contents: [], tools: [tool] }),
+        }),
+        "unsupported_tool",
+      );
+    },
+  );
+
+  it.each([["document_annotation_format"], ["bbox_annotation_format"]])(
+    "refuses a Mistral OCR call with %s, priced apart",
+    async (field) => {
+      await expectRefused(
+        await gateway.post("/v1/ocr", {
+          headers: REFS,
+          body: JSON.stringify({
+            model: "example-mistral-ocr-model",
+            document: {
+              type: "image_url",
+              image_url: "data:image/png;base64,",
+            },
+            [field]: { type: "json_schema" },
+          }),
+        }),
+        "unsupported_option",
+      );
+    },
+  );
+
+  it("relays what the client library sends: function tools, store false, reasoning, JSON schema", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: JSON.stringify({
+        model: "example-openai-text-model",
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        reasoning: { effort: "high", summary: "detailed" },
+        text: { format: { type: "json_schema", strict: true, name: "r" } },
+        tools: [{ type: "function", name: "lookup", parameters: {} }],
+        service_tier: "auto",
+        background: false,
+        input: "synthetic",
+      }),
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it("relays a Gemini stream asked as server-sent events, and Gemini function tools", async () => {
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("gemini-stream.sse"), {
+        size: 500,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const response = await gateway.post(`${geminiStream}?alt=sse`, {
+      auth: "goog",
+      headers: REFS,
+      body: JSON.stringify({
+        contents: [],
+        tools: [{ functionDeclarations: [{ name: "lookup" }] }],
+      }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
   });
 });
 
