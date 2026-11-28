@@ -81,6 +81,11 @@ _Avoid_: Copy id
 An opaque random identifier of an attempt, chosen by the consuming app.
 _Avoid_: Attempt id, retry id
 
+**Internal ref**:
+The reserved ref a call is metered under when it carries no copy ref and no
+attempt ref, because it belongs to no copy.
+_Avoid_: Default ref, system ref
+
 **Usage record**:
 What the gateway keeps about one call: time, app, refs, provider, model,
 counters, cost, price list version and status, and never any content.

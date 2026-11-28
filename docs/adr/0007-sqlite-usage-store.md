@@ -17,6 +17,10 @@ instead of two.
 
 ## Consequences
 
+- A failed write never fails the call: the response still reaches the app,
+  and the gateway logs the record's metadata (never content) as a "usage
+  record not written" line, so it can be re-entered from the logs.
+
 - The data volume is the only writable path of the gateway container; the
   rest of its file system is read-only.
 - Backing up the gateway means backing up that file consistently (SQLite

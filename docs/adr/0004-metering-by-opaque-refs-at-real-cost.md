@@ -8,9 +8,9 @@ A consuming app bills its own client per copy, at the real AI cost of the
 copy's **last attempt**: earlier failed or retried attempts are the
 operator's cost, not the client's. So the gateway meters each call against
 two opaque refs the app sends in headers, `X-Copy-Ref` and `X-Attempt-Ref`,
-and prices it with the price list of `@iamlucasb/ai-run-core`, the same one
-the consuming app uses to measure its own cost today. A compromised app can
-then declare an attempt billable, but never invent its amount.
+and prices it with its own versioned price list (ADR 0011), which the
+consuming app can read too. A compromised app can then declare an attempt
+billable, but never invent its amount.
 
 Rules that follow:
 
@@ -21,9 +21,9 @@ Rules that follow:
   cache writes, output) and units (OCR pages) come from the provider's
   response; the cost is computed with the price list version in force, and
   every usage record keeps that version so a cost can be recomputed.
-- **The price list is instance configuration.** The schema comes from
-  `ai-run-core`; the prices themselves are loaded at start from the
-  operator's configuration, never committed here.
+- **The price list is instance configuration.** The schema is in
+  `packages/protocol`; the prices themselves are loaded at start from the
+  operator's file, never committed here (ADR 0011).
 - **Integers only.** Costs are stored in integer micro-units of the price
   list currency (USD today). Credits, computed later by the admin, are
   integer hundredths of a credit: `credits = cost / cost_per_credit`, rounded
@@ -36,20 +36,16 @@ Rules that follow:
 
 ## Open questions
 
-- **Currency.** Providers bill in USD; client statements are in another
-  currency. Which exchange rate (fixed, monthly, or the provider invoice's)?
-- **Rounding.** Proposed: nearest hundredth, half up, computed in integers.
-  Not confirmed.
+- **Currency.** The gateway records costs in USD micro-dollars (ADR 0011);
+  client statements are in another currency. Which exchange rate the admin
+  uses (fixed, monthly, or the provider invoice's) is not set.
+- **Rounding of credits.** Proposed: nearest hundredth, half up, computed in
+  integers. Not confirmed. (The rounding of costs is set: nearest
+  micro-dollar, half up, ADR 0011.)
 - **Resumed work.** When a retry reuses results of an earlier attempt (OCR
   pages already read), do those count toward the copy or stay the
   operator's cost?
-- **Calls without a copy.** Calls not tied to a copy (for example preparing
-  reference material) carry an internal usage ref instead; its exact form
-  is not set.
-- **Missing or malformed refs.** What the gateway does with a call that
-  carries no ref, or a ref outside an expected format (refuse it, or record
-  it unattributed), and what that format is, are not set.
-- **Depending on `ai-run-core`.** The package is private and published to a
-  restricted registry, while this repository is public: CI and contributors
-  cannot install it. Publish it (or its price list schema) publicly, or copy
-  the schema into `packages/protocol`?
+
+Settled in phase 1: the ref format, calls without a copy and missing or
+malformed refs (ADR 0012); the price list schema, now in
+`packages/protocol` (ADR 0011).

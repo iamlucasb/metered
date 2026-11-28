@@ -32,8 +32,9 @@ port, and this ADR is revisited.
 
 ## Open questions
 
-- **Where keys live before the admin exists.** Keys (as hashes), their
-  routes and caps are managed from the admin later; how they are provisioned
-  in phase 1 is not set.
 - **Cap semantics.** The unit and window of the safety cap (amount per day,
-  per month) are not set.
+  per month) are not set. Phase 1 enforces neither the cap nor the routes
+  per key, only a ceiling on concurrent calls per key (ADR 0014).
+
+Settled in phase 1: keys are provisioned with a command on the gateway's
+store before the admin exists (ADR 0014).
