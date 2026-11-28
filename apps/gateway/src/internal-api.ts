@@ -1,18 +1,24 @@
 import {
   type AppKeyListing,
   type AppModelUsage,
+  type AppSigningKeyListing,
+  type ConsumptionReportPage,
   type CopyUsageList,
+  consumptionDebitsSchema,
+  createSignedRequestVerifier,
+  creditBalancesSchema,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthSchema,
   type NewAppKey,
   newAppKeyRequestSchema,
+  newAppSigningKeyRequestSchema,
   type PriceList,
   refSearchSchema,
   type SignedRequestVerifier,
   type UsageMonth,
 } from "@metered/protocol";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
 import type { Store } from "./store";
 import { runUsageSummary } from "./usage-summary";
@@ -27,6 +33,12 @@ export type InternalApiDependencies = {
     | "usageMonths"
     | "monthUsageByApp"
     | "copyUsage"
+    | "addAppSigningKey"
+    | "listAppSigningKeys"
+    | "revokeAppSigningKey"
+    | "consumptionReports"
+    | "recordConsumptionDebits"
+    | "replaceCreditBalances"
   >;
   readonly priceList: PriceList;
   /** Checks the admin's signature on each request (ADR 0015). */
@@ -41,6 +53,28 @@ export type InternalApi = Hono<{ Variables: { body: Uint8Array } }>;
 
 /** The most copies one list returns. */
 const COPY_LIST_LIMIT = 200;
+
+/** The most consumption reports one page holds. */
+const REPORT_PAGE_LIMIT = 500;
+
+/** The signed body of a request, as JSON; undefined when it is not. */
+function jsonBody(c: Context<{ Variables: { body: Uint8Array } }>): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(c.get("body")));
+  } catch {
+    return undefined;
+  }
+}
+
+/** An Ed25519 public key in base64url SPKI DER. */
+function isEd25519PublicKey(publicKey: string): boolean {
+  try {
+    createSignedRequestVerifier(publicKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function apiError(
   status: 400 | 401 | 404 | 429,
@@ -154,13 +188,7 @@ export function createInternalApi(
   );
 
   app.post(INTERNAL_API_PATHS.appKeys, (c) => {
-    let value: unknown;
-    try {
-      value = JSON.parse(new TextDecoder().decode(c.get("body")));
-    } catch {
-      value = undefined;
-    }
-    const parsed = newAppKeyRequestSchema.safeParse(value);
+    const parsed = newAppKeyRequestSchema.safeParse(jsonBody(c));
     if (!parsed.success) {
       return apiError(
         400,
@@ -181,6 +209,88 @@ export function createInternalApi(
   });
 
   app.get(INTERNAL_API_PATHS.priceList, (c) => c.json<PriceList>(priceList));
+
+  app.get(INTERNAL_API_PATHS.consumptionReports, (c) => {
+    const after = Number(c.req.query("after") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(REPORT_PAGE_LIMIT));
+    if (
+      !Number.isSafeInteger(after) ||
+      after < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1
+    ) {
+      return apiError(
+        400,
+        "invalid_cursor",
+        "after and limit are whole numbers.",
+      );
+    }
+    return c.json<ConsumptionReportPage>(
+      store.consumptionReports({
+        after,
+        limit: Math.min(limit, REPORT_PAGE_LIMIT),
+      }),
+    );
+  });
+
+  app.post(INTERNAL_API_PATHS.consumptionDebits, (c) => {
+    const parsed = consumptionDebitsSchema.safeParse(jsonBody(c));
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_debits",
+        "Debits do not follow the schema.",
+      );
+    }
+    return c.json({
+      recorded: store.recordConsumptionDebits(parsed.data.debits),
+    });
+  });
+
+  app.post(INTERNAL_API_PATHS.creditBalances, (c) => {
+    const parsed = creditBalancesSchema.safeParse(jsonBody(c));
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_balances",
+        "Balances do not follow the schema.",
+      );
+    }
+    store.replaceCreditBalances(parsed.data);
+    return c.json({ apps: parsed.data.balances.length });
+  });
+
+  app.get(INTERNAL_API_PATHS.appSigningKeys, (c) =>
+    c.json<AppSigningKeyListing[]>(store.listAppSigningKeys()),
+  );
+
+  app.post(INTERNAL_API_PATHS.appSigningKeys, (c) => {
+    const parsed = newAppSigningKeyRequestSchema.safeParse(jsonBody(c));
+    if (!parsed.success || !isEd25519PublicKey(parsed.data.publicKey)) {
+      return apiError(
+        400,
+        "invalid_signing_key",
+        "An app name and an Ed25519 public key (base64url SPKI) are needed.",
+      );
+    }
+    const { id } = store.addAppSigningKey(
+      parsed.data.app,
+      parsed.data.publicKey,
+    );
+    return c.json({ id, app: parsed.data.app }, 201);
+  });
+
+  app.post("/v1/app-signing-keys/:id/revoke", (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id) || !store.revokeAppSigningKey(id)) {
+      return apiError(
+        404,
+        "unknown_signing_key",
+        "No active signing key with this id.",
+      );
+    }
+    return c.json({ id, revoked: true });
+  });
 
   app.all("*", () =>
     apiError(404, "unknown_route", "No such route on the internal API."),

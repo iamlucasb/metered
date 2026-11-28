@@ -2,8 +2,16 @@ import { Database } from "bun:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
   AppModelUsage,
+  AppSigningKeyListing,
+  ConsumptionDebits,
+  ConsumptionReceipt,
+  ConsumptionReport,
+  ConsumptionReportPage,
   CopyUsageList,
+  CreditBalance,
+  CreditBalances,
   Provider,
+  Statement,
   UsageMonth,
 } from "@metered/protocol";
 import type { Usage } from "./pricing";
@@ -65,6 +73,19 @@ export type MonthUsage = {
   readonly priceListVersions: string[];
 };
 
+/** What recording a consumption report did (ADR 0019). */
+export type ConsumptionReportResult =
+  /** A new report, or the same one again (`replayed`): its receipt. */
+  | {
+      readonly kind: "recorded";
+      readonly replayed: boolean;
+      readonly receipt: ConsumptionReceipt;
+      readonly costMicroUsd: number;
+      readonly calls: number;
+    }
+  /** The copy was reported already, with another attempt or time. */
+  | { readonly kind: "conflict" };
+
 /**
  * The gateway's SQLite file (ADR 0007): the app keys, as hashes, and the
  * usage records. Several processes may open it (the gateway and the key
@@ -96,6 +117,36 @@ export type Store = {
     readonly ref?: string;
     readonly limit: number;
   }): CopyUsageList;
+  /** A consuming app's Ed25519 public key (base64url SPKI). */
+  addAppSigningKey(app: string, publicKey: string): { readonly id: number };
+  listAppSigningKeys(): AppSigningKeyListing[];
+  /** False when no active signing key has this id. */
+  revokeAppSigningKey(id: number): boolean;
+  /** The active public keys of an app: two during a rotation. */
+  appSigningKeys(app: string): string[];
+  /**
+   * Records that `app` finished a copy, once per copy ref: the cost of the
+   * reported attempt's calls is summed now and kept. The same report again
+   * gives the same receipt; another attempt or time for the copy, a conflict.
+   */
+  recordConsumptionReport(
+    app: string,
+    report: ConsumptionReport,
+    reportedAt: string,
+  ): ConsumptionReportResult;
+  /** The reports after id `after`, oldest first, at most `limit`. */
+  consumptionReports(page: {
+    readonly after: number;
+    readonly limit: number;
+  }): ConsumptionReportPage;
+  /** What the admin debited per report; returns how many reports it knew. */
+  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): number;
+  /** The admin's balances, replacing every earlier one. */
+  replaceCreditBalances(balances: CreditBalances): void;
+  /** An app's last balance from the admin, or null if it never sent one. */
+  creditBalance(app: string): CreditBalance | null;
+  /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
+  statement(app: string, month: string): Statement;
   close(): void;
 };
 
@@ -138,7 +189,50 @@ CREATE TABLE IF NOT EXISTS usage_records (
 CREATE INDEX IF NOT EXISTS usage_records_by_attempt
   ON usage_records (copy_ref, attempt_ref);
 CREATE INDEX IF NOT EXISTS usage_records_by_time ON usage_records (at);
+CREATE TABLE IF NOT EXISTS app_signing_keys (
+  id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS consumption_reports (
+  id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL,
+  copy_ref TEXT NOT NULL,
+  attempt_ref TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  reported_at TEXT NOT NULL,
+  cost_micro_usd INTEGER NOT NULL,
+  calls INTEGER NOT NULL,
+  calls_without_price INTEGER NOT NULL,
+  debited_hundredths INTEGER,
+  refunded INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (app, copy_ref)
+) STRICT;
+CREATE INDEX IF NOT EXISTS consumption_reports_by_time
+  ON consumption_reports (app, reported_at);
+CREATE TABLE IF NOT EXISTS credit_balances (
+  app TEXT PRIMARY KEY,
+  balance_hundredths INTEGER NOT NULL,
+  low_balance_threshold_hundredths INTEGER NOT NULL,
+  as_of TEXT NOT NULL
+) STRICT;
 `;
+
+type ReportRow = {
+  id: number;
+  app: string;
+  copy_ref: string;
+  attempt_ref: string;
+  finished_at: string;
+  reported_at: string;
+  cost_micro_usd: number;
+  calls: number;
+  calls_without_price: number;
+  debited_hundredths: number | null;
+  refunded: number;
+};
 
 /** The totals every usage view shows; a failed call is not a completed 2xx or 3xx. */
 const CALL_TOTALS = `COUNT(*) AS calls,
@@ -207,6 +301,110 @@ export function openStore(path: string): Store {
        $cached_input_tokens, $cache_write_tokens, $output_tokens, $units,
        $cost_micro_usd, $price_list_version)`,
   );
+
+  const reportOf = db.query<ReportRow, [string, string]>(
+    "SELECT * FROM consumption_reports WHERE app = ? AND copy_ref = ?",
+  );
+  const attemptCost = db.query<
+    { calls: number; calls_without_price: number; cost_micro_usd: number },
+    [string, string, string]
+  >(
+    `SELECT COUNT(*) AS calls,
+       COALESCE(SUM(cost_micro_usd IS NULL), 0) AS calls_without_price,
+       COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd
+     FROM usage_records WHERE app = ? AND copy_ref = ? AND attempt_ref = ?`,
+  );
+  const insertReport = db.query(
+    `INSERT INTO consumption_reports (app, copy_ref, attempt_ref, finished_at,
+       reported_at, cost_micro_usd, calls, calls_without_price)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const receiptOf = (row: ReportRow): ConsumptionReceipt => ({
+    copyRef: row.copy_ref,
+    attemptRef: row.attempt_ref,
+    finishedAt: row.finished_at,
+    reportedAt: row.reported_at,
+  });
+  const recordReport = db.transaction(
+    (
+      app: string,
+      report: ConsumptionReport,
+      reportedAt: string,
+    ): ConsumptionReportResult => {
+      const finishedAt = new Date(report.finishedAt).toISOString();
+      const known = reportOf.get(app, report.copyRef);
+      if (known !== null) {
+        if (
+          known.attempt_ref !== report.attemptRef ||
+          known.finished_at !== finishedAt
+        ) {
+          return { kind: "conflict" };
+        }
+        return {
+          kind: "recorded",
+          replayed: true,
+          receipt: receiptOf(known),
+          costMicroUsd: known.cost_micro_usd,
+          calls: known.calls,
+        };
+      }
+      const cost = attemptCost.get(app, report.copyRef, report.attemptRef);
+      insertReport.run(
+        app,
+        report.copyRef,
+        report.attemptRef,
+        finishedAt,
+        reportedAt,
+        cost?.cost_micro_usd ?? 0,
+        cost?.calls ?? 0,
+        cost?.calls_without_price ?? 0,
+      );
+      return {
+        kind: "recorded",
+        replayed: false,
+        receipt: {
+          copyRef: report.copyRef,
+          attemptRef: report.attemptRef,
+          finishedAt,
+          reportedAt,
+        },
+        costMicroUsd: cost?.cost_micro_usd ?? 0,
+        calls: cost?.calls ?? 0,
+      };
+    },
+  );
+  const setDebit = db.query(
+    `UPDATE consumption_reports SET debited_hundredths = ?, refunded = ?
+     WHERE id = ?`,
+  );
+  const recordDebits = db.transaction(
+    (debits: ConsumptionDebits["debits"]): number => {
+      let known = 0;
+      for (const debit of debits) {
+        known += setDebit.run(
+          debit.debitedHundredths,
+          debit.refunded ? 1 : 0,
+          debit.reportId,
+        ).changes;
+      }
+      return known;
+    },
+  );
+  const insertBalance = db.query(
+    `INSERT INTO credit_balances (app, balance_hundredths,
+       low_balance_threshold_hundredths, as_of) VALUES (?, ?, ?, ?)`,
+  );
+  const replaceBalances = db.transaction((balances: CreditBalances) => {
+    db.run("DELETE FROM credit_balances");
+    for (const balance of balances.balances) {
+      insertBalance.run(
+        balance.app,
+        balance.balanceHundredths,
+        balance.lowBalanceThresholdHundredths,
+        balances.asOf,
+      );
+    }
+  });
 
   return {
     addAppKey(app) {
@@ -433,6 +631,133 @@ export function openStore(path: string): Store {
           lastCallAt: row.last_call_at,
         })),
         truncated: rows.length > limit,
+      };
+    },
+    addAppSigningKey(app, publicKey) {
+      const row = db
+        .query<{ id: number }, [string, string, string]>(
+          `INSERT INTO app_signing_keys (app, public_key, created_at)
+           VALUES (?, ?, ?) RETURNING id`,
+        )
+        .get(app, publicKey, new Date().toISOString());
+      if (row === null) throw new Error("the signing key was not stored");
+      return { id: row.id };
+    },
+    listAppSigningKeys() {
+      return db
+        .query<
+          {
+            id: number;
+            app: string;
+            public_key: string;
+            created_at: string;
+            revoked_at: string | null;
+          },
+          []
+        >("SELECT * FROM app_signing_keys ORDER BY id")
+        .all()
+        .map((row) => ({
+          id: row.id,
+          app: row.app,
+          publicKey: row.public_key,
+          createdAt: row.created_at,
+          revokedAt: row.revoked_at,
+        }));
+    },
+    revokeAppSigningKey(id) {
+      return (
+        db
+          .query(
+            "UPDATE app_signing_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+          )
+          .run(new Date().toISOString(), id).changes === 1
+      );
+    },
+    appSigningKeys(app) {
+      return db
+        .query<{ public_key: string }, [string]>(
+          "SELECT public_key FROM app_signing_keys WHERE app = ? AND revoked_at IS NULL",
+        )
+        .all(app)
+        .map((row) => row.public_key);
+    },
+    recordConsumptionReport(app, report, reportedAt) {
+      return recordReport.immediate(app, report, reportedAt);
+    },
+    consumptionReports({ after, limit }) {
+      const rows = db
+        .query<ReportRow, [number, number]>(
+          "SELECT * FROM consumption_reports WHERE id > ? ORDER BY id LIMIT ?",
+        )
+        .all(after, limit + 1);
+      return {
+        reports: rows.slice(0, limit).map((row) => ({
+          id: row.id,
+          app: row.app,
+          copyRef: row.copy_ref,
+          attemptRef: row.attempt_ref,
+          finishedAt: row.finished_at,
+          reportedAt: row.reported_at,
+          costMicroUsd: row.cost_micro_usd,
+          calls: row.calls,
+          callsWithoutPrice: row.calls_without_price,
+        })),
+        more: rows.length > limit,
+      };
+    },
+    recordConsumptionDebits(debits) {
+      return recordDebits.immediate(debits);
+    },
+    replaceCreditBalances(balances) {
+      replaceBalances.immediate(balances);
+    },
+    creditBalance(app) {
+      const row = db
+        .query<
+          {
+            balance_hundredths: number;
+            low_balance_threshold_hundredths: number;
+            as_of: string;
+            pending: number;
+          },
+          [string]
+        >(
+          `SELECT balance_hundredths, low_balance_threshold_hundredths, as_of,
+             (SELECT COUNT(*) FROM consumption_reports
+              WHERE app = ?1 AND debited_hundredths IS NULL) AS pending
+           FROM credit_balances WHERE app = ?1`,
+        )
+        .get(app);
+      if (row === null) return null;
+      return {
+        app,
+        balanceHundredths: row.balance_hundredths,
+        lowBalanceThresholdHundredths: row.low_balance_threshold_hundredths,
+        asOf: row.as_of,
+        pendingReports: row.pending,
+      };
+    },
+    statement(app, month) {
+      const rows = db
+        .query<ReportRow, [string, string]>(
+          `SELECT * FROM consumption_reports
+           WHERE app = ? AND substr(reported_at, 1, 7) = ?
+           ORDER BY reported_at, id`,
+        )
+        .all(app, month);
+      return {
+        app,
+        month,
+        lines: rows.map((row) => ({
+          ...receiptOf(row),
+          debitedHundredths: row.debited_hundredths,
+          refunded: row.refunded === 1,
+        })),
+        debitedHundredths: rows.reduce(
+          (sum, row) =>
+            row.refunded === 1 ? sum : sum + (row.debited_hundredths ?? 0),
+          0,
+        ),
       };
     },
     close() {

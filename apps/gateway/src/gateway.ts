@@ -1,6 +1,10 @@
 import { type Provider, readUsageRefs } from "@metered/protocol";
 import { Hono } from "hono";
 import type { Config } from "./config";
+import {
+  type ConsumptionApiDependencies,
+  createConsumptionApi,
+} from "./consumption-api";
 import { NO_USAGE, type Pricer } from "./pricing";
 import type { CallOutcome, Store, UsageRecord } from "./store";
 import { createUpstream, type Upstream, type UpstreamCall } from "./upstream";
@@ -19,7 +23,8 @@ type LogFields = Readonly<Record<string, string | number | boolean | null>>;
 
 export type GatewayDependencies = {
   readonly config: Config;
-  readonly store: Pick<Store, "appOfKey" | "recordUsage">;
+  readonly store: Pick<Store, "appOfKey" | "recordUsage"> &
+    ConsumptionApiDependencies["store"];
   readonly pricer: Pricer;
   readonly log: (line: LogLine) => void;
   /** The providers; defaults to the ones of `config`. */
@@ -398,6 +403,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
 
   const app = new Hono();
   app.get("/healthz", (c) => c.text("ok"));
+  app.route("/", createConsumptionApi({ store, log }));
   app.post("*", (c) => relay(c.req.raw));
   app.all("*", () =>
     gatewayError(404, "unknown_route", "No such route on the gateway."),
