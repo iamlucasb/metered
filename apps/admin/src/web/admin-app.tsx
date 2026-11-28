@@ -476,6 +476,7 @@ export function createAdminApp(
           trend={trend}
           unpaid={ledger.unpaidInvoices()}
           waiting={ledger.waitingReports()}
+          reportConflicts={ledger.reportConflicts().length}
           priceCheck={dependencies.prices.lastCheck()}
           openDrafts={
             dependencies.prices

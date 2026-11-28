@@ -102,6 +102,18 @@ export type BalanceDay = {
 };
 
 /** Reports that cannot be debited yet, and why. */
+/**
+ * A report of the gateway that disagrees with the one the ledger holds under
+ * its id or its copy: another app, copy, attempt or cost. It is not debited.
+ */
+export type ReportConflict = {
+  /** The gateway's id of the report. */
+  readonly reportId: number;
+  readonly app: string;
+  readonly copyRef: string;
+  readonly detectedAt: string;
+};
+
 export type WaitingReports = {
   readonly app: string;
   readonly clientId: number | null;
@@ -184,8 +196,17 @@ export type Ledger = {
   ): { readonly kind: "recorded" | "not_a_debit" | "already_refunded" };
   /** The id of the last consumption report the admin holds. */
   reportCursor(): number;
-  /** Keeps the gateway's reports; a report already held is left as is. */
-  recordReports(reports: readonly ConsumptionReportRecord[]): void;
+  /**
+   * Keeps the gateway's new reports. A report already held is left as is;
+   * one that disagrees with a report held under its id or its copy is kept
+   * apart as a conflict, never debited. Counts the new ones of each.
+   */
+  recordReports(reports: readonly ConsumptionReportRecord[]): {
+    readonly recorded: number;
+    readonly conflicts: number;
+  };
+  /** The conflicts found, oldest first. */
+  reportConflicts(): ReportConflict[];
   /**
    * Debits every report that can be: its app has a client, a price was in
    * force, and its cost is known in full or accepted as known.
@@ -600,9 +621,41 @@ export function createLedger(dependencies: {
        finished_at, reported_at, cost_micro_usd, calls, calls_with_unknown_cost)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
+  const heldReportById = db.query<ReportRow, [number]>(
+    "SELECT * FROM consumption_reports WHERE id = ?",
+  );
+  const heldReportOfCopy = db.query<ReportRow, [string, string]>(
+    "SELECT * FROM consumption_reports WHERE app = ? AND copy_ref = ?",
+  );
+  const insertConflict = db.query(
+    `INSERT OR IGNORE INTO report_conflicts (report_id, app, copy_ref,
+       detected_at) VALUES (?, ?, ?, ?)`,
+  );
   const recordReports = db.transaction(
     (reports: readonly ConsumptionReportRecord[]) => {
+      let recorded = 0;
+      let conflicts = 0;
       for (const report of reports) {
+        const held =
+          heldReportById.get(report.id) ??
+          heldReportOfCopy.get(report.app, report.copyRef);
+        if (held !== null) {
+          const same =
+            held.app === report.app &&
+            held.copy_ref === report.copyRef &&
+            held.attempt_ref === report.attemptRef &&
+            held.cost_micro_usd === report.costMicroUsd;
+          if (!same) {
+            conflicts += insertConflict.run(
+              report.id,
+              report.app,
+              report.copyRef,
+              isoNow(),
+            ).changes;
+          }
+          continue;
+        }
+        recorded += 1;
         insertReport.run(
           report.id,
           report.app,
@@ -615,6 +668,7 @@ export function createLedger(dependencies: {
           report.callsWithUnknownCost,
         );
       }
+      return { recorded, conflicts };
     },
   );
 
@@ -794,6 +848,25 @@ export function createLedger(dependencies: {
       );
     },
     recordReports: (reports) => recordReports.immediate(reports),
+    reportConflicts() {
+      return db
+        .query<
+          {
+            report_id: number;
+            app: string;
+            copy_ref: string;
+            detected_at: string;
+          },
+          []
+        >("SELECT * FROM report_conflicts ORDER BY detected_at, report_id")
+        .all()
+        .map((row) => ({
+          reportId: row.report_id,
+          app: row.app,
+          copyRef: row.copy_ref,
+          detectedAt: row.detected_at,
+        }));
+    },
     debitPendingReports() {
       let debited = 0;
       for (const report of pendingReports.all()) {

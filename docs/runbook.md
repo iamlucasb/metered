@@ -506,6 +506,10 @@ The gateway may go back alone: the reports it records afterwards never get
 the id of a report the admin already holds (ADR 0019), so they are debited.
 Copies reported after the backup are lost from its store and from the
 apps' statements, not from the admin's ledger, which keeps their debits.
+If the overview lists « rapport(s) de la passerelle en conflit » (`gateway
+reports in conflict` in the admin's log), the two stores disagree on some
+reports: none of them is debited; compare the gateway's and the admin's
+`consumption_reports` before going on.
 
 ## Upgrading
 

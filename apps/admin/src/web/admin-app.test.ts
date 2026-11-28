@@ -452,6 +452,25 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("1 prix à confirmer");
   });
 
+  it("lists the gateway's reports in conflict with the ledger on the overview", async () => {
+    const browser = await signedInBrowser();
+    const held = {
+      id: 1,
+      app: "sample-app-preprod",
+      copyRef: FAKE_COPY_REF,
+      attemptRef: "attempt-ref-000000002",
+      finishedAt: "2030-01-15T08:00:00.000Z",
+      reportedAt: "2030-01-15T08:00:01.000Z",
+      costMicroUsd: 1_250_000,
+      calls: 3,
+      callsWithUnknownCost: 0,
+    };
+    ledger.recordReports([held]);
+    ledger.recordReports([{ ...held, copyRef: "copy-ref-restored-000001" }]);
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("1 rapport(s) de la passerelle en conflit");
+  });
+
   it("shows the usage by app, by provider and model, by month, and the copies", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/usage?month=2030-01");

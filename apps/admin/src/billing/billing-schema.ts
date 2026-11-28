@@ -150,6 +150,15 @@ CREATE TRIGGER credit_notes_kept_delete
   // A report with calls of unknown cost waits until the operator accepts to
   // debit its known cost (ADR 0019).
   "ALTER TABLE consumption_reports ADD COLUMN known_cost_accepted_at TEXT",
+  // A report of the gateway that disagrees with one the ledger holds, under
+  // its id or its copy (a store restored on one side): kept apart, never
+  // debited, until the operator compares the two stores (ADR 0019).
+  `CREATE TABLE report_conflicts (
+  report_id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL,
+  copy_ref TEXT NOT NULL,
+  detected_at TEXT NOT NULL
+) STRICT`,
 ];
 
 /** Creates or updates the billing tables. */
