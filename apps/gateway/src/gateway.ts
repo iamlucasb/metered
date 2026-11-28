@@ -1,6 +1,10 @@
-import { type Provider, readUsageRefs } from "@metered/protocol";
+import {
+  type AppKeyLimits,
+  type Provider,
+  readUsageRefs,
+} from "@metered/protocol";
 import { Hono } from "hono";
-import { refusalBeforeBody, refusalOfBody } from "./call-checks";
+import { checkBody, refusalBeforeBody } from "./call-checks";
 import type { Config } from "./config";
 import {
   type ConsumptionApiDependencies,
@@ -28,7 +32,10 @@ type LogFields = Readonly<Record<string, string | number | boolean | null>>;
 
 export type GatewayDependencies = {
   readonly config: Config;
-  readonly store: Pick<Store, "appOfKey" | "recordUsage"> &
+  readonly store: Pick<
+    Store,
+    "appOfKey" | "appKeyLimits" | "keySpend" | "recordUsage"
+  > &
     ConsumptionApiDependencies["store"];
   readonly pricer: Pricer;
   readonly log: (line: LogLine) => void;
@@ -190,6 +197,37 @@ function isUsageUnknown(
   return succeeded || outcome === "aborted" || outcome === "timeout";
 }
 
+/** A rolling window of a safety cap. */
+type CapWindow = "24h" | "30d";
+
+const CAP_WINDOW_NAMES: Readonly<Record<CapWindow, string>> = {
+  "24h": "the last 24 hours",
+  "30d": "the last 30 days",
+};
+
+/**
+ * The window whose safety cap a new call would pass (ADR 0024): the cost of
+ * the key's calls in the window, plus the reserved cost of each call in
+ * flight and of the new one. Null when both caps hold.
+ */
+function passedCapWindow(
+  limits: AppKeyLimits,
+  spend: {
+    readonly lastDayMicroUsd: number;
+    readonly last30DaysMicroUsd: number;
+  },
+  callsInFlight: number,
+): CapWindow | null {
+  const reserved = limits.reservedCostPerCallMicroUsd * (callsInFlight + 1);
+  if (spend.lastDayMicroUsd + reserved > limits.safetyCapPerDayMicroUsd) {
+    return "24h";
+  }
+  if (spend.last30DaysMicroUsd + reserved > limits.safetyCapPer30DaysMicroUsd) {
+    return "30d";
+  }
+  return null;
+}
+
 /** Errors carry no content; only their kind and code are logged. */
 function errorFields(error: unknown): LogFields {
   const name = error instanceof Error ? error.name : "unknown";
@@ -243,6 +281,18 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const call = match.call;
     const early = refusalBeforeBody(call, url.search, request.headers);
     if (early !== null) return refused(400, early.type, early.message);
+    const limits = store.appKeyLimits(owner.keyId);
+    const operation = `${call.provider}/${call.operation}`;
+    if (
+      limits.operations !== null &&
+      !(limits.operations as readonly string[]).includes(operation)
+    ) {
+      return refused(
+        403,
+        "operation_not_allowed",
+        "This app key may not call this operation.",
+      );
+    }
     const inFlight = callsInFlight.get(owner.keyId) ?? 0;
     if (inFlight >= config.maxConcurrentCallsPerKey) {
       return refused(
@@ -251,8 +301,32 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         "Too many calls in flight for this app key.",
       );
     }
+    const capWindow = passedCapWindow(
+      limits,
+      store.keySpend(
+        owner.keyId,
+        Date.now(),
+        limits.reservedCostPerCallMicroUsd,
+      ),
+      inFlight,
+    );
+    if (capWindow !== null) {
+      log({
+        level: "warn",
+        msg: "safety cap reached",
+        app: owner.app,
+        keyId: owner.keyId,
+        window: capWindow,
+      });
+      return refused(
+        429,
+        "safety_cap_reached",
+        `This app key has reached its safety cap for ${CAP_WINDOW_NAMES[capWindow]}.`,
+      );
+    }
     // Counted before the body is read, so a key holds at most its limit of
-    // bodies in memory at once.
+    // bodies in memory at once; until it ends, the call counts against the
+    // safety caps at the reserved cost.
     callsInFlight.set(owner.keyId, inFlight + 1);
     const release = () => {
       const count = (callsInFlight.get(owner.keyId) ?? 1) - 1;
@@ -290,9 +364,33 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         );
     }
     const body = read.body;
-    const bodyRefusal = refusalOfBody(call, body);
-    if (bodyRefusal !== null) {
-      return refusedInFlight(400, bodyRefusal.type, bodyRefusal.message);
+    const checked = checkBody(call, body);
+    if (checked.kind === "refused") {
+      return refusedInFlight(
+        400,
+        checked.refusal.type,
+        checked.refusal.message,
+      );
+    }
+    if (
+      limits.models !== null &&
+      !limits.models.includes(`${call.provider}/${checked.model}`)
+    ) {
+      return refusedInFlight(
+        403,
+        "model_not_allowed",
+        "This app key may not use this model.",
+      );
+    }
+    if (
+      !limits.allowUnpricedModels &&
+      !pricer.hasPrice(call.provider, checked.model)
+    ) {
+      return refusedInFlight(
+        403,
+        "model_not_priced",
+        "The gateway has no price for this model.",
+      );
     }
 
     const started = performance.now();

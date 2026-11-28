@@ -186,7 +186,19 @@ export type TestGateway = {
   stop(): void;
 };
 
+/**
+ * The body a test call sends when it sets none: an object naming a priced
+ * model, as the gateway checks it; a Gemini path names its model itself.
+ */
+const DEFAULT_BODIES: Readonly<Record<string, string>> = {
+  "/openai/responses": '{"model":"example-openai-text-model"}',
+  "/openai/embeddings": '{"model":"example-openai-embedding-model"}',
+  "/v1/ocr": '{"model":"example-mistral-ocr-model"}',
+  "/v1/embeddings": '{"model":"example-mistral-embedding-model"}',
+};
+
 export type PostInit = {
+  /** Default: a JSON object naming a priced model for the path. */
   readonly body?: string | Uint8Array;
   readonly headers?: Record<string, string>;
   /** Default: `Authorization: Bearer <key>`; null: no key. */
@@ -252,7 +264,7 @@ export function startGateway(
       return fetch(`${url}${path}`, {
         method: "POST",
         headers,
-        body: init.body ?? "{}",
+        body: init.body ?? DEFAULT_BODIES[path.split("?")[0] ?? ""] ?? "{}",
         ...(init.signal && { signal: init.signal }),
       });
     },

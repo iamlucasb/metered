@@ -56,8 +56,14 @@ function serveInternalApi() {
       fetch: createInternalApi({
         store,
         priceList,
+        // The nonces are kept in the store: a restart does not forget them.
         verifier: createSignedRequestVerifier(
-          config.internalApi.adminPublicKey,
+          config.internalApi.adminPublicKeys,
+          {
+            nonces: {
+              claim: (...claim) => store.claimSignatureNonce(...claim),
+            },
+          },
         ),
         log,
       }).fetch,

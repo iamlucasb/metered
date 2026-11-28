@@ -1,7 +1,9 @@
 import {
+  type AppKeyLimits,
   type AppKeyListing,
   type AppModelUsage,
   type AppSigningKeyListing,
+  appKeyLimitsSchema,
   type ConsumptionReportPage,
   type CopyUsageList,
   consumptionDebitsSchema,
@@ -20,6 +22,7 @@ import {
 } from "@metered/protocol";
 import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
+import { appKeyLimitsSetLine } from "./key-command";
 import type { Store } from "./store";
 import { runUsageSummary } from "./usage-summary";
 
@@ -29,6 +32,8 @@ export type InternalApiDependencies = {
     | "addAppKey"
     | "listAppKeys"
     | "revokeAppKey"
+    | "appKeyLimits"
+    | "setAppKeyLimits"
     | "monthUsage"
     | "usageMonths"
     | "monthUsageByApp"
@@ -86,7 +91,8 @@ function apiError(
 
 /**
  * The gateway's internal API, served on its own port for the admin alone:
- * usage totals, the monthly summary, app keys and the price list. Every
+ * usage totals, the monthly summary, app keys and their limits, and the
+ * price list. Every
  * request must carry the admin's signature, checked before anything else.
  * It answers with counters, refs and costs only, never content (ADR 0005).
  */
@@ -220,6 +226,41 @@ export function createInternalApi(
       origin: "internal-api",
     });
     return c.json({ id, revoked: true });
+  });
+
+  /** The active key with this id, or null. */
+  function activeKey(param: string) {
+    const id = Number(param);
+    if (!Number.isSafeInteger(id)) return null;
+    return (
+      store
+        .listAppKeys()
+        .find((listed) => listed.id === id && listed.revokedAt === null) ?? null
+    );
+  }
+  const unknownKey = () =>
+    apiError(404, "unknown_app_key", "No active key with this id.");
+
+  app.get("/v1/app-keys/:id/limits", (c) => {
+    const key = activeKey(c.req.param("id"));
+    if (key === null) return unknownKey();
+    return c.json<AppKeyLimits>(store.appKeyLimits(key.id));
+  });
+
+  app.put("/v1/app-keys/:id/limits", (c) => {
+    const key = activeKey(c.req.param("id"));
+    if (key === null) return unknownKey();
+    const parsed = appKeyLimitsSchema.safeParse(jsonBody(c));
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_limits",
+        "Limits do not follow the schema.",
+      );
+    }
+    if (!store.setAppKeyLimits(key.id, parsed.data)) return unknownKey();
+    log(appKeyLimitsSetLine(key.id, key.app, parsed.data, "internal-api"));
+    return c.json<AppKeyLimits>(parsed.data);
   });
 
   app.get(INTERNAL_API_PATHS.priceList, (c) => c.json<PriceList>(priceList));

@@ -2,11 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  appKeyLimitsSchema,
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
   consumptionReportPageSchema,
   copyUsageListSchema,
   createSignedRequestVerifier,
+  DEFAULT_APP_KEY_LIMITS,
   generateRequestSigningKeys,
   INTERNAL_API_PATHS,
   monthUsageSchema,
@@ -394,6 +396,92 @@ describe("internal API: app keys", () => {
       method: "POST",
     });
     expect(response.status).toBe(404);
+  });
+
+  it("refuses admin as an app name", async () => {
+    const response = await call(INTERNAL_API_PATHS.appKeys, {
+      method: "POST",
+      body: { app: "admin" },
+    });
+    expect(response.status).toBe(400);
+    expect(store.listAppKeys()).toEqual([]);
+  });
+});
+
+describe("internal API: app key limits", () => {
+  const limits = {
+    ...DEFAULT_APP_KEY_LIMITS,
+    safetyCapPerDayMicroUsd: 5_000_000,
+    operations: ["mistral/ocr"],
+    models: ["mistral/example-ocr-model"],
+  };
+
+  it("serves a key's limits, the defaults until it is given its own", async () => {
+    const { id } = store.addAppKey("sample-app");
+    const response = await call(INTERNAL_API_PATHS.appKeyLimits(id));
+    expect(response.status).toBe(200);
+    expect(appKeyLimitsSchema.parse(await response.json())).toEqual(
+      DEFAULT_APP_KEY_LIMITS,
+    );
+  });
+
+  it("replaces a key's limits, and logs them", async () => {
+    const { id } = store.addAppKey("sample-app");
+    const response = await call(INTERNAL_API_PATHS.appKeyLimits(id), {
+      method: "PUT",
+      body: limits,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(limits);
+    expect(store.appKeyLimits(id)).toEqual(limits);
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "app key limits set",
+        keyId: id,
+        app: "sample-app",
+        origin: "internal-api",
+        safetyCapPerDayMicroUsd: 5_000_000,
+        safetyCapPer30DaysMicroUsd: 200_000_000,
+        reservedCostPerCallMicroUsd: 1_000_000,
+        operations: "mistral/ocr",
+        models: "mistral/example-ocr-model",
+        allowUnpricedModels: false,
+      },
+    ]);
+  });
+
+  it("refuses limits that do not follow the schema, changing nothing", async () => {
+    const { id } = store.addAppKey("sample-app");
+    const { allowUnpricedModels: _missing, ...partial } = limits;
+    for (const body of [partial, { ...limits, safetyCapPerDayMicroUsd: 0.5 }]) {
+      const response = await call(INTERNAL_API_PATHS.appKeyLimits(id), {
+        method: "PUT",
+        body,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: {
+          type: "invalid_limits",
+          message: "Limits do not follow the schema.",
+        },
+      });
+    }
+    expect(store.appKeyLimits(id)).toEqual(DEFAULT_APP_KEY_LIMITS);
+  });
+
+  it("answers 404 for a revoked or unknown key", async () => {
+    const { id } = store.addAppKey("sample-app");
+    store.revokeAppKey(id);
+    for (const path of [
+      INTERNAL_API_PATHS.appKeyLimits(id),
+      INTERNAL_API_PATHS.appKeyLimits(999),
+    ]) {
+      expect((await call(path)).status).toBe(404);
+      expect((await call(path, { method: "PUT", body: limits })).status).toBe(
+        404,
+      );
+    }
   });
 });
 

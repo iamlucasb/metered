@@ -21,6 +21,8 @@ export const INTERNAL_API_PATHS = {
   appKeys: "/v1/app-keys",
   /** POST: revokes the key. */
   revokeAppKey: (id: number) => `/v1/app-keys/${id}/revoke`,
+  /** GET: the key's {@link AppKeyLimits}; PUT: new ones, all fields. */
+  appKeyLimits: (id: number) => `/v1/app-keys/${id}/limits`,
   /** GET: the price list the gateway prices calls with. */
   priceList: "/v1/price-list",
   /** GET `?after=<id>`: the consumption reports after that id, oldest first. */
@@ -38,8 +40,14 @@ export const INTERNAL_API_PATHS = {
 /** A month, `YYYY-MM`, in UTC. */
 export const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 
-/** An app name: a short lowercase slug, such as `sample-app-preprod`. */
-export const appNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+/**
+ * An app name: a short lowercase slug, such as `sample-app-preprod`. `admin`
+ * is reserved: it is the admin's key id on signed requests.
+ */
+export const appNameSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+  .refine((name) => name !== "admin", "admin is reserved");
 
 /** What a ref search may hold: part of a copy ref, or the internal ref. */
 export const refSearchSchema = z.union([
@@ -131,6 +139,65 @@ export type AppKeyListing = z.infer<typeof appKeyListingSchema>;
 export const appKeyListingsSchema = z.array(appKeyListingSchema);
 
 export const newAppKeyRequestSchema = z.strictObject({ app: appNameSchema });
+
+/**
+ * What a call asks of its provider, named with the provider: the
+ * operations an app key may be limited to.
+ */
+export const PROVIDER_OPERATIONS = [
+  "openai/responses",
+  "openai/embeddings",
+  "gemini/generateContent",
+  "gemini/streamGenerateContent",
+  "mistral/ocr",
+  "mistral/embeddings",
+] as const;
+export type ProviderOperation = (typeof PROVIDER_OPERATIONS)[number];
+
+/** A model named with its provider, such as `openai/example-model`. */
+export const providerModelSchema = z
+  .string()
+  .regex(/^(openai|gemini|mistral)\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+
+const positiveMicroUsd = z.number().int().positive();
+
+/**
+ * What an app key may spend and call (ADR 0024). The safety caps hold over
+ * rolling windows, the last 24 hours and the last 30 days, in integer
+ * micro-dollars: a call is refused when the cost of the key's calls in the
+ * window, plus the reserved cost of each call in flight and of this one,
+ * would pass a cap. A call of unknown cost counts at the reserved cost.
+ */
+export const appKeyLimitsSchema = z
+  .strictObject({
+    safetyCapPerDayMicroUsd: positiveMicroUsd,
+    safetyCapPer30DaysMicroUsd: positiveMicroUsd,
+    /** The worst-case cost counted for a call before its cost is known. */
+    reservedCostPerCallMicroUsd: positiveMicroUsd,
+    /** The operations the key may call; null: every one. */
+    operations: z.array(z.enum(PROVIDER_OPERATIONS)).max(20).nullable(),
+    /** The models the key may use; null: every model with a price. */
+    models: z.array(providerModelSchema).max(200).nullable(),
+    /** Models missing from the price list are refused unless this is true. */
+    allowUnpricedModels: z.boolean(),
+  })
+  .refine(
+    (limits) =>
+      limits.safetyCapPerDayMicroUsd <= limits.safetyCapPer30DaysMicroUsd &&
+      limits.reservedCostPerCallMicroUsd <= limits.safetyCapPerDayMicroUsd,
+    "the reserved cost must fit in the day's cap, and the day's cap in the 30 days'",
+  );
+export type AppKeyLimits = z.infer<typeof appKeyLimitsSchema>;
+
+/** The limits of a key that was never given any. */
+export const DEFAULT_APP_KEY_LIMITS: AppKeyLimits = {
+  safetyCapPerDayMicroUsd: 20_000_000,
+  safetyCapPer30DaysMicroUsd: 200_000_000,
+  reservedCostPerCallMicroUsd: 1_000_000,
+  operations: null,
+  models: null,
+  allowUnpricedModels: false,
+};
 
 /** A new app key: the only time the key itself leaves the gateway. */
 export const newAppKeySchema = z.strictObject({

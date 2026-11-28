@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createMemorySignatureNonces,
   createSignedRequestVerifier,
   generateRequestSigningKeys,
   type RequestSigner,
@@ -27,7 +28,7 @@ function signed(
 }
 
 function verifier(at = AT) {
-  return createSignedRequestVerifier(keys.publicKey, () => at);
+  return createSignedRequestVerifier(keys.publicKey, { now: () => at });
 }
 
 describe("signed requests", () => {
@@ -164,8 +165,8 @@ describe("signed requests", () => {
     headers.set(
       "signature-input",
       (headers.get("signature-input") ?? "").replace(
+        '"@method" "@authority" "@path" "@query" "content-digest"',
         '"@method" "@path" "@query" "content-digest"',
-        '"@method" "@path"',
       ),
     );
     const request = new Request(original.url, {
@@ -207,7 +208,10 @@ describe("signed requests", () => {
       ok: false,
       reason: "body too large",
     });
-    const small = createSignedRequestVerifier(keys.publicKey, () => AT, 16);
+    const small = createSignedRequestVerifier(keys.publicKey, {
+      now: () => AT,
+      maxBodyBytes: 16,
+    });
     expect(await small.verify(signed({ body: "x".repeat(17) }))).toEqual({
       ok: false,
       reason: "body too large",
@@ -222,6 +226,84 @@ describe("signed requests", () => {
     });
   });
 
+  it("refuses a signature moved to another host", async () => {
+    const original = signed({ url: "http://gateway.example:8081/v1/x" });
+    const request = new Request("http://other.example:8081/v1/x", {
+      method: "POST",
+      headers: original.headers,
+      body: '{"app":"sample-app"}',
+    });
+    expect(await verifier().verify(request)).toEqual({
+      ok: false,
+      reason: "bad signature",
+    });
+  });
+
+  it("refuses a signature tagged for another API", async () => {
+    const original = signed();
+    const headers = new Headers(original.headers);
+    headers.set(
+      "signature-input",
+      (headers.get("signature-input") ?? "").replace(
+        'tag="metered-internal"',
+        'tag="metered-consumption"',
+      ),
+    );
+    const request = new Request(original.url, {
+      method: "POST",
+      headers,
+      body: '{"app":"sample-app"}',
+    });
+    expect(await verifier().verify(request)).toEqual({
+      ok: false,
+      reason: "signature tagged for another API",
+    });
+  });
+
+  it("accepts either of the admin's two keys during a rotation", async () => {
+    const next = generateRequestSigningKeys();
+    const check = createSignedRequestVerifier(
+      [keys.publicKey, next.publicKey],
+      {
+        now: () => AT,
+      },
+    );
+    const url = "http://g/v1/x";
+    const body = new Uint8Array();
+    for (const privateKey of [keys.privateKey, next.privateKey]) {
+      const request = new Request(url, {
+        headers: readRequestSigner(privateKey).sign(
+          { method: "GET", url, body },
+          AT,
+        ),
+      });
+      expect((await check.verify(request)).ok).toBe(true);
+    }
+  });
+
+  it("refuses a replay after a restart in the same second, when the nonces outlive the verifier", async () => {
+    const nonces = createMemorySignatureNonces();
+    const request = signed();
+    const replay = new Request(request.url, {
+      method: "POST",
+      headers: request.headers,
+      body: '{"app":"sample-app"}',
+    });
+    const before = createSignedRequestVerifier(keys.publicKey, {
+      now: () => AT,
+      nonces,
+    });
+    expect((await before.verify(request)).ok).toBe(true);
+    const restarted = createSignedRequestVerifier(keys.publicKey, {
+      now: () => AT,
+      nonces,
+    });
+    expect(await restarted.verify(replay)).toEqual({
+      ok: false,
+      reason: "replayed nonce",
+    });
+  });
+
   it("signs with RFC 9421 headers and a RFC 9530 content digest", () => {
     const headers = new Headers(
       signer.sign(
@@ -233,7 +315,7 @@ describe("signed requests", () => {
       "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
     );
     expect(headers.get("signature-input")).toMatch(
-      /^sig1=\("@method" "@path" "@query" "content-digest"\);created=1894708800;expires=1894708860;nonce="[A-Za-z0-9_-]{22}";keyid="admin";alg="ed25519"$/,
+      /^sig1=\("@method" "@authority" "@path" "@query" "content-digest"\);created=1894708800;expires=1894708860;nonce="[A-Za-z0-9_-]{22}";keyid="admin";alg="ed25519";tag="metered-internal"$/,
     );
     expect(headers.get("signature")).toMatch(/^sig1=:[A-Za-z0-9+/]{86}==:$/);
   });
@@ -269,7 +351,7 @@ describe("signed requests from consuming apps", () => {
         asked.push(keyId);
         return keyId === "sample-app" ? [appKeys.publicKey] : [];
       },
-      () => AT,
+      { now: () => AT },
     );
     const result = await check.verify(appRequest());
     expect(result).toMatchObject({ ok: true, keyId: "sample-app" });
@@ -279,16 +361,13 @@ describe("signed requests from consuming apps", () => {
   it("accepts the new or the old key during a rotation", async () => {
     const check = createSignedRequestVerifier(
       () => [generateRequestSigningKeys().publicKey, appKeys.publicKey],
-      () => AT,
+      { now: () => AT },
     );
     expect((await check.verify(appRequest())).ok).toBe(true);
   });
 
   it("refuses a key id with no key", async () => {
-    const check = createSignedRequestVerifier(
-      () => [],
-      () => AT,
-    );
+    const check = createSignedRequestVerifier(() => [], { now: () => AT });
     expect(await check.verify(appRequest())).toEqual({
       ok: false,
       reason: "unknown key",
@@ -296,10 +375,62 @@ describe("signed requests from consuming apps", () => {
   });
 
   it("refuses an app's signature where only the admin's key is accepted", async () => {
-    const check = createSignedRequestVerifier(appKeys.publicKey, () => AT);
+    const check = createSignedRequestVerifier(appKeys.publicKey, {
+      now: () => AT,
+    });
     expect(await check.verify(appRequest())).toEqual({
       ok: false,
-      reason: "unknown key",
+      reason: "signature tagged for another API",
+    });
+  });
+
+  it("tags an app's signature for the consumption API", () => {
+    const headers = new Headers(
+      appSigner.sign({ method: "GET", url, body: new Uint8Array() }, AT),
+    );
+    expect(headers.get("signature-input")).toMatch(
+      /keyid="sample-app";alg="ed25519";tag="metered-consumption"$/,
+    );
+  });
+
+  it("never looks up the admin's key id among the apps' keys", async () => {
+    const adminSigner = readRequestSigner(appKeys.privateKey);
+    const asked: string[] = [];
+    const check = createSignedRequestVerifier(
+      (keyId) => {
+        asked.push(keyId);
+        return [appKeys.publicKey];
+      },
+      { now: () => AT },
+    );
+    const request = new Request(url, {
+      headers: adminSigner.sign(
+        { method: "GET", url, body: new Uint8Array() },
+        AT,
+      ),
+    });
+    expect(await check.verify(request)).toEqual({
+      ok: false,
+      reason: "signature tagged for another API",
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it("refuses an admin's signature tagged for the consumption API", async () => {
+    const check = createSignedRequestVerifier(appKeys.publicKey, {
+      now: () => AT,
+    });
+    const headers = new Headers(appRequest().headers);
+    headers.set(
+      "signature-input",
+      (headers.get("signature-input") ?? "").replace(
+        'keyid="sample-app"',
+        'keyid="admin"',
+      ),
+    );
+    expect(await check.verify(new Request(url, { headers }))).toEqual({
+      ok: false,
+      reason: "signature tagged for another API",
     });
   });
 
