@@ -1,10 +1,13 @@
 /** @jsxImportSource hono/jsx */
+
+import type { BalanceProjection } from "../billing/balance-projection";
 import type {
   ClientPrice,
   ClientRecord,
   ExchangeRate,
 } from "../billing/clients";
 import type {
+  BalanceDay,
   CreditNote,
   Invoice,
   Movement,
@@ -14,6 +17,7 @@ import type {
 } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { ReminderKind, ReminderListing } from "../billing/reminders";
+import { TrendChart } from "./charts";
 import {
   formatCents,
   formatCredits,
@@ -22,11 +26,21 @@ import {
   formatEuros,
   formatMultiple,
   formatRate,
+  formatShare,
   formatUsd,
   monthLabel,
+  shortMonthLabel,
 } from "./format";
-import { ActionForm, type Notice, Page, type PageSession } from "./layout";
-import { MonthPicker, Stat } from "./usage-views";
+import {
+  ActionForm,
+  balanceStateOf,
+  type Notice,
+  Page,
+  type PageSession,
+  Panel,
+  StateBadge,
+} from "./layout";
+import { Kpi, MonthTabs } from "./usage-views";
 
 // The screens of the clients and their credits (ADR 0018, ADR 0020), in
 // French. Credits in hundredths, euros in micro-euros or cents, shown with
@@ -60,16 +74,6 @@ function Euros(props: { microEur: number | null }) {
       {formatEuros(props.microEur)}
     </span>
   );
-}
-
-function BalanceBadge(props: { client: ClientRecord; balance: number }) {
-  if (props.balance <= 0) {
-    return <span class="badge badge-error">épuisé</span>;
-  }
-  if (props.balance < props.client.lowBalanceThresholdHundredths) {
-    return <span class="badge badge-warn">sous le seuil</span>;
-  }
-  return null;
 }
 
 const WAITING_REASONS: Record<WaitingReports["reason"], string> = {
@@ -176,14 +180,14 @@ export function ClientsView(props: {
       screen="clients"
       session={props.session}
       notice={props.notice}
-    >
-      <div class="toolbar spaced">
-        <MonthPicker
+      actions={
+        <MonthTabs
           action="/clients"
           month={props.month}
           months={props.months}
         />
-      </div>
+      }
+    >
       {props.usageMissing && (
         <p class="notice notice-error">
           La passerelle n'a pas pu être lue : le coût réel et la marge manquent.
@@ -192,75 +196,103 @@ export function ClientsView(props: {
       <WaitingNotice
         waiting={props.waiting.filter((w) => w.clientId === null)}
       />
-      {props.rows.length === 0 ? (
-        <p class="empty">Aucun client.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Client</th>
-              <th>Apps</th>
-              <th class="num">Solde (crédits)</th>
-              <th class="num">Consommé (crédits)</th>
-              <th class="num">Consommé (€)</th>
-              <th class="num">Coût réel (€)</th>
-              <th class="num">Marge (€)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.rows.map(({ client, balanceHundredths, margin }) => (
-              <tr class={client.active ? undefined : "muted"}>
-                <td>
-                  <a href={`/clients/${client.id}`}>{client.name}</a>
-                  {!client.active && " (inactif)"}
-                </td>
-                <td>
-                  {client.apps.map((app) => (
-                    <div>
-                      <code>{app}</code>
-                    </div>
-                  ))}
-                </td>
-                <td class="num">
-                  <Credits hundredths={balanceHundredths} />{" "}
-                  <BalanceBadge client={client} balance={balanceHundredths} />
-                </td>
-                <td class="num">
-                  {formatCredits(margin?.debitedHundredths ?? 0)}
-                </td>
-                <td class="num">
-                  <Euros microEur={margin?.valueMicroEur ?? 0} />
-                </td>
-                <td class="num">
-                  <Euros microEur={margin?.realCostMicroEur ?? null} />
-                </td>
-                <td class="num">
-                  <Euros microEur={margin?.marginMicroEur ?? null} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <p class="hint">
-        Consommé : les crédits débités en {monthLabel(props.month)},
-        remboursements déduits, et leur valeur au prix du crédit du client. Coût
-        réel : tous les appels des apps du client ce mois-ci (tentatives en
-        échec, copies jamais signalées et appels internes compris), au taux USD
-        → EUR en vigueur à la fin du mois.
-      </p>
-
-      <h2>Nouveau client</h2>
-      <p class="hint">{RECENT_HINT}</p>
-      <ActionForm
-        action="/clients"
-        csrfToken={props.session.csrfToken}
-        needsRecentCheck
-        class="inline card"
+      <Panel
+        title="Clients"
+        meta={
+          <span>
+            {props.rows.length} client(s), {monthLabel(props.month)}
+          </span>
+        }
       >
-        <ClientFields />
-        <button type="submit">Créer le client</button>
-      </ActionForm>
+        {props.rows.length === 0 ? (
+          <p class="empty">Aucun client.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>État</th>
+                <th>Client</th>
+                <th>Apps</th>
+                <th class="num">Solde (crédits)</th>
+                <th class="num">Consommé (crédits)</th>
+                <th class="num">Consommé (€)</th>
+                <th class="num">Coût réel (€)</th>
+                <th class="num">Marge (€)</th>
+                <th class="num">Marge (%)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.rows.map(({ client, balanceHundredths, margin }) => (
+                <tr class={client.active ? undefined : "muted"}>
+                  <td>
+                    <StateBadge
+                      state={balanceStateOf(client, balanceHundredths)}
+                    />
+                  </td>
+                  <td>
+                    <a href={`/clients/${client.id}`}>{client.name}</a>
+                  </td>
+                  <td>
+                    {client.apps.length === 0 ? (
+                      <span class="dim">aucune</span>
+                    ) : (
+                      client.apps.map((app) => (
+                        <code class="app-tag">{app}</code>
+                      ))
+                    )}
+                  </td>
+                  <td class="num">
+                    <Credits hundredths={balanceHundredths} />
+                  </td>
+                  <td class="num">
+                    {formatCredits(margin?.debitedHundredths ?? 0)}
+                  </td>
+                  <td class="num">
+                    <Euros microEur={margin?.valueMicroEur ?? 0} />
+                  </td>
+                  <td class="num">
+                    <Euros microEur={margin?.realCostMicroEur ?? null} />
+                  </td>
+                  <td class="num">
+                    <Euros microEur={margin?.marginMicroEur ?? null} />
+                  </td>
+                  <td class="num dim">
+                    {margin?.marginMicroEur == null
+                      ? "—"
+                      : formatShare(
+                          margin.marginMicroEur,
+                          margin.valueMicroEur,
+                        )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p class="panel-foot hint">
+          Consommé : les crédits débités en {monthLabel(props.month)},
+          remboursements déduits, et leur valeur au prix du crédit du client.
+          Coût réel : tous les appels des apps du client ce mois-ci (tentatives
+          en échec, copies jamais signalées et appels internes compris), au taux
+          USD → EUR en vigueur à la fin du mois.
+        </p>
+      </Panel>
+
+      <details class="panel disclosure">
+        <summary>Nouveau client</summary>
+        <div class="panel-body">
+          <p class="hint">{RECENT_HINT}</p>
+          <ActionForm
+            action="/clients"
+            csrfToken={props.session.csrfToken}
+            needsRecentCheck
+            class="inline"
+          >
+            <ClientFields />
+            <button type="submit">Créer le client</button>
+          </ActionForm>
+        </div>
+      </details>
     </Page>
   );
 }
@@ -291,13 +323,9 @@ function ClientTabs(props: {
     },
   ] as const;
   return (
-    <nav class="tabs">
-      <a class="tab tab-back" href="/clients">
-        ← Clients
-      </a>
+    <nav class="tabs" aria-label="Pages du client">
       {tabs.map((tab) => (
         <a
-          class="tab"
           href={tab.href}
           aria-current={tab.key === props.current ? "page" : undefined}
         >
@@ -308,10 +336,126 @@ function ClientTabs(props: {
   );
 }
 
+/** The days the balance chart draws: the past, and the projection after. */
+const HISTORY_DAYS = 90;
+const PROJECTION_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+function dayAfter(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) + days * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round(
+    (Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) /
+      DAY_MS,
+  );
+}
+
+/** What the projection says, in a sentence. */
+function projectionText(projection: BalanceProjection): string {
+  switch (projection.kind) {
+    case "spent":
+      return "Solde épuisé : recréditez-le par une facture ou un ajustement.";
+    case "no_consumption":
+      return "Aucune consommation sur les 30 derniers jours : pas de projection.";
+    case "zero_on":
+      return `Au rythme des 30 derniers jours (${formatCredits(Math.round(projection.consumedHundredths / 30))} crédits par jour), zéro vers le ${formatDay(projection.day)}.`;
+  }
+}
+
+/** The balance over the last 90 days, and where it heads for 30 more. */
+function BalanceChart(props: {
+  history: readonly BalanceDay[];
+  projection: BalanceProjection;
+  today: string;
+}) {
+  const start = dayAfter(props.today, -(HISTORY_DAYS - 1));
+  const days = Array.from({ length: HISTORY_DAYS + PROJECTION_DAYS }, (_, i) =>
+    dayAfter(start, i),
+  );
+  let balance =
+    props.history.filter((d) => d.day < start).at(-1)?.balanceHundredths ?? 0;
+  const byDay = new Map(props.history.map((d) => [d.day, d]));
+  const values = days.slice(0, HISTORY_DAYS).map((day) => {
+    balance = byDay.get(day)?.balanceHundredths ?? balance;
+    return balance;
+  });
+  const p = props.projection;
+  let projection: { index: number; value: number } | null = null;
+  let label: string | undefined;
+  if (p.kind === "zero_on") {
+    const toZero = daysBetween(props.today, p.day);
+    if (toZero <= PROJECTION_DAYS) {
+      projection = { index: HISTORY_DAYS - 1 + toZero, value: 0 };
+      label = `zéro vers le ${formatDay(p.day).slice(0, 5)}`;
+    } else {
+      projection = {
+        index: days.length - 1,
+        value: p.balanceHundredths - p.consumedHundredths,
+      };
+    }
+  }
+  const shown = props.history.filter((d) => d.day >= start);
+  return (
+    <TrendChart
+      id="balance-trend"
+      title="Solde du client sur 90 jours, et sa projection"
+      summary={`Le solde en crédits jour par jour depuis le ${formatDay(start)}, ${formatCredits(values.at(-1) ?? 0)} crédits aujourd'hui. ${projectionText(p)}`}
+      days={days}
+      values={values}
+      projection={projection}
+      {...(label !== undefined && { projectionLabel: label })}
+      axisLabels={days.map((day, i) =>
+        i === HISTORY_DAYS - 1
+          ? "auj."
+          : day.endsWith("-01") && Math.abs(i - (HISTORY_DAYS - 1)) > 6
+            ? shortMonthLabel(day.slice(0, 7))
+            : "",
+      )}
+      format={formatCredits}
+      formatTick={(hundredths) => formatCredits(hundredths).replace(/,00$/, "")}
+      width={860}
+      height={160}
+      table={
+        <table>
+          <thead>
+            <tr>
+              <th>Jour</th>
+              <th class="num">Solde (crédits)</th>
+              <th class="num">Consommé (crédits)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((d) => (
+              <tr>
+                <td>{formatDay(d.day)}</td>
+                <td class="num">{formatCredits(d.balanceHundredths)}</td>
+                <td class="num">{formatCredits(d.consumedHundredths)}</td>
+              </tr>
+            ))}
+            {p.kind === "zero_on" && (
+              <tr>
+                <td>{formatDay(p.day)} (projection)</td>
+                <td class="num">0,00</td>
+                <td class="num" />
+              </tr>
+            )}
+          </tbody>
+        </table>
+      }
+    />
+  );
+}
+
 export function ClientView(props: {
   session: PageSession;
   client: ClientRecord;
   balanceHundredths: number;
+  history: readonly BalanceDay[];
+  projection: BalanceProjection;
   month: string;
   margin: MonthMargin | null;
   prices: readonly ClientPrice[];
@@ -329,445 +473,531 @@ export function ClientView(props: {
   const { client, session } = props;
   const base = `/clients/${client.id}`;
   const price = props.prices[0];
+  const state = balanceStateOf(client, props.balanceHundredths);
+  const unpaid = props.invoices.filter((i) => i.paidOn === null);
   return (
     <Page
       title={client.name}
       screen="clients"
+      clientId={client.id}
+      crumbs={[{ href: "/clients", label: "Clients" }]}
       session={session}
       notice={props.notice}
+      actions={<ClientTabs client={client} current="summary" />}
     >
-      <ClientTabs client={client} current="summary" />
-      <section class="stats">
-        <Stat
-          label="Solde (crédits)"
-          value={formatCredits(props.balanceHundredths)}
-          flag={props.balanceHundredths < client.lowBalanceThresholdHundredths}
-        />
-        <Stat
-          label="Seuil d'alerte (crédits)"
-          value={formatCredits(client.lowBalanceThresholdHundredths)}
-        />
-        <Stat
-          label={`Consommé, ${monthLabel(props.month)}`}
-          value={`${formatCredits(props.margin?.debitedHundredths ?? 0)} cr. · ${formatEuros(props.margin?.valueMicroEur ?? 0)}`}
-        />
-        <Stat
-          label={`Marge, ${monthLabel(props.month)}`}
-          value={
-            props.margin?.marginMicroEur == null
-              ? "—"
-              : formatEuros(props.margin.marginMicroEur)
-          }
-          flag={(props.margin?.marginMicroEur ?? 0) < 0}
-        />
-      </section>
-      <WaitingNotice
-        waiting={props.waiting}
-        acceptKnownCost={{
-          action: `${base}/accept-known-cost`,
-          csrfToken: session.csrfToken,
-        }}
-      />
-      <p class="hint">{RECENT_HINT}</p>
+      <div class="split">
+        <aside class="props">
+          <p>
+            <StateBadge state={state} />
+          </p>
+          <p class="balance num">
+            <Credits hundredths={props.balanceHundredths} />
+            <small>crédits</small>
+          </p>
+          <p class="hint">{projectionText(props.projection)}</p>
+          <dl>
+            <dt>Mail</dt>
+            <dd class="mail">{client.billingEmail}</dd>
+            <dt>Seuil d'alerte</dt>
+            <dd class="num">
+              {formatCredits(client.lowBalanceThresholdHundredths)}
+            </dd>
+            <dt>Tarif</dt>
+            <dd class="num">
+              {price === undefined
+                ? "aucun"
+                : `${formatMultiple(price.costMultipleThousandths)} le coût`}
+            </dd>
+            <dt>Prix du crédit</dt>
+            <dd class="num">
+              {price === undefined
+                ? "—"
+                : formatEuros(price.creditPriceMicroEur)}
+            </dd>
+            <dt title={monthLabel(props.month)}>
+              Consommé ({shortMonthLabel(props.month)})
+            </dt>
+            <dd class="num">
+              {formatCredits(props.margin?.debitedHundredths ?? 0)} cr.
+            </dd>
+            <dt>Valeur consommée</dt>
+            <dd class="num">{formatEuros(props.margin?.valueMicroEur ?? 0)}</dd>
+            <dt>Marge ({shortMonthLabel(props.month)})</dt>
+            <dd class="num">
+              <Euros microEur={props.margin?.marginMicroEur ?? null} />
+            </dd>
+            <dt>Impayé</dt>
+            <dd class={unpaid.length > 0 ? "num warn" : "num"}>
+              {formatCents(unpaid.reduce((sum, i) => sum + i.amountCents, 0))}
+            </dd>
+            <dt>Client depuis</dt>
+            <dd class="num">{formatDay(client.createdAt.slice(0, 10))}</dd>
+          </dl>
+          {client.notes !== "" && <p class="hint">{client.notes}</p>}
+        </aside>
 
-      <h2>Apps</h2>
-      {client.apps.length === 0 ? (
-        <p class="empty">
-          Aucune app : les copies signalées par une app ne sont débitées qu'une
-          fois l'app rattachée au client.
-        </p>
-      ) : (
-        <table class="compact">
-          <tbody>
-            {client.apps.map((app) => (
-              <tr>
-                <td>
-                  <code>{app}</code>
-                </td>
-                <td class="actions">
-                  <ActionForm
-                    action={`${base}/apps/detach`}
-                    csrfToken={session.csrfToken}
-                    needsRecentCheck
-                    confirm={`Détacher ${app} ? Ses prochaines copies attendront un client.`}
-                  >
-                    <input type="hidden" name="app" value={app} />
-                    <button type="submit" class="danger">
-                      Détacher
-                    </button>
-                  </ActionForm>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {props.freeApps !== null && props.freeApps.length === 0 ? (
-        <p class="hint">
-          Toutes les apps qui ont une clé active sont rattachées à un client.
-          Créez la clé d'une nouvelle app dans « Clés d'app ».
-        </p>
-      ) : (
-        <ActionForm
-          action={`${base}/apps`}
-          csrfToken={session.csrfToken}
-          needsRecentCheck
-          class="inline card"
-        >
-          {props.freeApps === null ? (
-            <label>
-              App
-              <input
-                name="app"
-                required
-                pattern="[a-z0-9][a-z0-9\-]{0,62}"
-                placeholder="sample-app-prod"
-              />
-            </label>
-          ) : (
-            <label>
-              App
-              <select name="app" required>
-                {props.freeApps.map((app) => (
-                  <option value={app}>{app}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          <button type="submit">Rattacher l'app</button>
-        </ActionForm>
-      )}
-
-      <h2>Tarif</h2>
-      {price === undefined ? (
-        <p class="notice notice-warn">
-          Aucun tarif : les copies de ce client ne peuvent pas être débitées.
-        </p>
-      ) : (
-        <p>
-          En vigueur depuis le {formatDateTime(price.fromAt)} : coût réel{" "}
-          <strong>{formatMultiple(price.costMultipleThousandths)}</strong>, un
-          crédit à <strong>{formatEuros(price.creditPriceMicroEur)}</strong>.
-        </p>
-      )}
-      {props.prices.length > 1 && (
-        <details class="card">
-          <summary>Versions précédentes</summary>
-          <table class="compact">
-            <thead>
-              <tr>
-                <th>Depuis le</th>
-                <th class="num">Multiple</th>
-                <th class="num">Prix du crédit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.prices.slice(1).map((p) => (
-                <tr>
-                  <td>{formatDateTime(p.fromAt)}</td>
-                  <td class="num">
-                    {formatMultiple(p.costMultipleThousandths)}
-                  </td>
-                  <td class="num">{formatEuros(p.creditPriceMicroEur)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-      )}
-      <ActionForm
-        action={`${base}/prices`}
-        csrfToken={session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <label>
-          Multiple du coût réel
-          <input
-            name="costMultiple"
-            required
-            inputmode="decimal"
-            placeholder={
-              price === undefined
-                ? "2,5"
-                : formatMultiple(price.costMultipleThousandths).slice(2)
-            }
+        <div class="split-main">
+          <WaitingNotice
+            waiting={props.waiting}
+            acceptKnownCost={{
+              action: `${base}/accept-known-cost`,
+              csrfToken: session.csrfToken,
+            }}
           />
-        </label>
-        <label>
-          Prix d'un crédit (€)
-          <input
-            name="creditPrice"
-            required
-            inputmode="decimal"
-            placeholder={
-              price === undefined
-                ? "0,50"
-                : formatEuros(price.creditPriceMicroEur).slice(0, -2)
-            }
-          />
-        </label>
-        <button type="submit">Nouveau tarif</button>
-        <p class="hint">
-          Il s'applique aux copies signalées à partir de maintenant ; les débits
-          déjà faits gardent leur tarif.
-        </p>
-      </ActionForm>
+          <Panel title="Solde" meta={<span>90 jours, projection sur 30</span>}>
+            <BalanceChart
+              history={props.history}
+              projection={props.projection}
+              today={props.today}
+            />
+          </Panel>
 
-      <h2>Factures</h2>
-      <p class="hint">
-        Les factures sont émises dans la plateforme de facturation électronique,
-        jamais ici : l'admin n'en garde que la référence. Une facture
-        enregistrée accorde ses crédits ; sans paiement, des relances partent à
-        30, 45 et 60 jours.
-      </p>
-      {props.invoices.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Date</th>
-              <th class="num">Montant</th>
-              <th class="num">Crédits</th>
-              <th>Payée</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.invoices.map((invoice) => (
-              <tr>
-                <td>
-                  <code>{invoice.number}</code>
-                </td>
-                <td>{formatDay(invoice.issuedOn)}</td>
-                <td class="num">{formatCents(invoice.amountCents)}</td>
-                <td class="num">{formatCredits(invoice.creditsHundredths)}</td>
-                <td>
-                  {invoice.paidOn === null ? (
-                    <ActionForm
-                      action={`${base}/invoices/${invoice.id}/paid`}
-                      csrfToken={session.csrfToken}
-                      needsRecentCheck
-                      class="inline"
-                    >
+          <Panel
+            title="Factures"
+            meta={<span>{props.invoices.length} facture(s)</span>}
+          >
+            {props.invoices.length > 0 && (
+              <table>
+                <thead>
+                  <tr>
+                    <th>N°</th>
+                    <th>Date</th>
+                    <th class="num">Montant</th>
+                    <th class="num">Crédits</th>
+                    <th>Payée</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.invoices.map((invoice) => (
+                    <tr>
+                      <td>
+                        <code>{invoice.number}</code>
+                      </td>
+                      <td class="mono">{formatDay(invoice.issuedOn)}</td>
+                      <td class="num">{formatCents(invoice.amountCents)}</td>
+                      <td class="num">
+                        {formatCredits(invoice.creditsHundredths)}
+                      </td>
+                      <td>
+                        {invoice.paidOn === null ? (
+                          <ActionForm
+                            action={`${base}/invoices/${invoice.id}/paid`}
+                            csrfToken={session.csrfToken}
+                            needsRecentCheck
+                            class="inline row-form"
+                          >
+                            <span class="badge badge-warn">à payer</span>
+                            <input
+                              name="paidOn"
+                              type="date"
+                              required
+                              value={props.today}
+                              aria-label="Payée le"
+                            />
+                            <button type="submit" class="secondary small">
+                              Marquer payée
+                            </button>
+                          </ActionForm>
+                        ) : (
+                          <span class="badge badge-ok">
+                            payée le {formatDay(invoice.paidOn)}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <p class="panel-note hint">
+              Les factures sont émises dans la plateforme de facturation
+              électronique, jamais ici : l'admin n'en garde que la référence.
+              Une facture enregistrée accorde ses crédits ; sans paiement, des
+              relances partent à 30, 45 et 60 jours.
+            </p>
+            <details class="disclosure" id="invoice">
+              <summary>Enregistrer une facture</summary>
+              <ActionForm
+                action={`${base}/invoices`}
+                csrfToken={session.csrfToken}
+                needsRecentCheck
+                class="inline"
+              >
+                <label>
+                  N° de facture
+                  <input
+                    name="number"
+                    required
+                    maxlength={64}
+                    placeholder="F-2030-0001"
+                  />
+                </label>
+                <label>
+                  Date
+                  <input
+                    name="issuedOn"
+                    type="date"
+                    required
+                    value={props.today}
+                  />
+                </label>
+                <label>
+                  Montant (€)
+                  <input
+                    name="amount"
+                    required
+                    inputmode="decimal"
+                    placeholder="100,00"
+                  />
+                </label>
+                <label>
+                  Crédits accordés
+                  <input
+                    name="credits"
+                    required
+                    inputmode="decimal"
+                    placeholder="200"
+                  />
+                </label>
+                <button type="submit">Enregistrer la facture</button>
+              </ActionForm>
+            </details>
+          </Panel>
+
+          <div class="cols">
+            <Panel title="Apps">
+              {client.apps.length === 0 ? (
+                <p class="empty">
+                  Aucune app : les copies signalées par une app ne sont débitées
+                  qu'une fois l'app rattachée au client.
+                </p>
+              ) : (
+                <table>
+                  <tbody>
+                    {client.apps.map((app) => (
+                      <tr>
+                        <td>
+                          <code>{app}</code>
+                        </td>
+                        <td class="actions">
+                          <ActionForm
+                            action={`${base}/apps/detach`}
+                            csrfToken={session.csrfToken}
+                            needsRecentCheck
+                            confirm={`Détacher ${app} ? Ses prochaines copies attendront un client.`}
+                          >
+                            <input type="hidden" name="app" value={app} />
+                            <button type="submit" class="danger small">
+                              Détacher
+                            </button>
+                          </ActionForm>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {props.freeApps !== null && props.freeApps.length === 0 ? (
+                <p class="panel-note hint">
+                  Toutes les apps qui ont une clé active sont rattachées à un
+                  client. Créez la clé d'une nouvelle app dans « Clés d'app ».
+                </p>
+              ) : (
+                <ActionForm
+                  action={`${base}/apps`}
+                  csrfToken={session.csrfToken}
+                  needsRecentCheck
+                  class="inline panel-body"
+                >
+                  {props.freeApps === null ? (
+                    <label>
+                      App
                       <input
-                        name="paidOn"
-                        type="date"
+                        name="app"
                         required
-                        value={props.today}
+                        pattern="[a-z0-9][a-z0-9\-]{0,62}"
+                        placeholder="sample-app-prod"
                       />
-                      <button type="submit" class="secondary">
-                        Marquer payée
-                      </button>
-                    </ActionForm>
+                    </label>
                   ) : (
-                    <span class="badge badge-ok">
-                      le {formatDay(invoice.paidOn)}
-                    </span>
+                    <label>
+                      App
+                      <select name="app" required>
+                        {props.freeApps.map((app) => (
+                          <option value={app}>{app}</option>
+                        ))}
+                      </select>
+                    </label>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <ActionForm
-        action={`${base}/invoices`}
-        csrfToken={session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <label>
-          N° de facture
-          <input
-            name="number"
-            required
-            maxlength={64}
-            placeholder="F-2030-0001"
-          />
-        </label>
-        <label>
-          Date
-          <input name="issuedOn" type="date" required value={props.today} />
-        </label>
-        <label>
-          Montant (€)
-          <input
-            name="amount"
-            required
-            inputmode="decimal"
-            placeholder="100,00"
-          />
-        </label>
-        <label>
-          Crédits accordés
-          <input
-            name="credits"
-            required
-            inputmode="decimal"
-            placeholder="200"
-          />
-        </label>
-        <button type="submit">Enregistrer la facture</button>
-      </ActionForm>
+                  <button type="submit">Rattacher l'app</button>
+                </ActionForm>
+              )}
+            </Panel>
 
-      <h2>Ajustement</h2>
-      <ActionForm
-        action={`${base}/adjustments`}
-        csrfToken={session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <input
-          type="hidden"
-          name="idempotencyKey"
-          value={props.adjustmentKey}
-        />
-        <label>
-          Crédits (+ ou −)
-          <input
-            name="credits"
-            required
-            inputmode="decimal"
-            placeholder="-2,50"
-          />
-        </label>
-        <label class="wide">
-          Note (obligatoire)
-          <input name="note" required maxlength={500} />
-        </label>
-        <button type="submit">Ajuster le solde</button>
-      </ActionForm>
+            <Panel title="Tarif">
+              {price === undefined ? (
+                <p class="notice notice-warn">
+                  Aucun tarif : les copies de ce client ne peuvent pas être
+                  débitées.
+                </p>
+              ) : (
+                <p class="panel-note">
+                  Depuis le {formatDateTime(price.fromAt)} : coût réel{" "}
+                  <strong>
+                    {formatMultiple(price.costMultipleThousandths)}
+                  </strong>
+                  , un crédit à{" "}
+                  <strong>{formatEuros(price.creditPriceMicroEur)}</strong>.
+                </p>
+              )}
+              {props.prices.length > 1 && (
+                <details class="disclosure">
+                  <summary>Versions précédentes</summary>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Depuis le</th>
+                        <th class="num">Multiple</th>
+                        <th class="num">Prix du crédit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {props.prices.slice(1).map((p) => (
+                        <tr>
+                          <td>{formatDateTime(p.fromAt)}</td>
+                          <td class="num">
+                            {formatMultiple(p.costMultipleThousandths)}
+                          </td>
+                          <td class="num">
+                            {formatEuros(p.creditPriceMicroEur)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              )}
+              <details class="disclosure">
+                <summary>Nouveau tarif</summary>
+                <ActionForm
+                  action={`${base}/prices`}
+                  csrfToken={session.csrfToken}
+                  needsRecentCheck
+                  class="inline"
+                >
+                  <label>
+                    Multiple du coût réel
+                    <input
+                      name="costMultiple"
+                      required
+                      inputmode="decimal"
+                      placeholder={
+                        price === undefined
+                          ? "2,5"
+                          : formatMultiple(price.costMultipleThousandths).slice(
+                              2,
+                            )
+                      }
+                    />
+                  </label>
+                  <label>
+                    Prix d'un crédit (€)
+                    <input
+                      name="creditPrice"
+                      required
+                      inputmode="decimal"
+                      placeholder={
+                        price === undefined
+                          ? "0,50"
+                          : formatEuros(price.creditPriceMicroEur).slice(0, -2)
+                      }
+                    />
+                  </label>
+                  <button type="submit">Nouveau tarif</button>
+                  <p class="hint">
+                    Il s'applique aux copies signalées à partir de maintenant ;
+                    les débits déjà faits gardent leur tarif.
+                  </p>
+                </ActionForm>
+              </details>
+            </Panel>
+          </div>
 
-      <h2>Avoirs</h2>
-      <p class="hint">
-        Un avoir émis dans la plateforme de facturation, pour des crédits
-        remboursés en argent (fin de contrat) : ses crédits sortent du solde.
-        Pour rendre le débit d'une copie, utilisez « Rembourser » dans le
-        registre.
-      </p>
-      {props.creditNotes.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Date</th>
-              <th class="num">Montant</th>
-              <th class="num">Crédits retirés</th>
-              <th>Note</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.creditNotes.map((note) => (
-              <tr>
-                <td>
-                  <code>{note.number}</code>
-                </td>
-                <td>{formatDay(note.issuedOn)}</td>
-                <td class="num">{formatCents(note.amountCents)}</td>
-                <td class="num">{formatCredits(note.creditsHundredths)}</td>
-                <td>{note.note}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <details class="card">
-        <summary>Enregistrer un avoir</summary>
-        <ActionForm
-          action={`${base}/credit-notes`}
-          csrfToken={session.csrfToken}
-          needsRecentCheck
-          class="inline"
-        >
-          <label>
-            N° d'avoir
-            <input name="number" required maxlength={64} />
-          </label>
-          <label>
-            Date
-            <input name="issuedOn" type="date" required value={props.today} />
-          </label>
-          <label>
-            Montant (€)
-            <input name="amount" required inputmode="decimal" />
-          </label>
-          <label>
-            Crédits retirés
-            <input name="credits" required inputmode="decimal" />
-          </label>
-          <label class="wide">
-            Note (obligatoire)
-            <input name="note" required maxlength={500} />
-          </label>
-          <button type="submit">Enregistrer l'avoir</button>
-        </ActionForm>
-      </details>
+          <Panel title="Ajustement et avoirs">
+            <details class="disclosure" id="adjust">
+              <summary>Ajuster le solde</summary>
+              <ActionForm
+                action={`${base}/adjustments`}
+                csrfToken={session.csrfToken}
+                needsRecentCheck
+                class="inline"
+              >
+                <input
+                  type="hidden"
+                  name="idempotencyKey"
+                  value={props.adjustmentKey}
+                />
+                <label>
+                  Crédits (+ ou −)
+                  <input
+                    name="credits"
+                    required
+                    inputmode="decimal"
+                    placeholder="-2,50"
+                  />
+                </label>
+                <label class="wide">
+                  Note (obligatoire)
+                  <input name="note" required maxlength={500} />
+                </label>
+                <button type="submit">Ajuster le solde</button>
+              </ActionForm>
+            </details>
+            {props.creditNotes.length > 0 && (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Avoir</th>
+                    <th>Date</th>
+                    <th class="num">Montant</th>
+                    <th class="num">Crédits retirés</th>
+                    <th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.creditNotes.map((note) => (
+                    <tr>
+                      <td>
+                        <code>{note.number}</code>
+                      </td>
+                      <td class="mono">{formatDay(note.issuedOn)}</td>
+                      <td class="num">{formatCents(note.amountCents)}</td>
+                      <td class="num">
+                        {formatCredits(note.creditsHundredths)}
+                      </td>
+                      <td class="wrap">{note.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <details class="disclosure">
+              <summary>Enregistrer un avoir</summary>
+              <p class="hint">
+                Un avoir émis dans la plateforme de facturation, pour des
+                crédits remboursés en argent (fin de contrat) : ses crédits
+                sortent du solde. Pour rendre le débit d'une copie, utilisez «
+                Rembourser » dans le registre.
+              </p>
+              <ActionForm
+                action={`${base}/credit-notes`}
+                csrfToken={session.csrfToken}
+                needsRecentCheck
+                class="inline"
+              >
+                <label>
+                  N° d'avoir
+                  <input name="number" required maxlength={64} />
+                </label>
+                <label>
+                  Date
+                  <input
+                    name="issuedOn"
+                    type="date"
+                    required
+                    value={props.today}
+                  />
+                </label>
+                <label>
+                  Montant (€)
+                  <input name="amount" required inputmode="decimal" />
+                </label>
+                <label>
+                  Crédits retirés
+                  <input name="credits" required inputmode="decimal" />
+                </label>
+                <label class="wide">
+                  Note (obligatoire)
+                  <input name="note" required maxlength={500} />
+                </label>
+                <button type="submit">Enregistrer l'avoir</button>
+              </ActionForm>
+            </details>
+          </Panel>
 
-      <h2>Relances et alertes</h2>
-      {props.reminders.length === 0 ? (
-        <p class="empty">Aucune.</p>
-      ) : (
-        <table class="compact">
-          <thead>
-            <tr>
-              <th>Créée le</th>
-              <th>Objet</th>
-              <th>Envoyée</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.reminders.map((reminder) => (
-              <tr>
-                <td>{formatDateTime(reminder.createdAt)}</td>
-                <td>
-                  {REMINDER_LABELS[reminder.kind]}
-                  {reminder.invoiceNumber !== null && (
-                    <>
-                      {" "}
-                      <code>{reminder.invoiceNumber}</code>
-                    </>
-                  )}
-                  {reminder.balanceHundredths !== null &&
-                    ` (${formatCredits(reminder.balanceHundredths)} crédits)`}
-                </td>
-                <td>
-                  {reminder.sentAt === null ? (
-                    <span class="badge badge-warn">
-                      en attente
-                      {reminder.attempts > 0 &&
-                        `, ${reminder.attempts} échec(s)`}
-                    </span>
-                  ) : (
-                    formatDateTime(reminder.sentAt)
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+          <Panel title="Relances et alertes">
+            {props.reminders.length === 0 ? (
+              <p class="empty">Aucune.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Créée le</th>
+                    <th>Objet</th>
+                    <th>Envoyée</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.reminders.map((reminder) => (
+                    <tr>
+                      <td class="mono">{formatDateTime(reminder.createdAt)}</td>
+                      <td>
+                        {REMINDER_LABELS[reminder.kind]}
+                        {reminder.invoiceNumber !== null && (
+                          <>
+                            {" "}
+                            <code>{reminder.invoiceNumber}</code>
+                          </>
+                        )}
+                        {reminder.balanceHundredths !== null &&
+                          ` (${formatCredits(reminder.balanceHundredths)} crédits)`}
+                      </td>
+                      <td>
+                        {reminder.sentAt === null ? (
+                          <span class="badge badge-warn">
+                            en attente
+                            {reminder.attempts > 0 &&
+                              `, ${reminder.attempts} échec(s)`}
+                          </span>
+                        ) : (
+                          formatDateTime(reminder.sentAt)
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Panel>
 
-      <h2>Coordonnées</h2>
-      <ActionForm
-        action={base}
-        csrfToken={session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <ClientFields client={client} />
-        <label class="checkbox">
-          <input
-            type="checkbox"
-            name="active"
-            value="yes"
-            checked={client.active}
-          />
-          Actif
-        </label>
-        <button type="submit" class="secondary">
-          Enregistrer
-        </button>
-      </ActionForm>
+          <details class="panel disclosure">
+            <summary>Coordonnées</summary>
+            <div class="panel-body">
+              <p class="hint">{RECENT_HINT}</p>
+              <ActionForm
+                action={base}
+                csrfToken={session.csrfToken}
+                needsRecentCheck
+                class="inline"
+              >
+                <ClientFields client={client} />
+                <label class="checkbox">
+                  <input
+                    type="checkbox"
+                    name="active"
+                    value="yes"
+                    checked={client.active}
+                  />
+                  Actif
+                </label>
+                <button type="submit" class="secondary">
+                  Enregistrer
+                </button>
+              </ActionForm>
+            </div>
+          </details>
+        </div>
+      </div>
     </Page>
   );
 }
@@ -809,89 +1039,106 @@ export function LedgerView(props: {
   const oldest = props.movements.at(-1);
   return (
     <Page
-      title={`${client.name} : registre`}
+      title="Registre"
       screen="clients"
+      clientId={client.id}
+      crumbs={[
+        { href: "/clients", label: "Clients" },
+        { href: `/clients/${client.id}`, label: client.name },
+      ]}
       session={session}
       notice={props.notice}
+      actions={<ClientTabs client={client} current="ledger" />}
     >
-      <ClientTabs client={client} current="ledger" />
-      <p>
-        Solde :{" "}
-        <strong>{formatCredits(props.balanceHundredths)} crédits</strong>, la
-        somme de tous les mouvements. Aucun mouvement ne se modifie ni ne
-        s'efface : une erreur se corrige par un nouveau mouvement.
-      </p>
-      {props.movements.length === 0 ? (
-        <p class="empty">Aucun mouvement.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th class="num">N°</th>
-              <th>Inscrit le</th>
-              <th>Type</th>
-              <th>Détail</th>
-              <th class="num">Crédits</th>
-              <th class="num">Solde après</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {props.movements.map((m) => (
-              <tr class={m.refunded ? "muted" : undefined}>
-                <td class="num">{m.id}</td>
-                <td class="nowrap">{formatDateTime(m.recordedAt)}</td>
-                <td>
-                  {MOVEMENT_LABELS[m.kind]}
-                  {m.refunded && " (remboursée)"}
-                </td>
-                <td>
-                  <MovementDetail movement={m} />
-                </td>
-                <td class="num">
-                  <Credits hundredths={m.hundredths} signed />
-                </td>
-                <td class="num">{formatCredits(m.balanceAfter)}</td>
-                <td class="actions">
-                  {m.kind === "debit" && !m.refunded && (
-                    <details>
-                      <summary>Rembourser</summary>
-                      <ActionForm
-                        action={`/clients/${client.id}/refunds`}
-                        csrfToken={session.csrfToken}
-                        needsRecentCheck
-                        class="inline"
-                      >
-                        <input
-                          type="hidden"
-                          name="movementId"
-                          value={String(m.id)}
-                        />
-                        <input
-                          name="note"
-                          required
-                          maxlength={500}
-                          placeholder="Pourquoi (obligatoire)"
-                        />
-                        <button type="submit" class="danger">
-                          Rendre {formatCredits(-m.hundredths)} crédits
-                        </button>
-                      </ActionForm>
-                    </details>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {oldest !== undefined && props.movements.length >= 200 && (
-        <p>
-          <a href={`/clients/${client.id}/ledger?before=${oldest.id}`}>
-            Mouvements plus anciens
-          </a>
+      <Panel
+        title="Mouvements"
+        meta={
+          <span>
+            solde{" "}
+            <strong class="num">
+              <Credits hundredths={props.balanceHundredths} />
+            </strong>{" "}
+            crédits
+          </span>
+        }
+      >
+        <p class="panel-note hint">
+          Le solde est la somme de tous les mouvements. Aucun mouvement ne se
+          modifie ni ne s'efface : une erreur se corrige par un nouveau
+          mouvement.
         </p>
-      )}
+        {props.movements.length === 0 ? (
+          <p class="empty">Aucun mouvement.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th class="num">N°</th>
+                <th>Inscrit le</th>
+                <th>Type</th>
+                <th>Détail</th>
+                <th class="num">Crédits</th>
+                <th class="num">Solde après</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {props.movements.map((m) => (
+                <tr class={m.refunded ? "muted" : undefined}>
+                  <td class="num">{m.id}</td>
+                  <td class="mono">{formatDateTime(m.recordedAt)}</td>
+                  <td>
+                    {MOVEMENT_LABELS[m.kind]}
+                    {m.refunded && " (remboursée)"}
+                  </td>
+                  <td class="wrap">
+                    <MovementDetail movement={m} />
+                  </td>
+                  <td class="num">
+                    <Credits hundredths={m.hundredths} signed />
+                  </td>
+                  <td class="num">{formatCredits(m.balanceAfter)}</td>
+                  <td class="actions">
+                    {m.kind === "debit" && !m.refunded && (
+                      <details>
+                        <summary>Rembourser</summary>
+                        <ActionForm
+                          action={`/clients/${client.id}/refunds`}
+                          csrfToken={session.csrfToken}
+                          needsRecentCheck
+                          class="inline"
+                        >
+                          <input
+                            type="hidden"
+                            name="movementId"
+                            value={String(m.id)}
+                          />
+                          <input
+                            name="note"
+                            required
+                            maxlength={500}
+                            placeholder="Pourquoi (obligatoire)"
+                          />
+                          <button type="submit" class="danger small">
+                            Rendre {formatCredits(-m.hundredths)} crédits
+                          </button>
+                        </ActionForm>
+                      </details>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {oldest !== undefined && props.movements.length >= 200 && (
+          <p class="panel-foot">
+            <a href={`/clients/${client.id}/ledger?before=${oldest.id}`}>
+              Mouvements plus anciens
+            </a>
+          </p>
+        )}
+      </Panel>
     </Page>
   );
 }
@@ -910,116 +1157,126 @@ export function StatementView(props: {
     kept.reduce((sum, line) => sum + pick(line), 0);
   return (
     <Page
-      title={`${client.name} : relevé de ${monthLabel(props.month)}`}
+      title={`Relevé de ${monthLabel(props.month)}`}
       screen="clients"
+      clientId={client.id}
+      crumbs={[
+        { href: "/clients", label: "Clients" },
+        { href: `/clients/${client.id}`, label: client.name },
+      ]}
       session={session}
+      actions={<ClientTabs client={client} current="statement" />}
     >
-      <ClientTabs client={client} current="statement" />
-      <div class="toolbar">
-        <MonthPicker
-          action={`/clients/${client.id}/statement`}
-          month={props.month}
-          months={props.months}
-        />
-        <a
-          class="button secondary"
-          href={`/clients/${client.id}/statement/export?month=${props.month}`}
-        >
-          Exporter le relevé (TSV)
-        </a>
-      </div>
-      <section class="stats">
-        <Stat label="Copies débitées" value={String(kept.length)} />
-        <Stat
+      <section class="kpis kpis-4" aria-label="Chiffres du relevé">
+        <Kpi label="Copies débitées" value={String(kept.length)} />
+        <Kpi
           label="Crédits débités"
           value={formatCredits(props.margin?.debitedHundredths ?? 0)}
         />
-        <Stat
+        <Kpi
           label="Crédits débités (€)"
           value={formatEuros(props.margin?.valueMicroEur ?? 0)}
         />
-        <Stat
+        <Kpi
           label="Marge (€)"
           value={
             props.margin?.marginMicroEur == null
               ? "—"
               : formatEuros(props.margin.marginMicroEur)
           }
-          flag={(props.margin?.marginMicroEur ?? 0) < 0}
+          tone={(props.margin?.marginMicroEur ?? 0) < 0 ? "error" : undefined}
         />
       </section>
-      {props.margin !== null && (
-        <p class="hint">
-          Coût réel du mois : {formatUsd(props.margin.realCostMicroUsd)} USD,{" "}
-          {props.margin.realCostMicroEur === null
-            ? "sans taux en vigueur"
-            : formatEuros(props.margin.realCostMicroEur)}{" "}
-          (tous les appels des apps du client, tentatives en échec et appels
-          internes compris). Une copie n'est débitée que pour sa dernière
-          tentative.
-        </p>
-      )}
-      {props.lines.length === 0 ? (
-        <p class="empty">Aucune copie débitée ce mois-ci.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Signalée le</th>
-              <th>App</th>
-              <th>Copie</th>
-              <th class="num">Appels</th>
-              <th class="num">Coût (USD)</th>
-              <th class="num">Coût (€)</th>
-              <th class="num">Crédits</th>
-              <th class="num">Valeur (€)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.lines.map((line) => (
-              <tr class={line.refunded ? "muted" : undefined}>
-                <td class="nowrap">{formatDateTime(line.at)}</td>
-                <td>
-                  <code>{line.app}</code>
-                </td>
-                <td>
-                  <code title={`tentative ${line.attemptRef}`}>
-                    {line.copyRef}
-                  </code>
-                  {line.refunded && " (remboursée)"}
+      <Panel
+        title="Copies débitées"
+        meta={
+          <>
+            <MonthTabs
+              action={`/clients/${client.id}/statement`}
+              month={props.month}
+              months={props.months}
+            />
+            <a
+              class="button secondary small"
+              href={`/clients/${client.id}/statement/export?month=${props.month}`}
+            >
+              Exporter (TSV)
+            </a>
+          </>
+        }
+      >
+        {props.margin !== null && (
+          <p class="panel-note hint">
+            Coût réel du mois : {formatUsd(props.margin.realCostMicroUsd)} USD,{" "}
+            {props.margin.realCostMicroEur === null
+              ? "sans taux en vigueur"
+              : formatEuros(props.margin.realCostMicroEur)}{" "}
+            (tous les appels des apps du client, tentatives en échec et appels
+            internes compris). Une copie n'est débitée que pour sa dernière
+            tentative.
+          </p>
+        )}
+        {props.lines.length === 0 ? (
+          <p class="empty">Aucune copie débitée ce mois-ci.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Signalée le</th>
+                <th>Copie et app</th>
+                <th class="num">Appels</th>
+                <th class="num">Coût (USD)</th>
+                <th class="num">Coût (€)</th>
+                <th class="num">Crédits</th>
+                <th class="num">Valeur (€)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.lines.map((line) => (
+                <tr class={line.refunded ? "muted" : undefined}>
+                  <td class="mono">{formatDateTime(line.at)}</td>
+                  <td class="wrap">
+                    <code title={`tentative ${line.attemptRef}`}>
+                      {line.copyRef}
+                    </code>{" "}
+                    <code class="dim">{line.app}</code>
+                    {line.refunded && " (remboursée)"}
+                  </td>
+                  <td class="num">
+                    {line.calls}
+                    {line.callsWithUnknownCost > 0 && (
+                      <span
+                        class="flag"
+                        title="Appels sans coût connu : non comptés"
+                      >
+                        {" "}
+                        ({line.callsWithUnknownCost} sans coût connu)
+                      </span>
+                    )}
+                  </td>
+                  <td class="num">{formatUsd(line.costMicroUsd)}</td>
+                  <td class="num">{formatEuros(line.costMicroEur)}</td>
+                  <td class="num">{formatCredits(line.debitedHundredths)}</td>
+                  <td class="num">{formatEuros(line.valueMicroEur)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th colspan={3}>Total (hors copies remboursées)</th>
+                <td class="num">{formatUsd(total((l) => l.costMicroUsd))}</td>
+                <td class="num">{formatEuros(total((l) => l.costMicroEur))}</td>
+                <td class="num">
+                  {formatCredits(total((l) => l.debitedHundredths))}
                 </td>
                 <td class="num">
-                  {line.calls}
-                  {line.callsWithUnknownCost > 0 && (
-                    <span
-                      class="flag"
-                      title="Appels sans coût connu : non comptés"
-                    >
-                      {" "}
-                      ({line.callsWithUnknownCost} sans coût connu)
-                    </span>
-                  )}
+                  {formatEuros(total((l) => l.valueMicroEur))}
                 </td>
-                <td class="num">{formatUsd(line.costMicroUsd)}</td>
-                <td class="num">{formatEuros(line.costMicroEur)}</td>
-                <td class="num">{formatCredits(line.debitedHundredths)}</td>
-                <td class="num">{formatEuros(line.valueMicroEur)}</td>
               </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr>
-              <th colspan={4}>Total (hors copies remboursées)</th>
-              <td class="num">{formatUsd(total((l) => l.costMicroUsd))}</td>
-              <td class="num">{formatEuros(total((l) => l.costMicroEur))}</td>
-              <td class="num">
-                {formatCredits(total((l) => l.debitedHundredths))}
-              </td>
-              <td class="num">{formatEuros(total((l) => l.valueMicroEur))}</td>
-            </tr>
-          </tfoot>
-        </table>
-      )}
+            </tfoot>
+          </table>
+        )}
+      </Panel>
     </Page>
   );
 }
@@ -1041,79 +1298,90 @@ export function SettingsView(props: {
       notice={props.notice}
     >
       <p class="hint">{RECENT_HINT}</p>
-      <h2>Taux USD → EUR</h2>
-      <p class="hint">
-        Les fournisseurs facturent en dollars ; le taux convertit le coût réel
-        des copies en euros. Il est fixé à la main et s'applique aux copies
-        signalées après lui ; les débits déjà faits gardent leur taux.
-      </p>
-      {current === undefined ? (
-        <p class="notice notice-warn">
-          Aucun taux : aucune copie ne peut être débitée.
-        </p>
-      ) : (
-        <p>
-          En vigueur depuis le {formatDateTime(current.fromAt)} :{" "}
-          <strong>1 USD = {formatRate(current.microEurPerUsd)} €</strong>.
-        </p>
-      )}
-      {older.length > 0 && (
-        <table class="compact">
-          <thead>
-            <tr>
-              <th>Depuis le</th>
-              <th class="num">1 USD en €</th>
-            </tr>
-          </thead>
-          <tbody>
-            {older.map((rate) => (
-              <tr class="muted">
-                <td>{formatDateTime(rate.fromAt)}</td>
-                <td class="num">{formatRate(rate.microEurPerUsd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <ActionForm
-        action="/settings/exchange-rates"
-        csrfToken={session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <label>
-          1 USD en € (six décimales au plus)
-          <input name="rate" required inputmode="decimal" placeholder="0,90" />
-        </label>
-        <button type="submit">Nouveau taux</button>
-      </ActionForm>
-
-      <h2>Envoi des mails</h2>
-      {props.mailer === null ? (
-        <p class="notice notice-warn">
-          Aucun serveur SMTP : les relances attendent dans la file. Réglez{" "}
-          <code>SMTP_HOST</code>, <code>MAIL_FROM</code> et{" "}
-          <code>OPERATOR_EMAIL</code> dans l'environnement de l'admin, puis
-          redémarrez-le.
-        </p>
-      ) : (
-        <>
-          <p>
-            Serveur : <code>{props.mailer}</code>. Chaque relance part au mail
-            de facturation du client, en copie à{" "}
-            <code>{props.operatorEmail}</code>.
+      <div class="cols">
+        <Panel title="Taux USD → EUR">
+          <p class="panel-note hint">
+            Les fournisseurs facturent en dollars ; le taux convertit le coût
+            réel des copies en euros. Il est fixé à la main et s'applique aux
+            copies signalées après lui ; les débits déjà faits gardent leur
+            taux.
           </p>
+          {current === undefined ? (
+            <p class="notice notice-warn">
+              Aucun taux : aucune copie ne peut être débitée.
+            </p>
+          ) : (
+            <p class="panel-note">
+              En vigueur depuis le {formatDateTime(current.fromAt)} :{" "}
+              <strong>1 USD = {formatRate(current.microEurPerUsd)} €</strong>.
+            </p>
+          )}
+          {older.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th>Depuis le</th>
+                  <th class="num">1 USD en €</th>
+                </tr>
+              </thead>
+              <tbody>
+                {older.map((rate) => (
+                  <tr class="muted">
+                    <td class="mono">{formatDateTime(rate.fromAt)}</td>
+                    <td class="num">{formatRate(rate.microEurPerUsd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <ActionForm
-            action="/settings/test-mail"
+            action="/settings/exchange-rates"
             csrfToken={session.csrfToken}
             needsRecentCheck
+            class="inline panel-body"
           >
-            <button type="submit" class="secondary">
-              Envoyer un mail de test
-            </button>
+            <label>
+              1 USD en € (six décimales au plus)
+              <input
+                name="rate"
+                required
+                inputmode="decimal"
+                placeholder="0,90"
+              />
+            </label>
+            <button type="submit">Nouveau taux</button>
           </ActionForm>
-        </>
-      )}
+        </Panel>
+
+        <Panel title="Envoi des mails">
+          {props.mailer === null ? (
+            <p class="notice notice-warn">
+              Aucun serveur SMTP : les relances attendent dans la file. Réglez{" "}
+              <code>SMTP_HOST</code>, <code>MAIL_FROM</code> et{" "}
+              <code>OPERATOR_EMAIL</code> dans l'environnement de l'admin, puis
+              redémarrez-le.
+            </p>
+          ) : (
+            <>
+              <p class="panel-note">
+                Serveur : <code>{props.mailer}</code>. Chaque relance part au
+                mail de facturation du client, en copie à{" "}
+                <code>{props.operatorEmail}</code>.
+              </p>
+              <ActionForm
+                action="/settings/test-mail"
+                csrfToken={session.csrfToken}
+                needsRecentCheck
+                class="panel-body"
+              >
+                <button type="submit" class="secondary">
+                  Envoyer un mail de test
+                </button>
+              </ActionForm>
+            </>
+          )}
+        </Panel>
+      </div>
     </Page>
   );
 }

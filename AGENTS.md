@@ -10,7 +10,7 @@ the operator's passkey-protected interface to it. Read [`GLOSSARY.md`](GLOSSARY.
 
 Bun (workspaces, runtime, `bun:sqlite`), TypeScript strict, Hono for HTTP
 (and Hono JSX for the admin's server-rendered pages: no SPA, no inline
-script), Zod at every boundary, Vitest run under Bun, Biome for lint and
+script but the theme line allowed by its hash), Zod at every boundary, Vitest run under Bun, Biome for lint and
 format. `bun run dev` runs the gateway, fake providers and the admin locally
 with fictitious data.
 Usage records live in one SQLite file in WAL mode (ADR 0007): no Postgres, no

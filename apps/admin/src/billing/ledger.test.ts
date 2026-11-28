@@ -103,6 +103,33 @@ describe("balance", () => {
     ).toEqual([10_000]);
   });
 
+  it("gives the balance at the end of each day with movements, and the credits consumed that day", () => {
+    grant(100);
+    ledger.recordReports([
+      report({ reportedAt: iso(START + DAY) }),
+      report({ reportedAt: iso(START + DAY + 60_000) }),
+    ]);
+    now = START + 2 * DAY;
+    ledger.debitPendingReports();
+    const debit = ledger.movements(1).find((m) => m.kind === "debit");
+    ledger.refund(1, debit?.id ?? 0, "The copy was processed twice");
+    ledger.adjust(1, {
+      hundredths: -100,
+      note: "Correction",
+      idempotencyKey: "form-0002",
+    });
+    expect(ledger.dailyBalances(1)).toEqual([
+      { day: "2030-01-01", balanceHundredths: 10_000, consumedHundredths: 0 },
+      {
+        day: "2030-01-02",
+        balanceHundredths: 9_000,
+        consumedHundredths: 1_000,
+      },
+      { day: "2030-01-03", balanceHundredths: 9_400, consumedHundredths: -500 },
+    ]);
+    expect(ledger.dailyBalances(2)).toEqual([]);
+  });
+
   it("refuses any change or removal of a movement", () => {
     grant(100);
     expect(() => db.run("UPDATE ledger_movements SET hundredths = 1")).toThrow(

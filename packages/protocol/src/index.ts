@@ -43,7 +43,10 @@ export {
   newAppKeySchema,
   newAppSigningKeyRequestSchema,
   refSearchSchema,
+  type UsageDay,
   type UsageMonth,
+  usageDaySchema,
+  usageDaysSchema,
   usageMonthSchema,
   usageMonthsSchema,
 } from "./internal-api";

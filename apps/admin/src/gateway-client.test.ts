@@ -13,6 +13,7 @@ import {
   FAKE_MONTH_USAGE,
   FAKE_PRICE_LIST,
   FAKE_SUMMARY,
+  FAKE_USAGE_DAYS,
   type FakeGateway,
 } from "./testing/fake-gateway";
 
@@ -33,6 +34,10 @@ beforeEach(() => {
 describe("gateway client", () => {
   it("reads a month's usage with signed requests", async () => {
     expect(await client.monthUsage("2030-01")).toEqual(FAKE_MONTH_USAGE);
+  });
+
+  it("reads a month's totals per day", async () => {
+    expect(await client.usageDays("2030-01")).toEqual(FAKE_USAGE_DAYS);
   });
 
   it("reads the price list", async () => {

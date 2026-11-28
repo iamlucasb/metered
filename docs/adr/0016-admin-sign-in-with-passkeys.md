@@ -36,10 +36,12 @@ checks, with its own SQLite tables for the rest.
 - **Every sign-in event is in the audit log** (ADR 0017); a failure tells the
   browser nothing of its cause.
 - **Pages.** Server-rendered with Hono's JSX, one stylesheet and one small
-  script of our own for the WebAuthn calls, from the admin's origin only:
-  CSP `default-src 'none'`, `script-src 'self'`, no inline code. Every
-  change must come from the admin's origin and carry the session's CSRF
-  token. No SPA framework, no build step.
+  script of our own (the WebAuthn calls, the theme, the command palette and
+  the shortcuts), from the admin's origin only: CSP `default-src 'none'`,
+  `script-src 'self'` plus the SHA-256 hash of one fixed inline line that
+  sets the chosen theme before paint; no other inline code, no inline
+  style. Every change must come from the admin's origin and carry the
+  session's CSRF token. No SPA framework, no build step.
 
 Synced passkeys (a password manager, a platform keychain) are NIST AAL2,
 not AAL3: ASVS 6.3.3 at level 3 asks for a hardware authenticator. The

@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import {
   generateRequestSigningKeys,
   readRequestSigner,
@@ -175,8 +176,8 @@ async function signedInBrowser(): Promise<Browser> {
 describe("admin: security of every response", () => {
   it("sends a strict CSP and the usual hardening headers", async () => {
     const response = await new Browser().request("/sign-in");
-    expect(response.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    expect(response.headers.get("content-security-policy")).toMatch(
+      /^default-src 'none'; script-src 'self' 'sha256-[A-Za-z0-9+/]{43}='; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'$/,
     );
     expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
@@ -185,6 +186,35 @@ describe("admin: security of every response", () => {
       "max-age=",
     );
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("allows one inline script, the theme's, by its hash, and no inline style", async () => {
+    const browser = await signedInBrowser();
+    for (const path of ["/sign-in", "/", "/usage", "/clients", "/keys"]) {
+      const response =
+        path === "/sign-in"
+          ? await new Browser().request(path)
+          : await browser.request(path);
+      const page = await response.text();
+      // Two script elements: the theme line, inline, and admin.js.
+      const scripts = page.toLowerCase().split("<script").slice(1);
+      expect(scripts).toHaveLength(2);
+      expect(
+        scripts[1]?.startsWith(' src="/static/admin.js" defer=""></script>'),
+      ).toBe(true);
+      const theme = scripts[0] ?? "";
+      expect(theme.startsWith(">")).toBe(true);
+      const hash = createHash("sha256")
+        .update(
+          page.slice(page.indexOf("<script>") + 8).split("</script>")[0] ?? "",
+        )
+        .digest("base64");
+      expect(response.headers.get("content-security-policy")).toContain(
+        `'sha256-${hash}'`,
+      );
+      expect(page).not.toMatch(/\sstyle=/);
+      expect(page).not.toContain("<style");
+    }
   });
 
   it("sends the session cookie HttpOnly, Secure, SameSite=Strict, host-only", async () => {
@@ -372,21 +402,62 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("OpenAI");
     expect(page).toContain("12,3457");
     expect(page).toContain("Gemini (Vertex AI)");
-    expect(page).toMatch(/Appels sans prix<\/span><span class="stat-value">3</);
-    expect(page).toMatch(
-      /Appels à usage inconnu<\/span><span class="stat-value">2</,
+    expect(page).toMatch(/Sans prix<\/p><p class="kpi-value num warn">3</);
+    expect(page).toMatch(/Usage inconnu<\/p><p class="kpi-value num warn">2</);
+    expect(page).toMatch(/En échec<\/p><p class="kpi-value num warn">3</);
+  });
+
+  it("charts six months of credits billed, provider cost and margin, with their table", async () => {
+    clients.setExchangeRate(800_000);
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain('role="img" aria-labelledby="margin-trend-title');
+    expect(page).toContain(
+      '<title id="margin-trend-title">Facturé, coût fournisseurs et marge, par mois</title>',
     );
-    expect(page).toMatch(/Appels en échec<\/span><span class="stat-value">3</);
+    for (const month of ["août 2029", "décembre 2029", "janvier 2030"]) {
+      expect(page).toContain(`<td>${month}</td>`);
+    }
+    // January: 12.595678 USD at 0.80 = 10.08 EUR of cost, nothing billed.
+    expect(page).toContain("-10,08\u00a0€");
+  });
+
+  it("lists what needs a look on the overview", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("Aucun taux USD → EUR");
+    expect(page).toContain("3 appel(s) sans prix");
+    expect(page).toContain("1 prix à confirmer");
   });
 
   it("shows the usage by app, by provider and model, by month, and the copies", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/usage?month=2030-01");
+    expect(page).toContain(
+      "Aucun contenu n&#39;est conservé : seules les métadonnées des appels le sont.",
+    );
     expect(page).toContain("sample-app-preprod");
     expect(page).toContain("sample-app-prod");
     expect(page).toContain("example-gemini-unpriced-model");
     expect(page).toContain("décembre 2029");
     expect(page).toContain(FAKE_COPY_REF);
+  });
+
+  it("charts the month's cost and calls to watch per day, every day of the month", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/usage?month=2030-01");
+    expect(page).toContain(
+      'aria-labelledby="cost-per-day-title cost-per-day-desc"',
+    );
+    expect(page).toContain(
+      'aria-labelledby="calls-to-watch-title calls-to-watch-desc"',
+    );
+    // The day of 2030-01-03 in the table: 8.595678 USD, 1 failed call, 2 of unknown usage.
+    expect(page).toContain('<td>03/01/2030</td><td class="num">8,5957</td>');
+    expect(page).toContain(
+      '<td>03/01/2030</td><td class="num">1</td><td class="num">0</td><td class="num">2</td>',
+    );
+    expect(page).toContain("<td>31/01/2030</td>");
   });
 
   it("finds a copy by part of its ref", async () => {
@@ -402,7 +473,8 @@ describe("admin: overview and usage", () => {
       `/usage?ref=${encodeURIComponent("<script>")}`,
     );
     expect(page).toContain("ne contient que");
-    expect(page).not.toContain("<script>");
+    expect(page).toContain('value="&lt;script&gt;"');
+    expect(page).not.toContain('value="<script>"');
   });
 
   it("exports the month exactly as `usage:summary` prints it, and logs the export", async () => {
@@ -682,6 +754,47 @@ describe("admin: clients", () => {
     expect(ledger.balance(1)).toBe(-250);
   });
 
+  it("charts the client's balance and dates its zero at the last 30 days' pace", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setExchangeRate(800_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    clients.attachApp(1, "sample-app-preprod");
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "100",
+    });
+    expect(await browser.page(base)).toContain(
+      "Aucune consommation sur les 30 derniers jours",
+    );
+    ledger.recordReports([
+      {
+        id: 1,
+        app: "sample-app-preprod",
+        copyRef: FAKE_COPY_REF,
+        attemptRef: "attempt-ref-000000002",
+        finishedAt: "2030-01-15T08:00:00.000Z",
+        reportedAt: "2030-01-15T08:00:01.000Z",
+        costMicroUsd: 1_250_000,
+        calls: 3,
+        callsWithUnknownCost: 0,
+      },
+    ]);
+    ledger.debitPendingReports();
+    const page = await browser.page(base);
+    expect(page).toContain(
+      'aria-labelledby="balance-trend-title balance-trend-desc"',
+    );
+    // 5 credits in 30 days; 95 credits last 570 days from 2030-01-15.
+    expect(page).toContain("zéro vers le 08/08/2031");
+    expect(page).toContain("<td>15/01/2030</td>");
+  });
+
   it("shows the ledger and gives a copy's debit back from it", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
@@ -891,5 +1004,98 @@ describe("admin: ledger safeguards", () => {
     );
     ledger.debitPendingReports();
     expect(ledger.balance(1)).toBe(-500);
+  });
+});
+
+describe("admin: command palette", () => {
+  type PaletteItem = {
+    kind: string;
+    label: string;
+    hint: string;
+    href: string;
+  };
+
+  async function search(browser: Browser, q: string): Promise<PaletteItem[]> {
+    const response = await browser.request(
+      `/palette?q=${encodeURIComponent(q)}`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    return ((await response.json()) as { items: PaletteItem[] }).items;
+  }
+
+  beforeEach(() => {
+    clients.create({
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      active: true,
+    });
+  });
+
+  it("offers every screen and every client before anything is typed", async () => {
+    const browser = await signedInBrowser();
+    const items = await search(browser, "");
+    expect(items.map((item) => item.href)).toEqual([
+      "/",
+      "/usage",
+      "/clients",
+      "/settings",
+      "/keys",
+      "/prices",
+      "/audit",
+      "/security",
+      "/clients/1",
+    ]);
+  });
+
+  it("finds screens and clients without minding case or accents", async () => {
+    const browser = await signedInBrowser();
+    expect(await search(browser, "securite")).toEqual([
+      { kind: "screen", label: "Sécurité", hint: "g s", href: "/security" },
+    ]);
+    expect(await search(browser, "ATELIER")).toEqual([
+      {
+        kind: "client",
+        label: "Atelier Exemple",
+        hint: "0,00 crédits",
+        href: "/clients/1",
+      },
+    ]);
+  });
+
+  it("finds app keys by app name, and copies by part of their ref", async () => {
+    const browser = await signedInBrowser();
+    expect(await search(browser, "preprod")).toEqual([
+      {
+        kind: "app-key",
+        label: "sample-app-preprod",
+        hint: "clé n° 1",
+        href: "/keys#key-1",
+      },
+    ]);
+    expect(await search(browser, "6d4a1e9")).toEqual([
+      {
+        kind: "copy",
+        label: FAKE_COPY_REF,
+        hint: "sample-app-preprod",
+        href: `/usage?ref=${FAKE_COPY_REF}#copies`,
+      },
+    ]);
+  });
+
+  it("still finds screens and clients when the gateway is down", async () => {
+    const browser = await signedInBrowser();
+    gateway.failWith = 502;
+    expect((await search(browser, "atelier")).map((i) => i.kind)).toEqual([
+      "client",
+    ]);
+  });
+
+  it("answers nothing outside a session", async () => {
+    const response = await new Browser().request("/palette?q=atelier");
+    expect(response.status).toBe(303);
+    expect(await response.text()).not.toContain("Atelier");
   });
 });
