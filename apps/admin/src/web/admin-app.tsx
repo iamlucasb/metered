@@ -9,6 +9,7 @@ import type { Child } from "hono/jsx";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
+import { operatorMonthMargin } from "../billing/margin";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { AdminEnv } from "./admin-env";
 import {
@@ -18,8 +19,16 @@ import {
   SignInView,
 } from "./auth-views";
 import { addBillingRoutes, type Billing } from "./billing-routes";
-import { monthOf } from "./format";
-import { BarePage, type Notice, Page, type PageSession } from "./layout";
+import { monthOf, monthsUpTo } from "./format";
+import {
+  BarePage,
+  balanceStateOf,
+  type Notice,
+  Page,
+  type PageSession,
+  type SidebarClient,
+  THEME_SCRIPT_HASH,
+} from "./layout";
 import {
   AuditView,
   KeysView,
@@ -27,8 +36,9 @@ import {
   PricesView,
   SecurityView,
 } from "./operation-views";
+import { paletteItems } from "./palette";
 import { createRateLimiter } from "./rate-limit";
-import { OverviewView, UsageView } from "./usage-views";
+import { type AppClient, OverviewView, UsageView } from "./usage-views";
 
 export type AdminAppDependencies = {
   readonly auth: Auth;
@@ -63,12 +73,12 @@ const STATIC = {
 } as const;
 
 /**
- * Scripts and styles from this origin only, no inline code, no frames, forms
- * to this origin only.
+ * Scripts and styles from this origin only, no inline code but the theme
+ * script, allowed by its hash; no frames, forms to this origin only.
  */
 const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
-  "script-src 'self'",
+  `script-src 'self' ${THEME_SCRIPT_HASH}`,
   "style-src 'self'",
   "img-src 'self'",
   "connect-src 'self'",
@@ -153,8 +163,25 @@ export function createAdminApp(
     deleteCookie(c, cookieName, { path: "/", secure, ...cookiePrefix });
   }
 
+  /** Every client with its balance, for the sidebar and the palette. */
+  function sidebarClients(): SidebarClient[] {
+    return dependencies.billing.clients.list().map((client) => {
+      const balanceHundredths = dependencies.billing.ledger.balance(client.id);
+      return {
+        id: client.id,
+        name: client.name,
+        balanceHundredths,
+        state: balanceStateOf(client, balanceHundredths),
+      };
+    });
+  }
+
   function pageSession(session: Session): PageSession {
-    return { csrfToken: session.csrfToken, recent: auth.isRecent(session) };
+    return {
+      csrfToken: session.csrfToken,
+      recent: auth.isRecent(session),
+      clients: sidebarClients(),
+    };
   }
 
   function signedInSession(c: Context<AdminEnv>): Session {
@@ -367,6 +394,7 @@ export function createAdminApp(
     "/keys/*",
     "/prices",
     "/audit",
+    "/palette",
     "/security",
     "/security/*",
     "/reauth",
@@ -417,11 +445,22 @@ export function createAdminApp(
 
   app.get("/", async (c) => {
     const month = monthParam(c);
+    const { clients, ledger } = dependencies.billing;
     const [months, usage, priceList] = await Promise.all([
       gateway.usageMonths(),
       gateway.monthUsage(month),
       gateway.priceList(),
     ]);
+    const trend = monthsUpTo(month, 6).map((m) => ({
+      month: m,
+      margin: operatorMonthMargin({
+        month: m,
+        costMicroUsd: months.find((u) => u.month === m)?.costMicroUsd ?? 0,
+        debited: ledger.monthTotals(m),
+        exchangeRateAt: (at) => clients.exchangeRateAt(at),
+        nowMs: now(),
+      }),
+    }));
     return c.html(
       document(
         <OverviewView
@@ -430,6 +469,10 @@ export function createAdminApp(
           months={months.map((m) => m.month)}
           usage={usage}
           priceList={priceList}
+          trend={trend}
+          unpaid={ledger.unpaidInvoices()}
+          waiting={ledger.waitingReports()}
+          today={new Date(now()).toISOString().slice(0, 10)}
         />,
       ),
     );
@@ -440,9 +483,10 @@ export function createAdminApp(
     const refQuery = c.req.query("ref")?.trim();
     const ref = refQuery === undefined || refQuery === "" ? null : refQuery;
     const refValid = ref === null || refSearchSchema.safeParse(ref).success;
-    const [months, usage, copies] = await Promise.all([
+    const [months, usage, days, copies] = await Promise.all([
       gateway.usageMonths(),
       gateway.monthUsage(month),
+      gateway.usageDays(month),
       ref !== null && refValid
         ? gateway.copyUsage({ ref })
         : refValid
@@ -456,12 +500,35 @@ export function createAdminApp(
           month={month}
           months={months}
           usage={usage}
+          days={days}
           copies={copies}
           ref={ref}
           refError={!refValid}
+          appClients={appClients()}
         />,
       ),
     );
+  });
+
+  /** The client of each app that has one. */
+  function appClients(): Map<string, AppClient> {
+    return new Map(
+      dependencies.billing.clients
+        .list()
+        .flatMap((client) =>
+          client.apps.map((app): [string, AppClient] => [
+            app,
+            { id: client.id, name: client.name },
+          ]),
+        ),
+    );
+  }
+
+  app.get("/palette", async (c) => {
+    const query = (c.req.query("q") ?? "").slice(0, 64);
+    return c.json({
+      items: await paletteItems(query, { clients: sidebarClients(), gateway }),
+    });
   });
 
   app.get("/usage/export", async (c) => {

@@ -9,7 +9,13 @@ import type {
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
 import { formatDateTime, formatPrice } from "./format";
-import { ActionForm, type Notice, Page, type PageSession } from "./layout";
+import {
+  ActionForm,
+  type Notice,
+  Page,
+  type PageSession,
+  Panel,
+} from "./layout";
 import { PROVIDER_LABELS } from "./usage-totals";
 
 function RecentCheckHint(props: { session: PageSession }) {
@@ -35,166 +41,179 @@ export function KeysView(props: {
       session={props.session}
       notice={props.notice}
     >
-      <p>
-        Une clé par app et par environnement. Pour une rotation : créez la
-        nouvelle clé, passez l'app dessus, puis révoquez l'ancienne.
-      </p>
       <RecentCheckHint session={props.session} />
-      <ActionForm
-        action="/keys"
-        csrfToken={props.session.csrfToken}
-        needsRecentCheck
-        class="inline card"
+      <Panel
+        title="Clés d'app"
+        meta={
+          <span>
+            {props.keys.filter((k) => k.revokedAt === null).length} active(s)
+          </span>
+        }
       >
-        <label>
-          App
-          <input
-            name="app"
-            required
-            pattern="[a-z0-9][a-z0-9\-]{0,62}"
-            placeholder="sample-app-preprod"
-            spellcheck={false}
-            autocomplete="off"
-            title="Minuscules, chiffres et tirets"
-          />
-        </label>
-        <button type="submit">Créer une clé</button>
-      </ActionForm>
-      {props.keys.length === 0 ? (
-        <p class="empty">Aucune clé.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th class="num">N°</th>
-              <th>App</th>
-              <th>Créée le</th>
-              <th>État</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {props.keys.map((key) => (
-              <tr class={key.revokedAt === null ? undefined : "muted"}>
-                <td class="num">{key.id}</td>
-                <td>
-                  <code>{key.app}</code>
-                </td>
-                <td>{formatDateTime(key.createdAt)}</td>
-                <td>
-                  {key.revokedAt === null ? (
-                    <span class="badge badge-ok">active</span>
-                  ) : (
-                    `révoquée le ${formatDateTime(key.revokedAt)}`
-                  )}
-                </td>
-                <td class="actions">
-                  {key.revokedAt === null && (
-                    <ActionForm
-                      action={`/keys/${key.id}/revoke`}
-                      csrfToken={props.session.csrfToken}
-                      needsRecentCheck
-                      confirm={`Révoquer la clé n° ${key.id} de ${key.app} ? Les appels qui la présentent seront refusés aussitôt.`}
-                    >
-                      <button type="submit" class="danger">
-                        Révoquer
-                      </button>
-                    </ActionForm>
-                  )}
-                </td>
+        <p class="panel-note hint">
+          Une clé par app et par environnement. Pour une rotation : créez la
+          nouvelle clé, passez l'app dessus, puis révoquez l'ancienne.
+        </p>
+        <ActionForm
+          action="/keys"
+          csrfToken={props.session.csrfToken}
+          needsRecentCheck
+          class="inline panel-body"
+        >
+          <label>
+            App
+            <input
+              name="app"
+              required
+              pattern="[a-z0-9][a-z0-9\-]{0,62}"
+              placeholder="sample-app-preprod"
+              spellcheck={false}
+              autocomplete="off"
+              title="Minuscules, chiffres et tirets"
+            />
+          </label>
+          <button type="submit">Créer une clé</button>
+        </ActionForm>
+        {props.keys.length === 0 ? (
+          <p class="empty">Aucune clé.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th class="num">N°</th>
+                <th>App</th>
+                <th>Créée le</th>
+                <th>État</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <h2>Clés de signature des apps</h2>
-      <p class="hint">
-        Une app signe ses rapports de consommation et ses lectures de solde avec
-        sa propre clé Ed25519 ; la passerelle n'en garde que la moitié publique,
-        collée ici. Deux clés actives par app pendant une rotation.
-      </p>
-      <ActionForm
-        action="/keys/signing-keys"
-        csrfToken={props.session.csrfToken}
-        needsRecentCheck
-        class="inline card"
-      >
-        <label>
-          App
-          <input
-            name="app"
-            required
-            pattern="[a-z0-9][a-z0-9\-]{0,62}"
-            placeholder="sample-app-prod"
-            spellcheck={false}
-            autocomplete="off"
-          />
-        </label>
-        <label class="wide">
-          Clé publique (base64url)
-          <input
-            name="publicKey"
-            required
-            maxlength={120}
-            spellcheck={false}
-            autocomplete="off"
-          />
-        </label>
-        <button type="submit">Enregistrer la clé</button>
-      </ActionForm>
-      {props.signingKeys.length === 0 ? (
-        <p class="empty">Aucune clé de signature.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th class="num">N°</th>
-              <th>App</th>
-              <th>Clé publique</th>
-              <th>Ajoutée le</th>
-              <th>État</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {props.signingKeys.map((key) => (
-              <tr class={key.revokedAt === null ? undefined : "muted"}>
-                <td class="num">{key.id}</td>
-                <td>
-                  <code>{key.app}</code>
-                </td>
-                <td>
-                  <code class="hash" title={key.publicKey}>
-                    …{key.publicKey.slice(-16)}
-                  </code>
-                </td>
-                <td>{formatDateTime(key.createdAt)}</td>
-                <td>
-                  {key.revokedAt === null ? (
-                    <span class="badge badge-ok">active</span>
-                  ) : (
-                    `révoquée le ${formatDateTime(key.revokedAt)}`
-                  )}
-                </td>
-                <td class="actions">
-                  {key.revokedAt === null && (
-                    <ActionForm
-                      action={`/keys/signing-keys/${key.id}/revoke`}
-                      csrfToken={props.session.csrfToken}
-                      needsRecentCheck
-                      confirm={`Révoquer la clé de signature n° ${key.id} de ${key.app} ? Ses requêtes signées seront refusées aussitôt.`}
-                    >
-                      <button type="submit" class="danger">
-                        Révoquer
-                      </button>
-                    </ActionForm>
-                  )}
-                </td>
+            </thead>
+            <tbody>
+              {props.keys.map((key) => (
+                <tr
+                  id={`key-${key.id}`}
+                  class={key.revokedAt === null ? undefined : "muted"}
+                >
+                  <td class="num">{key.id}</td>
+                  <td>
+                    <code>{key.app}</code>
+                  </td>
+                  <td class="mono">{formatDateTime(key.createdAt)}</td>
+                  <td>
+                    {key.revokedAt === null ? (
+                      <span class="badge badge-ok">active</span>
+                    ) : (
+                      `révoquée le ${formatDateTime(key.revokedAt)}`
+                    )}
+                  </td>
+                  <td class="actions">
+                    {key.revokedAt === null && (
+                      <ActionForm
+                        action={`/keys/${key.id}/revoke`}
+                        csrfToken={props.session.csrfToken}
+                        needsRecentCheck
+                        confirm={`Révoquer la clé n° ${key.id} de ${key.app} ? Les appels qui la présentent seront refusés aussitôt.`}
+                      >
+                        <button type="submit" class="danger small">
+                          Révoquer
+                        </button>
+                      </ActionForm>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+      <Panel title="Clés de signature des apps">
+        <p class="panel-note hint">
+          Une app signe ses rapports de consommation et ses lectures de solde
+          avec sa propre clé Ed25519 ; la passerelle n'en garde que la moitié
+          publique, collée ici. Deux clés actives par app pendant une rotation.
+        </p>
+        <ActionForm
+          action="/keys/signing-keys"
+          csrfToken={props.session.csrfToken}
+          needsRecentCheck
+          class="inline panel-body"
+        >
+          <label>
+            App
+            <input
+              name="app"
+              required
+              pattern="[a-z0-9][a-z0-9\-]{0,62}"
+              placeholder="sample-app-prod"
+              spellcheck={false}
+              autocomplete="off"
+            />
+          </label>
+          <label class="wide">
+            Clé publique (base64url)
+            <input
+              name="publicKey"
+              required
+              maxlength={120}
+              spellcheck={false}
+              autocomplete="off"
+            />
+          </label>
+          <button type="submit">Enregistrer la clé</button>
+        </ActionForm>
+        {props.signingKeys.length === 0 ? (
+          <p class="empty">Aucune clé de signature.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th class="num">N°</th>
+                <th>App</th>
+                <th>Clé publique</th>
+                <th>Ajoutée le</th>
+                <th>État</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody>
+              {props.signingKeys.map((key) => (
+                <tr class={key.revokedAt === null ? undefined : "muted"}>
+                  <td class="num">{key.id}</td>
+                  <td>
+                    <code>{key.app}</code>
+                  </td>
+                  <td>
+                    <code class="hash" title={key.publicKey}>
+                      …{key.publicKey.slice(-16)}
+                    </code>
+                  </td>
+                  <td class="mono">{formatDateTime(key.createdAt)}</td>
+                  <td>
+                    {key.revokedAt === null ? (
+                      <span class="badge badge-ok">active</span>
+                    ) : (
+                      `révoquée le ${formatDateTime(key.revokedAt)}`
+                    )}
+                  </td>
+                  <td class="actions">
+                    {key.revokedAt === null && (
+                      <ActionForm
+                        action={`/keys/signing-keys/${key.id}/revoke`}
+                        csrfToken={props.session.csrfToken}
+                        needsRecentCheck
+                        confirm={`Révoquer la clé de signature n° ${key.id} de ${key.app} ? Ses requêtes signées seront refusées aussitôt.`}
+                      >
+                        <button type="submit" class="danger small">
+                          Révoquer
+                        </button>
+                      </ActionForm>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
     </Page>
   );
 }
@@ -213,7 +232,7 @@ export function NewKeyView(props: {
         text: `Clé n° ${props.created.id} créée pour ${props.created.app}.`,
       }}
     >
-      <div class="card">
+      <div class="once">
         <p>
           <strong>Copiez-la maintenant : elle ne sera plus affichée.</strong> La
           passerelle n'en garde qu'une empreinte.
@@ -277,66 +296,65 @@ export function PricesView(props: {
   const toConfirm = props.priceList.models.filter((m) => m.toConfirm).length;
   return (
     <Page title="Grille de prix" screen="prices" session={props.session}>
-      <p>
-        Version <code>{props.priceList.version}</code>, en{" "}
-        {props.priceList.currency}, {props.priceList.models.length} modèles
-        {toConfirm > 0 && `, dont ${toConfirm} à confirmer`}.
-      </p>
-      <p class="hint">
-        Lecture seule : la grille se modifie dans le fichier de l'opérateur (
-        <code>PRICE_LIST_PATH</code>), sous une nouvelle version, puis la
-        passerelle redémarre. Prix en USD par million de tokens, ou par page ; «
-        = » : au prix de l'entrée.
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th>Fournisseur</th>
-            <th>Modèle</th>
-            <th class="num">Entrée</th>
-            <th class="num">Entrée en cache</th>
-            <th class="num">Écriture en cache</th>
-            <th class="num">Sortie</th>
-            <th class="num">Par page</th>
-            <th>Source</th>
-            <th>Relevé le</th>
-            <th>État</th>
-          </tr>
-        </thead>
-        <tbody>
-          {props.priceList.models.map((price) => (
+      <Panel
+        title="Grille en service"
+        meta={
+          <span>
+            {props.priceList.version}, {props.priceList.currency},{" "}
+            {props.priceList.models.length} modèles
+            {toConfirm > 0 && `, dont ${toConfirm} à confirmer`}
+          </span>
+        }
+      >
+        <p class="panel-note hint">
+          Lecture seule : la grille se modifie dans le fichier de l'opérateur (
+          <code>PRICE_LIST_PATH</code>), sous une nouvelle version, puis la
+          passerelle redémarre. Prix en USD par million de tokens, ou par page ;
+          « = » : au prix de l'entrée.
+        </p>
+        <table>
+          <thead>
             <tr>
-              <td>{PROVIDER_LABELS[price.provider]}</td>
-              <td>
-                <code>{price.model}</code>
-                {(price.aliases ?? []).map((alias) => (
-                  <div class="alias">
-                    <code>{alias}</code>
-                  </div>
-                ))}
-              </td>
-              <PriceCells price={price} />
-              <td>
-                <a
-                  href={price.source}
-                  rel="noreferrer noopener"
-                  target="_blank"
-                >
-                  {new URL(price.source).hostname}
-                </a>
-              </td>
-              <td class="nowrap">{price.checkedOn}</td>
-              <td>
-                {price.toConfirm ? (
-                  <span class="badge badge-warn">à confirmer</span>
-                ) : (
-                  <span class="badge badge-ok">confirmé</span>
-                )}
-              </td>
+              <th>Modèle</th>
+              <th class="num">Entrée</th>
+              <th class="num">En cache</th>
+              <th class="num">Écriture cache</th>
+              <th class="num">Sortie</th>
+              <th class="num">Par page</th>
+              <th>Source, relevé le</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {props.priceList.models.map((price) => (
+              <tr>
+                <td class="wrap">
+                  <span class="dim">{PROVIDER_LABELS[price.provider]}</span>{" "}
+                  <code>{price.model}</code>
+                  {price.toConfirm && (
+                    <span class="badge badge-warn">à confirmer</span>
+                  )}
+                  {(price.aliases ?? []).map((alias) => (
+                    <div class="alias">
+                      <code>{alias}</code>
+                    </div>
+                  ))}
+                </td>
+                <PriceCells price={price} />
+                <td class="wrap">
+                  <a
+                    href={price.source}
+                    rel="noreferrer noopener"
+                    target="_blank"
+                  >
+                    {new URL(price.source).hostname}
+                  </a>{" "}
+                  <span class="mono dim">{price.checkedOn}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
     </Page>
   );
 }
@@ -413,51 +431,53 @@ export function AuditView(props: {
           modifié en dehors de l'admin.
         </p>
       )}
-      <p class="hint">
-        Chaque action de l'admin est inscrite ici, liée à la précédente par son
-        empreinte SHA-256 ; aucune entrée ne se modifie ni ne s'efface. Notez la
-        tête de temps en temps hors du serveur : une fin de journal tronquée ne
-        se voit qu'ainsi.
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th class="num">N°</th>
-            <th>Date</th>
-            <th>Acteur</th>
-            <th>Action</th>
-            <th>Détails</th>
-            <th>Empreinte</th>
-          </tr>
-        </thead>
-        <tbody>
-          {props.entries.map((entry) => (
-            <tr>
-              <td class="num">{entry.seq}</td>
-              <td>{formatDateTime(entry.at)}</td>
-              <td>{ACTOR_LABELS[entry.actor] ?? entry.actor}</td>
-              <td>{ACTION_LABELS[entry.action] ?? entry.action}</td>
-              <td>
-                {Object.entries(entry.details).map(([name, value]) => (
-                  <span class="detail">
-                    {name} = <code>{String(value)}</code>
-                  </span>
-                ))}
-              </td>
-              <td>
-                <code class="hash" title={entry.hash}>
-                  {entry.hash.slice(0, 12)}
-                </code>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {oldest !== undefined && oldest.seq > 1 && (
-        <p>
-          <a href={`/audit?before=${oldest.seq}`}>Entrées plus anciennes</a>
+      <Panel title="Entrées" meta={<span>les plus récentes d'abord</span>}>
+        <p class="panel-note hint">
+          Chaque action de l'admin est inscrite ici, liée à la précédente par
+          son empreinte SHA-256 ; aucune entrée ne se modifie ni ne s'efface.
+          Notez la tête de temps en temps hors du serveur : une fin de journal
+          tronquée ne se voit qu'ainsi.
         </p>
-      )}
+        <table>
+          <thead>
+            <tr>
+              <th class="num">N°</th>
+              <th>Date</th>
+              <th>Acteur</th>
+              <th>Action</th>
+              <th>Détails</th>
+              <th>Empreinte</th>
+            </tr>
+          </thead>
+          <tbody>
+            {props.entries.map((entry) => (
+              <tr>
+                <td class="num">{entry.seq}</td>
+                <td class="mono">{formatDateTime(entry.at)}</td>
+                <td>{ACTOR_LABELS[entry.actor] ?? entry.actor}</td>
+                <td>{ACTION_LABELS[entry.action] ?? entry.action}</td>
+                <td class="wrap">
+                  {Object.entries(entry.details).map(([name, value]) => (
+                    <span class="detail">
+                      {name} = <code>{String(value)}</code>
+                    </span>
+                  ))}
+                </td>
+                <td>
+                  <code class="hash" title={entry.hash}>
+                    {entry.hash.slice(0, 12)}
+                  </code>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {oldest !== undefined && oldest.seq > 1 && (
+          <p class="panel-foot">
+            <a href={`/audit?before=${oldest.seq}`}>Entrées plus anciennes</a>
+          </p>
+        )}
+      </Panel>
     </Page>
   );
 }
@@ -476,74 +496,82 @@ export function SecurityView(props: {
       notice={props.notice}
     >
       <RecentCheckHint session={props.session} />
-      <h2>Passkeys</h2>
-      <p class="hint">
-        Gardez deux passkeys chez deux fournisseurs (par exemple Bitwarden et le
-        trousseau Apple) : la perte de l'un ne vous bloque pas.
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th>Nom</th>
-            <th>Ajoutée le</th>
-            <th>Dernier usage</th>
-            <th>Synchronisée</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {props.passkeys.map((passkey) => (
+      <Panel title="Passkeys" meta={<span>{props.passkeys.length}</span>}>
+        <p class="panel-note hint">
+          Gardez deux passkeys chez deux fournisseurs (par exemple Bitwarden et
+          le trousseau Apple) : la perte de l'un ne vous bloque pas.
+        </p>
+        <table>
+          <thead>
             <tr>
-              <td>{passkey.name}</td>
-              <td>{formatDateTime(passkey.createdAt)}</td>
-              <td>
-                {passkey.lastUsedAt === null
-                  ? "jamais"
-                  : formatDateTime(passkey.lastUsedAt)}
-              </td>
-              <td>{passkey.backedUp ? "oui" : "non"}</td>
-              <td class="actions">
-                {props.passkeys.length > 1 && (
-                  <ActionForm
-                    action={`/security/passkeys/${passkey.id}/remove`}
-                    csrfToken={props.session.csrfToken}
-                    needsRecentCheck
-                    confirm={`Retirer la passkey « ${passkey.name} » ? Les autres sessions seront fermées.`}
-                  >
-                    <button type="submit" class="danger">
-                      Retirer
-                    </button>
-                  </ActionForm>
-                )}
-              </td>
+              <th>Nom</th>
+              <th>Ajoutée le</th>
+              <th>Dernier usage</th>
+              <th>Synchronisée</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
-      <form data-action="add-passkey" class="inline card">
-        <label>
-          Nom de la nouvelle passkey
-          <input name="name" required maxlength={64} placeholder="Téléphone" />
-        </label>
-        <button type="submit">Ajouter une passkey</button>
-        <p class="notice notice-error" data-role="error" hidden />
-      </form>
+          </thead>
+          <tbody>
+            {props.passkeys.map((passkey) => (
+              <tr>
+                <td>{passkey.name}</td>
+                <td class="mono">{formatDateTime(passkey.createdAt)}</td>
+                <td>
+                  {passkey.lastUsedAt === null
+                    ? "jamais"
+                    : formatDateTime(passkey.lastUsedAt)}
+                </td>
+                <td>{passkey.backedUp ? "oui" : "non"}</td>
+                <td class="actions">
+                  {props.passkeys.length > 1 && (
+                    <ActionForm
+                      action={`/security/passkeys/${passkey.id}/remove`}
+                      csrfToken={props.session.csrfToken}
+                      needsRecentCheck
+                      confirm={`Retirer la passkey « ${passkey.name} » ? Les autres sessions seront fermées.`}
+                    >
+                      <button type="submit" class="danger small">
+                        Retirer
+                      </button>
+                    </ActionForm>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <form data-action="add-passkey" class="inline panel-body">
+          <label>
+            Nom de la nouvelle passkey
+            <input
+              name="name"
+              required
+              maxlength={64}
+              placeholder="Téléphone"
+            />
+          </label>
+          <button type="submit">Ajouter une passkey</button>
+          <p class="notice notice-error" data-role="error" hidden />
+        </form>
+      </Panel>
 
-      <h2>Codes de secours</h2>
-      <p>
-        {props.recoveryCodesLeft} code(s) inutilisé(s) sur 10.
-        {props.recoveryCodesLeft < 4 && " Pensez à en générer de nouveaux."}
-      </p>
-      <ActionForm
-        action="/security/recovery-codes"
-        csrfToken={props.session.csrfToken}
-        needsRecentCheck
-        confirm="Remplacer tous les codes de secours ? Les anciens ne vaudront plus rien."
-      >
-        <button type="submit" class="secondary">
-          Générer de nouveaux codes
-        </button>
-      </ActionForm>
+      <Panel title="Codes de secours">
+        <p class="panel-note">
+          {props.recoveryCodesLeft} code(s) inutilisé(s) sur 10.
+          {props.recoveryCodesLeft < 4 && " Pensez à en générer de nouveaux."}
+        </p>
+        <ActionForm
+          action="/security/recovery-codes"
+          csrfToken={props.session.csrfToken}
+          needsRecentCheck
+          confirm="Remplacer tous les codes de secours ? Les anciens ne vaudront plus rien."
+          class="panel-body"
+        >
+          <button type="submit" class="secondary">
+            Générer de nouveaux codes
+          </button>
+        </ActionForm>
+      </Panel>
     </Page>
   );
 }

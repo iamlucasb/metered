@@ -1,6 +1,8 @@
-// The admin's only script: the WebAuthn ceremonies (setup, sign-in, passkey
-// check, new passkey), a confirmation before destructive forms, and small
-// conveniences. Served from the admin's origin; no inline script (CSP).
+// The admin's script: the WebAuthn ceremonies (setup, sign-in, passkey
+// check, new passkey), a confirmation before destructive forms, the theme
+// choice, the command palette and the keyboard shortcuts. Served from the
+// admin's origin; the only inline script sets the theme before paint (CSP
+// hash, `layout.tsx`).
 
 const ERROR_TEXT = "La vérification a échoué ou a été annulée. Réessayez.";
 
@@ -246,5 +248,260 @@ document.addEventListener("change", (event) => {
     select.dataset.autosubmit === "yes"
   ) {
     select.form?.submit();
+  }
+});
+
+// Theme: Auto follows the system; Clair and Sombre are kept in localStorage.
+
+const THEME_KEY = "metered-theme";
+
+function storedTheme() {
+  try {
+    const theme = localStorage.getItem(THEME_KEY);
+    return theme === "light" || theme === "dark" ? theme : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function applyTheme(choice) {
+  if (choice === "light" || choice === "dark") {
+    document.documentElement.dataset.theme = choice;
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  for (const button of document.querySelectorAll("[data-theme-choice]")) {
+    button.setAttribute(
+      "aria-pressed",
+      button.dataset.themeChoice === choice ? "true" : "false",
+    );
+  }
+}
+
+applyTheme(storedTheme());
+
+document.addEventListener("click", (event) => {
+  const button =
+    event.target instanceof Element
+      ? event.target.closest("[data-theme-choice]")
+      : null;
+  if (!button) return;
+  const choice = button.dataset.themeChoice;
+  try {
+    if (choice === "auto") localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, choice);
+  } catch {
+    // Private browsing: the choice lasts for this page only.
+  }
+  applyTheme(choice);
+});
+
+// Overlays: the command palette and the shortcuts help.
+
+const palette = document.querySelector("[data-palette]");
+const help = document.querySelector("[data-help]");
+let lastFocus = null;
+
+function openOverlay(overlay) {
+  if (!overlay) return;
+  for (const other of [palette, help]) {
+    if (other && other !== overlay) other.hidden = true;
+  }
+  if (overlay.hidden) lastFocus = document.activeElement;
+  overlay.hidden = false;
+  const input = overlay.querySelector("input");
+  if (input) {
+    input.value = "";
+    input.focus();
+    searchPalette("");
+  } else {
+    overlay.querySelector("[role=dialog]")?.setAttribute("tabindex", "-1");
+    overlay.querySelector("[role=dialog]")?.focus();
+  }
+}
+
+function closeOverlays() {
+  let closed = false;
+  for (const overlay of [palette, help]) {
+    if (overlay && !overlay.hidden) {
+      // Hidden, the field would keep the focus until the next frame.
+      if (overlay.contains(document.activeElement))
+        document.activeElement.blur();
+      overlay.hidden = true;
+      closed = true;
+    }
+  }
+  if (closed && lastFocus instanceof HTMLElement) lastFocus.focus();
+  return closed;
+}
+
+const KIND_LABELS = {
+  screen: "Écran",
+  client: "Client",
+  "app-key": "Clé d'app",
+  copy: "Copie",
+};
+
+let paletteItems = [];
+let paletteActive = 0;
+let paletteRequest = 0;
+let paletteTimer = null;
+
+function renderPalette() {
+  const list = palette.querySelector("[role=listbox]");
+  const input = palette.querySelector("input");
+  list.replaceChildren();
+  paletteItems.forEach((item, index) => {
+    const option = document.createElement("div");
+    option.id = `palette-option-${index}`;
+    option.setAttribute("role", "option");
+    option.setAttribute(
+      "aria-selected",
+      index === paletteActive ? "true" : "false",
+    );
+    const link = document.createElement("a");
+    link.href = item.href;
+    link.tabIndex = -1;
+    const kind = document.createElement("span");
+    kind.className = "palette-kind";
+    kind.textContent = KIND_LABELS[item.kind] || "";
+    const label = document.createElement("span");
+    label.className =
+      item.kind === "copy" || item.kind === "app-key"
+        ? "palette-label mono"
+        : "palette-label";
+    label.textContent = item.label;
+    const hint = document.createElement("kbd");
+    hint.textContent = item.hint;
+    link.append(kind, label, hint);
+    option.append(link);
+    list.append(option);
+  });
+  if (paletteItems.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "palette-empty";
+    empty.textContent = "Aucun résultat.";
+    list.append(empty);
+  }
+  if (paletteItems.length > 0) {
+    input.setAttribute(
+      "aria-activedescendant",
+      `palette-option-${paletteActive}`,
+    );
+    document
+      .getElementById(`palette-option-${paletteActive}`)
+      ?.scrollIntoView({ block: "nearest" });
+  } else {
+    input.removeAttribute("aria-activedescendant");
+  }
+}
+
+async function searchPalette(query) {
+  const request = ++paletteRequest;
+  try {
+    const response = await fetch(`/palette?q=${encodeURIComponent(query)}`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (request !== paletteRequest) return;
+    paletteItems = Array.isArray(data.items) ? data.items : [];
+    paletteActive = 0;
+    renderPalette();
+  } catch {
+    // The admin is unreachable: the palette stays as it was.
+  }
+}
+
+if (palette) {
+  palette.addEventListener("input", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    clearTimeout(paletteTimer);
+    paletteTimer = setTimeout(() => searchPalette(input.value), 120);
+  });
+  palette.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (paletteItems.length === 0) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      paletteActive =
+        (paletteActive + step + paletteItems.length) % paletteItems.length;
+      renderPalette();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const item = paletteItems[paletteActive];
+      if (item) window.location.assign(item.href);
+    }
+  });
+}
+
+for (const overlay of [palette, help]) {
+  overlay?.addEventListener("click", (event) => {
+    if (event.target === overlay) closeOverlays();
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("[data-palette-open]")) openOverlay(palette);
+  else if (target?.closest("[data-help-open]")) openOverlay(help);
+});
+
+// Shortcuts: ⌘K or Ctrl+K, `g` then a letter, `?`, Esc. Not while typing.
+
+function typing(target) {
+  return (
+    target instanceof HTMLElement &&
+    target.closest("input, textarea, select, [contenteditable]") !== null
+  );
+}
+
+let goPending = false;
+let goTimer = null;
+
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    if (!palette) return;
+    event.preventDefault();
+    if (palette.hidden) openOverlay(palette);
+    else closeOverlays();
+    return;
+  }
+  if (event.key === "Escape") {
+    if (closeOverlays()) event.preventDefault();
+    return;
+  }
+  if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
+    return;
+  }
+  if (
+    (palette && !palette.hidden) ||
+    (help && !help.hidden && event.key !== "?")
+  ) {
+    return;
+  }
+  if (goPending) {
+    goPending = false;
+    clearTimeout(goTimer);
+    const link = document.querySelector(`[data-go="${CSS.escape(event.key)}"]`);
+    if (link) {
+      event.preventDefault();
+      window.location.assign(link.getAttribute("href"));
+    }
+    return;
+  }
+  if (event.key === "g" && document.querySelector("[data-go]")) {
+    goPending = true;
+    goTimer = setTimeout(() => {
+      goPending = false;
+    }, 1500);
+    return;
+  }
+  if (event.key === "?" && help) {
+    event.preventDefault();
+    if (help.hidden) openOverlay(help);
+    else closeOverlays();
   }
 });

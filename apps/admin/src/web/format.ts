@@ -62,6 +62,54 @@ export function monthLabel(month: string): string {
   return `${MONTHS[Number(month.slice(5, 7)) - 1] ?? month} ${month.slice(0, 4)}`;
 }
 
+const SHORT_MONTHS = [
+  "janv.",
+  "févr.",
+  "mars",
+  "avr.",
+  "mai",
+  "juin",
+  "juil.",
+  "août",
+  "sept.",
+  "oct.",
+  "nov.",
+  "déc.",
+];
+
+/** `2030-02` as `févr.`: tabs and chart axes. */
+export function shortMonthLabel(month: string): string {
+  return SHORT_MONTHS[Number(month.slice(5, 7)) - 1] ?? month;
+}
+
+/** The `count` months up to `month` included, oldest first. */
+export function monthsUpTo(month: string, count: number): string[] {
+  const last = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+  return Array.from({ length: count }, (_, i) => {
+    const index = last - (count - 1) + i;
+    return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+  });
+}
+
+/** Every day of a month, `YYYY-MM-DD`, in order. */
+export function daysOfMonth(month: string): string[] {
+  const year = Number(month.slice(0, 4));
+  const index = Number(month.slice(5, 7));
+  const days = new Date(Date.UTC(year, index, 0)).getUTCDate();
+  return Array.from(
+    { length: days },
+    (_, i) => `${month}-${String(i + 1).padStart(2, "0")}`,
+  );
+}
+
+/** `part` of `whole` as `5,7 %`, rounded half up; `—` when `whole` is 0. */
+export function formatShare(part: number, whole: number): string {
+  if (whole === 0) return "—";
+  const magnitude = Math.floor((Math.abs(part) * 1000) / whole + 0.5);
+  const sign = part < 0 && magnitude > 0 ? "-" : "";
+  return `${sign}${Math.floor(magnitude / 10)},${magnitude % 10}${NO_BREAK_SPACE}%`;
+}
+
 /** The UTC month of a time, `YYYY-MM`. */
 export function monthOf(timeMs: number): string {
   return new Date(timeMs).toISOString().slice(0, 7);

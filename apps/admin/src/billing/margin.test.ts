@@ -1,6 +1,6 @@
 import type { AppModelUsage } from "@metered/protocol";
 import { describe, expect, it } from "vitest";
-import { monthMargin } from "./margin";
+import { monthMargin, operatorMonthMargin } from "./margin";
 
 const NO_USAGE = {
   inputTokens: 0,
@@ -77,5 +77,33 @@ describe("monthMargin", () => {
       valueMicroEur: 0,
       marginMicroEur: null,
     });
+  });
+});
+
+describe("operatorMonthMargin", () => {
+  it("sets every client's debits against the cost of every call of the month, apps without a client included", () => {
+    const asked: string[] = [];
+    const margin = operatorMonthMargin({
+      month: "2030-01",
+      costMicroUsd: 11_500_000,
+      debited: [
+        { debitedHundredths: 1_000, valueMicroEur: 5_000_000 },
+        { debitedHundredths: 3_000, valueMicroEur: 9_000_000 },
+      ],
+      exchangeRateAt: (at) => {
+        asked.push(at);
+        return 800_000;
+      },
+      nowMs: Date.UTC(2030, 2, 1),
+    });
+    // 11.50 USD at 0.80 = 9.20 EUR of cost, 14.00 EUR debited.
+    expect(margin).toEqual({
+      realCostMicroUsd: 11_500_000,
+      realCostMicroEur: 9_200_000,
+      debitedHundredths: 4_000,
+      valueMicroEur: 14_000_000,
+      marginMicroEur: 4_800_000,
+    });
+    expect(asked).toEqual(["2030-01-31T23:59:59.999Z"]);
   });
 });
