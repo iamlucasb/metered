@@ -5,8 +5,8 @@ import type {
   DriftCheck,
   DriftFinding,
   FieldChange,
+  OwnPrice,
   PriceDraft,
-  PriceOverride,
 } from "../prices/price-book";
 import {
   type PriceField,
@@ -117,13 +117,13 @@ function MoreCell(props: { price: ModelPrice }) {
 
 function ActiveListPanel(props: {
   priceList: PriceList;
-  overrides: readonly PriceOverride[];
+  ownPrices: readonly OwnPrice[];
 }) {
   const list = props.priceList;
   const toConfirm = list.models.filter((m) => m.toConfirm).length;
   const ownFields = (price: ModelPrice) =>
     new Set(
-      props.overrides
+      props.ownPrices
         .filter(
           (own) => own.provider === price.provider && own.model === price.model,
         )
@@ -470,8 +470,8 @@ function DraftsPanel(props: {
   );
 }
 
-function OverridesPanel(props: {
-  overrides: readonly PriceOverride[];
+function OwnPricesPanel(props: {
+  ownPrices: readonly OwnPrice[];
   session: PageSession;
 }) {
   return (
@@ -488,7 +488,7 @@ function OverridesPanel(props: {
         Un prix que vous fixez gagne toujours : il remplace celui de models.dev
         à chaque import, et entre dans la grille au prochain brouillon approuvé.
       </p>
-      {props.overrides.length === 0 ? (
+      {props.ownPrices.length === 0 ? (
         <p class="empty">Aucun prix fixé par vous.</p>
       ) : (
         <table>
@@ -503,7 +503,7 @@ function OverridesPanel(props: {
             </tr>
           </thead>
           <tbody>
-            {props.overrides.map((own) => (
+            {props.ownPrices.map((own) => (
               <tr>
                 <td class="wrap">
                   <ModelName
@@ -550,7 +550,7 @@ function OverridesPanel(props: {
 export function PricesView(props: {
   session: PageSession;
   priceList: PriceList;
-  overrides: readonly PriceOverride[];
+  ownPrices: readonly OwnPrice[];
   drafts: readonly PriceDraft[];
   check: DriftCheck | null;
   notice: Notice | null;
@@ -569,7 +569,7 @@ export function PricesView(props: {
     >
       <ActiveListPanel
         priceList={props.priceList}
-        overrides={props.overrides}
+        ownPrices={props.ownPrices}
       />
       <CheckPanel
         check={props.check}
@@ -581,7 +581,7 @@ export function PricesView(props: {
         activeVersion={props.priceList.version}
         session={props.session}
       />
-      <OverridesPanel overrides={props.overrides} session={props.session} />
+      <OwnPricesPanel ownPrices={props.ownPrices} session={props.session} />
     </Page>
   );
 }
@@ -670,16 +670,16 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
               <MicroPrice micro={change.catalog} />
             </td>
             <td class="num">
-              {change.override !== null && (
+              {change.own !== null && (
                 <span class="badge badge-ok">votre prix</span>
               )}{" "}
-              <MicroPrice micro={change.override} />
+              <MicroPrice micro={change.own} />
             </td>
             <td class="num strong">
               <MicroPrice micro={change.proposed} /> <Gap change={change} />
             </td>
             <td class="actions">
-              {props.open && change.override === null && (
+              {props.open && change.own === null && (
                 <a
                   href={ownPriceHref(entry.provider, entry.model, change.field)}
                 >

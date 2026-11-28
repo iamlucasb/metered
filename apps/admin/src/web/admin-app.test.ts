@@ -801,7 +801,7 @@ describe("admin: price list from models.dev", () => {
     expect(form).toContain('value="mistral-ocr-4-1"');
     const response = await browser.form("/prices/own", OWN_PRICE);
     expect(response.headers.get("location")).toBe("/prices?ok=own-price");
-    expect(prices.overrides()).toMatchObject([
+    expect(prices.ownPrices()).toMatchObject([
       { model: "mistral-ocr-4-1", field: "page", microUsd: 5_000 },
     ]);
     const page = await browser.page("/prices");
@@ -824,7 +824,7 @@ describe("admin: price list from models.dev", () => {
       aboveInputTokens: "272000",
       price: "0.2",
     });
-    expect(prices.overrides()).toMatchObject([
+    expect(prices.ownPrices()).toMatchObject([
       { field: "tiers.272000.input", microUsd: 200_000 },
     ]);
   });
@@ -837,7 +837,7 @@ describe("admin: price list from models.dev", () => {
       source: "http://provider.example/pricing",
     });
     expect(response.status).toBe(400);
-    expect(prices.overrides()).toEqual([]);
+    expect(prices.ownPrices()).toEqual([]);
   });
 
   it("removes an own price", async () => {
@@ -845,9 +845,9 @@ describe("admin: price list from models.dev", () => {
     await browser.page("/prices/own");
     await browser.form("/prices/own", OWN_PRICE);
     await browser.page("/prices");
-    const [own] = prices.overrides();
+    const [own] = prices.ownPrices();
     await browser.form(`/prices/own/${own?.id}/remove`);
-    expect(prices.overrides()).toEqual([]);
+    expect(prices.ownPrices()).toEqual([]);
   });
 
   it("drafts the operator's own prices alone, without models.dev", async () => {

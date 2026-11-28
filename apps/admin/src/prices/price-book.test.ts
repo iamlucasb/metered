@@ -147,7 +147,7 @@ describe("price book: drafts from models.dev", () => {
   });
 
   it("keeps the operator's own price over the catalog's, on every import", async () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "gemini",
       model: "gemini-3.8-flash",
       field: "input",
@@ -166,7 +166,7 @@ describe("price book: drafts from models.dev", () => {
         kind: "changed",
         active: 750_000,
         catalog: 825_000,
-        override: 800_000,
+        own: 800_000,
         proposed: 800_000,
       });
     }
@@ -190,14 +190,14 @@ describe("price book: drafts from models.dev", () => {
   });
 
   it("enters a model priced only by the operator, such as OCR per page", async () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "mistral",
       model: "mistral-ocr-5",
       field: "page",
       microUsd: 5_000,
       ...OPERATOR_PRICE,
     });
-    const draft = await book.draftFromOverrides();
+    const draft = await book.draftFromOwnPrices();
     expect(draft.commit).toBeNull();
     expect(draft.list.models.find((m) => m.model === "mistral-ocr-5")).toEqual({
       provider: "mistral",
@@ -210,14 +210,14 @@ describe("price book: drafts from models.dev", () => {
   });
 
   it("leaves out a model whose prices do not make a price, and says why", async () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "openai",
       model: "half-priced-model",
       field: "input",
       microUsd: 1_000_000,
       ...OPERATOR_PRICE,
     });
-    const draft = await book.draftFromOverrides();
+    const draft = await book.draftFromOwnPrices();
     expect(entryOf(draft.entries, "half-priced-model").incomplete).toBe(true);
     expect(draft.list.models.some((m) => m.model === "half-priced-model")).toBe(
       false,
@@ -261,14 +261,14 @@ describe("price book: approval", () => {
   it("numbers the versions of one day in order", async () => {
     const first = await book.importDraft({ commit: COMMIT, added: [] });
     await book.approve(first.id);
-    book.setOverride({
+    book.setOwnPrice({
       provider: "mistral",
       model: "mistral-ocr-4-1",
       field: "page",
       microUsd: 5_000,
       ...OPERATOR_PRICE,
     });
-    const second = await book.draftFromOverrides();
+    const second = await book.draftFromOwnPrices();
     expect(await book.approve(second.id)).toEqual({
       kind: "approved",
       version: "2026-11-28.2",
@@ -294,21 +294,21 @@ describe("price book: approval", () => {
 
 describe("price book: the operator's own prices", () => {
   it("keeps one price per model and field, with its source, day and note, journaled", () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "mistral",
       model: "mistral-ocr-4-1",
       field: "page",
       microUsd: 4_000,
       ...OPERATOR_PRICE,
     });
-    book.setOverride({
+    book.setOwnPrice({
       provider: "mistral",
       model: "mistral-ocr-4-1",
       field: "page",
       microUsd: 5_000,
       ...OPERATOR_PRICE,
     });
-    expect(book.overrides()).toEqual([
+    expect(book.ownPrices()).toEqual([
       expect.objectContaining({
         provider: "mistral",
         model: "mistral-ocr-4-1",
@@ -318,25 +318,23 @@ describe("price book: the operator's own prices", () => {
       }),
     ]);
     expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
-      action: "price_override.set",
+      action: "own_price.set",
       details: { provider: "mistral", model: "mistral-ocr-4-1", field: "page" },
     });
   });
 
   it("removes one, journaled", () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "mistral",
       model: "mistral-ocr-4-1",
       field: "page",
       microUsd: 4_000,
       ...OPERATOR_PRICE,
     });
-    const [override] = book.overrides();
-    expect(book.removeOverride(override?.id ?? 0)).toBe(true);
-    expect(book.overrides()).toEqual([]);
-    expect(auditLog.entries({ limit: 1 })[0]?.action).toBe(
-      "price_override.removed",
-    );
+    const [own] = book.ownPrices();
+    expect(book.removeOwnPrice(own?.id ?? 0)).toBe(true);
+    expect(book.ownPrices()).toEqual([]);
+    expect(auditLog.entries({ limit: 1 })[0]?.action).toBe("own_price.removed");
   });
 
   it.each([
@@ -347,7 +345,7 @@ describe("price book: the operator's own prices", () => {
     { microUsd: -1 },
   ])("refuses %j", (wrong) => {
     expect(() =>
-      book.setOverride({
+      book.setOwnPrice({
         provider: "openai",
         model: "gpt-6-luna",
         field: "input",
@@ -356,13 +354,13 @@ describe("price book: the operator's own prices", () => {
         ...wrong,
       }),
     ).toThrow();
-    expect(book.overrides()).toEqual([]);
+    expect(book.ownPrices()).toEqual([]);
   });
 });
 
 describe("price book: drift check", () => {
   it("raises the active prices that differ from the catalog's latest commit, but not the operator's own", async () => {
-    book.setOverride({
+    book.setOwnPrice({
       provider: "openai",
       model: "gpt-6-luna",
       field: "cacheWrite",

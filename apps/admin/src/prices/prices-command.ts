@@ -42,7 +42,7 @@ function describeDraft(draft: PriceDraft): string {
       lines.push(
         field.kind === "missing"
           ? `  ${field.field}: missing from the catalog, ${usd(field.active)} kept`
-          : `  ${field.field}: ${field.kind}, ${usd(field.active)} -> ${usd(field.proposed)}${field.override === null ? "" : " (your own price)"}`,
+          : `  ${field.field}: ${field.kind}, ${usd(field.active)} -> ${usd(field.proposed)}${field.own === null ? "" : " (your own price)"}`,
       );
     }
     for (const change of entry.upcoming) {

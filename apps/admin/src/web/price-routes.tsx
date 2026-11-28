@@ -4,7 +4,7 @@ import type { Context, Hono } from "hono";
 import type { GatewayClient } from "../gateway-client";
 import { CatalogUnavailableError } from "../prices/models-dev";
 import type { AddedModel, PriceBook } from "../prices/price-book";
-import { priceOverrideInputSchema } from "../prices/price-book";
+import { ownPriceInputSchema } from "../prices/price-book";
 import { parseAddedModel } from "../prices/prices-command";
 import type { AdminEnv } from "./admin-env";
 import type { BillingRouteTools } from "./billing-routes";
@@ -114,7 +114,7 @@ export function addPriceRoutes(
       <PricesView
         session={tools.pageSession(c)}
         priceList={await gateway.priceList()}
-        overrides={prices.overrides()}
+        ownPrices={prices.ownPrices()}
         drafts={prices.drafts()}
         check={prices.lastCheck()}
         notice={noticeOf(c)}
@@ -153,7 +153,7 @@ export function addPriceRoutes(
   });
 
   app.post("/prices/drafts", async (c) => {
-    const draft = await prices.draftFromOverrides();
+    const draft = await prices.draftFromOwnPrices();
     return c.redirect(`/prices/drafts/${draft.id}`, 303);
   });
 
@@ -223,7 +223,7 @@ export function addPriceRoutes(
     const tierOk = above === "" || /^[1-9]\d{0,9}$/.test(above);
     const field = above === "" ? form.field : `tiers.${above}.${form.field}`;
     const microUsd = parseDecimal(form.price, 6);
-    const parsed = priceOverrideInputSchema.safeParse({
+    const parsed = ownPriceInputSchema.safeParse({
       provider: form.provider,
       model: form.model,
       field,
@@ -247,12 +247,12 @@ export function addPriceRoutes(
         400,
       );
     }
-    prices.setOverride(parsed.data);
+    prices.setOwnPrice(parsed.data);
     return c.redirect("/prices?ok=own-price", 303);
   });
 
   app.post("/prices/own/:id/remove", (c) => {
-    prices.removeOverride(Number(c.req.param("id")));
+    prices.removeOwnPrice(Number(c.req.param("id")));
     return c.redirect("/prices?ok=own-price-removed", 303);
   });
 

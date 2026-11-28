@@ -33,7 +33,7 @@ import {
 // active list against the catalog's latest commit, which only alerts.
 
 /** A price the operator set himself: it wins over any import. */
-export type PriceOverride = {
+export type OwnPrice = {
   readonly id: number;
   readonly provider: Provider;
   readonly model: string;
@@ -47,7 +47,7 @@ export type PriceOverride = {
   readonly setAt: string;
 };
 
-export type PriceOverrideInput = Omit<PriceOverride, "id" | "setAt">;
+export type OwnPriceInput = Omit<OwnPrice, "id" | "setAt">;
 
 /** One price field of a draft entry, against the active list. */
 export type FieldChange = {
@@ -61,7 +61,7 @@ export type FieldChange = {
   readonly active: number | null;
   /** Null when the catalog has none, or was not read. */
   readonly catalog: number | null;
-  readonly override: number | null;
+  readonly own: number | null;
   /** What the draft holds. */
   readonly proposed: number | null;
 };
@@ -140,10 +140,10 @@ export type DriftCheck = {
 export type PriceBook = {
   /** The commit at the head of the catalog's branch, to pin an import to. */
   latestCommit(): Promise<string>;
-  overrides(): PriceOverride[];
+  ownPrices(): OwnPrice[];
   /** Sets the operator's price of a model's field, replacing the last one. */
-  setOverride(input: PriceOverrideInput, actor?: AuditActor): PriceOverride;
-  removeOverride(id: number, actor?: AuditActor): boolean;
+  setOwnPrice(input: OwnPriceInput, actor?: AuditActor): OwnPrice;
+  removeOwnPrice(id: number, actor?: AuditActor): boolean;
   /**
    * Drafts the active list with the catalog's prices at `commit`, for its
    * models and the added ones, the operator's prices over them. Fails whole
@@ -154,7 +154,7 @@ export type PriceBook = {
     actor?: AuditActor,
   ): Promise<PriceDraft>;
   /** Drafts the active list with the operator's prices only. */
-  draftFromOverrides(actor?: AuditActor): Promise<PriceDraft>;
+  draftFromOwnPrices(actor?: AuditActor): Promise<PriceDraft>;
   /** Newest first. */
   drafts(): PriceDraft[];
   draft(id: number): PriceDraft | null;
@@ -169,7 +169,7 @@ export type PriceBook = {
 };
 
 const STEPS = [
-  `CREATE TABLE price_overrides (
+  `CREATE TABLE own_prices (
     id INTEGER PRIMARY KEY,
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
@@ -220,7 +220,7 @@ const calendarDay = z
     "not a calendar day",
   );
 
-export const priceOverrideInputSchema = z.strictObject({
+export const ownPriceInputSchema = z.strictObject({
   provider: z.enum(PROVIDERS),
   model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
   field: z.string().regex(PRICE_FIELD),
@@ -250,7 +250,7 @@ function byField(a: PriceField, b: PriceField): number {
 
 const keyOf = (provider: Provider, model: string) => `${provider}/${model}`;
 
-type OverrideRow = {
+type OwnPriceRow = {
   id: number;
   provider: Provider;
   model: string;
@@ -282,7 +282,7 @@ type CheckRow = {
   findings: string;
 };
 
-const overrideOf = (row: OverrideRow): PriceOverride => ({
+const ownPriceOf = (row: OwnPriceRow): OwnPrice => ({
   id: row.id,
   provider: row.provider,
   model: row.model,
@@ -339,21 +339,21 @@ export function createPriceBook(dependencies: {
   const today = () => new Date(now()).toISOString().slice(0, 10);
   const nowIso = () => new Date(now()).toISOString();
 
-  const listOverrides = db.query<OverrideRow, []>(
-    "SELECT * FROM price_overrides ORDER BY provider, model, field",
+  const listOwnPrices = db.query<OwnPriceRow, []>(
+    "SELECT * FROM own_prices ORDER BY provider, model, field",
   );
-  const upsertOverride = db.query<OverrideRow, Record<string, string | number>>(
-    `INSERT INTO price_overrides (provider, model, field, micro_usd, source, checked_on, note, set_at)
+  const upsertOwnPrice = db.query<OwnPriceRow, Record<string, string | number>>(
+    `INSERT INTO own_prices (provider, model, field, micro_usd, source, checked_on, note, set_at)
      VALUES ($provider, $model, $field, $micro_usd, $source, $checked_on, $note, $set_at)
      ON CONFLICT (provider, model, field) DO UPDATE SET
        micro_usd = excluded.micro_usd, source = excluded.source,
        checked_on = excluded.checked_on, note = excluded.note, set_at = excluded.set_at
      RETURNING *`,
   );
-  const overrideById = db.query<OverrideRow, [number]>(
-    "SELECT * FROM price_overrides WHERE id = ?",
+  const ownPriceById = db.query<OwnPriceRow, [number]>(
+    "SELECT * FROM own_prices WHERE id = ?",
   );
-  const deleteOverride = db.query("DELETE FROM price_overrides WHERE id = ?");
+  const deleteOwnPrice = db.query("DELETE FROM own_prices WHERE id = ?");
   const insertDraft = db.query<{ id: number }, Record<string, string | null>>(
     `INSERT INTO price_drafts (created_at, commit_sha, base_version, status, entries, list)
      VALUES ($created_at, $commit_sha, $base_version, 'draft', $entries, $list)
@@ -382,11 +382,11 @@ export function createPriceBook(dependencies: {
     "SELECT * FROM price_checks WHERE outcome = 'ok' ORDER BY id DESC LIMIT 1",
   );
 
-  function overridesByModel(): Map<string, PriceOverride[]> {
-    const byModel = new Map<string, PriceOverride[]>();
-    for (const override of listOverrides.all().map(overrideOf)) {
-      const key = keyOf(override.provider, override.model);
-      byModel.set(key, [...(byModel.get(key) ?? []), override]);
+  function ownPricesByModel(): Map<string, OwnPrice[]> {
+    const byModel = new Map<string, OwnPrice[]>();
+    for (const own of listOwnPrices.all().map(ownPriceOf)) {
+      const key = keyOf(own.provider, own.model);
+      byModel.set(key, [...(byModel.get(key) ?? []), own]);
     }
     return byModel;
   }
@@ -398,19 +398,19 @@ export function createPriceBook(dependencies: {
     region: string | null;
     active: ModelPrice | null;
     catalog: CatalogPrice | null | "not_read";
-    overrides: readonly PriceOverride[];
+    ownPrices: readonly OwnPrice[];
   }): { entry: DraftEntry; price: ModelPrice | null } {
-    const { active, overrides } = input;
+    const { active, ownPrices } = input;
     const activeFields: PriceFields =
       active === null ? new Map() : priceFieldsOf(active);
     const catalogPrice = input.catalog === "not_read" ? null : input.catalog;
     const catalogFields: PriceFields = catalogPrice?.fields ?? new Map();
-    const overrideFields = new Map(
-      overrides.map((override) => [override.field, override.microUsd]),
+    const ownFields = new Map(
+      ownPrices.map((own) => [own.field, own.microUsd]),
     );
     const proposed = new Map(activeFields);
     for (const [field, value] of catalogFields) proposed.set(field, value);
-    for (const [field, value] of overrideFields) proposed.set(field, value);
+    for (const [field, value] of ownFields) proposed.set(field, value);
 
     const read = input.catalog !== "not_read" && input.catalog !== null;
     const fields: FieldChange[] = [...proposed.keys()]
@@ -419,13 +419,13 @@ export function createPriceBook(dependencies: {
         const activeValue = activeFields.get(field) ?? null;
         const proposedValue = proposed.get(field) ?? null;
         const catalogValue = catalogFields.get(field) ?? null;
-        const overrideValue = overrideFields.get(field) ?? null;
+        const ownValue = ownFields.get(field) ?? null;
         const kind: FieldChange["kind"] =
           activeValue === null
             ? "added"
             : proposedValue !== activeValue
               ? "changed"
-              : read && catalogValue === null && overrideValue === null
+              : read && catalogValue === null && ownValue === null
                 ? "missing"
                 : "same";
         return {
@@ -433,7 +433,7 @@ export function createPriceBook(dependencies: {
           kind,
           active: activeValue,
           catalog: catalogValue,
-          override: overrideValue,
+          own: ownValue,
           proposed: proposedValue,
         };
       });
@@ -441,12 +441,12 @@ export function createPriceBook(dependencies: {
     // A field is checked when the operator set it himself, or when it keeps
     // the value of an active entry that was not to confirm.
     const checked = (change: FieldChange) =>
-      change.override !== null ||
+      change.own !== null ||
       (active !== null &&
         !active.toConfirm &&
         change.kind !== "added" &&
         change.proposed === change.active);
-    const latestOverride = [...overrides].sort((a, b) =>
+    const latestOwnPrice = [...ownPrices].sort((a, b) =>
       a.checkedOn < b.checkedOn ? 1 : -1,
     )[0];
     const parts = pricePartsOf(proposed);
@@ -459,11 +459,11 @@ export function createPriceBook(dependencies: {
             ...(active?.aliases !== undefined && { aliases: active.aliases }),
             toConfirm: !fields.every(checked),
             source:
-              latestOverride?.source ??
+              latestOwnPrice?.source ??
               active?.source ??
               OFFICIAL_PRICING_PAGES[input.provider],
             checkedOn:
-              latestOverride?.checkedOn ?? active?.checkedOn ?? today(),
+              latestOwnPrice?.checkedOn ?? active?.checkedOn ?? today(),
             ...(input.region !== null && { region: input.region }),
             ...parts,
           };
@@ -505,7 +505,7 @@ export function createPriceBook(dependencies: {
     actor: AuditActor,
   ): Promise<PriceDraft> {
     const active = await gateway.priceList();
-    const overrides = overridesByModel();
+    const ownByModel = ownPricesByModel();
     const targets = new Map<
       string,
       {
@@ -533,7 +533,7 @@ export function createPriceBook(dependencies: {
         active: known?.active ?? null,
       });
     }
-    for (const list of overrides.values()) {
+    for (const list of ownByModel.values()) {
       const first = list[0];
       if (first === undefined) continue;
       const key = keyOf(first.provider, first.model);
@@ -561,7 +561,7 @@ export function createPriceBook(dependencies: {
       const { entry, price } = draftEntry({
         ...target,
         catalog: catalogPrice,
-        overrides: overrides.get(keyOf(target.provider, target.model)) ?? [],
+        ownPrices: ownByModel.get(keyOf(target.provider, target.model)) ?? [],
       });
       entries.push(entry);
       if (price !== null) models.push(price);
@@ -609,7 +609,7 @@ export function createPriceBook(dependencies: {
     commit: string,
     active: PriceList,
   ): Promise<DriftFinding[]> {
-    const overrides = overridesByModel();
+    const ownByModel = ownPricesByModel();
     const findings: DriftFinding[] = [];
     for (const price of active.models) {
       const found = await catalog.price(commit, price.provider, price.model, {
@@ -618,8 +618,8 @@ export function createPriceBook(dependencies: {
       });
       if (found === null) continue;
       const own = new Set(
-        (overrides.get(keyOf(price.provider, price.model)) ?? []).map(
-          (override) => override.field,
+        (ownByModel.get(keyOf(price.provider, price.model)) ?? []).map(
+          (own) => own.field,
         ),
       );
       const activeFields = priceFieldsOf(price);
@@ -688,11 +688,11 @@ export function createPriceBook(dependencies: {
 
   const book: PriceBook = {
     latestCommit: () => catalog.latestCommit(),
-    overrides: () => listOverrides.all().map(overrideOf),
+    ownPrices: () => listOwnPrices.all().map(ownPriceOf),
 
-    setOverride(input, actor = "operator") {
-      const parsed = priceOverrideInputSchema.parse(input);
-      const row = upsertOverride.get({
+    setOwnPrice(input, actor = "operator") {
+      const parsed = ownPriceInputSchema.parse(input);
+      const row = upsertOwnPrice.get({
         provider: parsed.provider,
         model: parsed.model,
         field: parsed.field,
@@ -702,8 +702,8 @@ export function createPriceBook(dependencies: {
         note: parsed.note,
         set_at: nowIso(),
       });
-      if (row === null) throw new Error("override not recorded");
-      auditLog.append(actor, "price_override.set", {
+      if (row === null) throw new Error("own price not recorded");
+      auditLog.append(actor, "own_price.set", {
         provider: parsed.provider,
         model: parsed.model,
         field: parsed.field,
@@ -711,14 +711,14 @@ export function createPriceBook(dependencies: {
         source: parsed.source,
         checkedOn: parsed.checkedOn,
       });
-      return overrideOf(row);
+      return ownPriceOf(row);
     },
 
-    removeOverride(id, actor = "operator") {
-      const row = overrideById.get(id);
+    removeOwnPrice(id, actor = "operator") {
+      const row = ownPriceById.get(id);
       if (row === null) return false;
-      deleteOverride.run(id);
-      auditLog.append(actor, "price_override.removed", {
+      deleteOwnPrice.run(id);
+      auditLog.append(actor, "own_price.removed", {
         provider: row.provider,
         model: row.model,
         field: row.field,
@@ -734,7 +734,7 @@ export function createPriceBook(dependencies: {
       return makeDraft(commit, request.added, actor);
     },
 
-    draftFromOverrides: (actor = "operator") => makeDraft(null, [], actor),
+    draftFromOwnPrices: (actor = "operator") => makeDraft(null, [], actor),
 
     drafts: () => draftRows.all().map(draftOf),
 

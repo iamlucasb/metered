@@ -295,8 +295,8 @@ const ACTION_LABELS: Record<string, string> = {
   "price_list.drafted": "Brouillon de grille de prix créé",
   "price_list.approved": "Grille de prix approuvée (nouvelle version active)",
   "price_list.draft_discarded": "Brouillon de grille de prix écarté",
-  "price_override.set": "Prix fixé par l'opérateur",
-  "price_override.removed": "Prix de l'opérateur retiré",
+  "own_price.set": "Prix fixé par l'opérateur",
+  "own_price.removed": "Prix de l'opérateur retiré",
 };
 
 const ACTOR_LABELS: Record<string, string> = {
