@@ -4,9 +4,11 @@ import type { Child } from "hono/jsx";
 /** The screens of the signed-in admin, in the order of the menu. */
 const SCREENS = [
   { key: "overview", href: "/", label: "Vue d'ensemble" },
+  { key: "clients", href: "/clients", label: "Clients" },
   { key: "usage", href: "/usage", label: "Consommation" },
   { key: "keys", href: "/keys", label: "Clés d'app" },
   { key: "prices", href: "/prices", label: "Grille de prix" },
+  { key: "settings", href: "/settings", label: "Réglages" },
   { key: "audit", href: "/audit", label: "Journal" },
   { key: "security", href: "/security", label: "Sécurité" },
 ] as const;

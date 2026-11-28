@@ -37,6 +37,8 @@ export type Movement = {
   readonly refundedMovementId: number | null;
   /** A debit: it was given back. */
   readonly refunded: boolean;
+  /** The client's balance right after this movement. */
+  readonly balanceAfter: number;
 };
 
 /** A reference to an invoice issued in the e-invoicing platform (ADR 0020). */
@@ -194,6 +196,7 @@ type MovementRow = {
   cost_micro_usd: number | null;
   refunded_movement_id: number | null;
   refunded: number;
+  balance_after: number;
 };
 
 type ReportRow = {
@@ -231,7 +234,9 @@ SELECT m.id, m.client_id, m.kind, m.hundredths, m.at, m.recorded_at, m.note,
   r.id AS report_id, r.app, r.copy_ref, r.attempt_ref, r.cost_micro_usd,
   m.refunded_movement_id,
   EXISTS (SELECT 1 FROM ledger_movements g WHERE g.refunded_movement_id = m.id)
-    AS refunded
+    AS refunded,
+  (SELECT SUM(b.hundredths) FROM ledger_movements b
+   WHERE b.client_id = m.client_id AND b.id <= m.id) AS balance_after
 FROM ledger_movements m
 LEFT JOIN invoices i ON i.id = m.invoice_id
 LEFT JOIN credit_notes n ON n.id = m.credit_note_id
@@ -255,6 +260,7 @@ function movementOf(row: MovementRow): Movement {
     costMicroUsd: row.cost_micro_usd,
     refundedMovementId: row.refunded_movement_id,
     refunded: row.refunded === 1,
+    balanceAfter: row.balance_after,
   };
 }
 

@@ -1,12 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 
 // `bun run dev`: a local gateway in front of a fake upstream, and the admin
-// in front of the gateway's internal API, with a fresh signing key pair and
-// the fictitious seed. Data stays in `.dev/` (ignored by git). Ports:
-// DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311), DEV_INTERNAL_PORT (4312),
-// DEV_UPSTREAM_PORT (4313).
+// in front of the gateway's internal API, with a fresh signing key pair, the
+// fictitious seed (usage, consumption reports, two clients) and a fake SMTP
+// server that prints the subject of each mail. Data stays in `.dev/`
+// (ignored by git). Ports: DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311),
+// DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314).
 
 const root = new URL("..", import.meta.url).pathname;
 const port = (name: string, fallback: number) =>
@@ -16,6 +18,7 @@ const ports = {
   admin: port("DEV_ADMIN_PORT", 4311),
   internal: port("DEV_INTERNAL_PORT", 4312),
   upstream: port("DEV_UPSTREAM_PORT", 4313),
+  smtp: port("DEV_SMTP_PORT", 4314),
 };
 const gatewayData = join(root, ".dev/gateway");
 const adminData = join(root, ".dev/admin");
@@ -44,6 +47,37 @@ process.stdout.write(
   bun("apps/gateway/src/testing/dev-seed-cli.ts", { DATA_DIR: gatewayData })
     .stdout,
 );
+process.stdout.write(
+  bun("apps/admin/src/testing/dev-seed-cli.ts", { DATA_DIR: adminData }).stdout,
+);
+
+// Reminders and balance alerts land here, never in a real mailbox.
+const smtp = startFakeSmtp(Number(ports.smtp));
+/** A header's MIME encoded words (`=?UTF-8?Q?…?=`, `=?UTF-8?B?…?=`) as text. */
+function decodeHeader(value: string): string {
+  return value
+    .replace(/\?=\s+=\?/g, "?==?")
+    .replace(
+      /=\?utf-8\?([BQ])\?([^?]*)\?=/gi,
+      (_all, kind: string, text: string) =>
+        kind.toUpperCase() === "B"
+          ? Buffer.from(text, "base64").toString("utf8")
+          : Buffer.from(
+              text
+                .replace(/_/g, " ")
+                .replace(/=([0-9A-F]{2})/gi, (_m, hex: string) =>
+                  String.fromCharCode(Number.parseInt(hex, 16)),
+                ),
+              "latin1",
+            ).toString("utf8"),
+    );
+}
+smtp.onMail = (mail) => {
+  const subject = /^Subject: (.*(?:\r\n[ \t].*)*)/m.exec(mail.data)?.[1] ?? "";
+  console.log(
+    `[smtp] mail to ${mail.to.join(", ")}: ${decodeHeader(subject.replace(/\r\n[ \t]/g, " "))}`,
+  );
+};
 
 const adminEnv = {
   DATA_DIR: adminData,
@@ -52,6 +86,11 @@ const adminEnv = {
   ADMIN_ORIGIN: `http://localhost:${ports.admin}`,
   GATEWAY_INTERNAL_URL: `http://127.0.0.1:${ports.internal}`,
   ADMIN_SIGNING_KEY,
+  SMTP_HOST: "127.0.0.1",
+  SMTP_PORT: ports.smtp,
+  SMTP_SECURITY: "none",
+  MAIL_FROM: "metered (dev) <billing@operator.example>",
+  OPERATOR_EMAIL: "operator@operator.example",
 };
 
 const services = [
@@ -108,6 +147,7 @@ function stop() {
   if (stopping) return;
   stopping = true;
   for (const child of children) child.kill("SIGTERM");
+  smtp.stop();
   setTimeout(() => process.exit(0), 500);
 }
 process.on("SIGINT", stop);

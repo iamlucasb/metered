@@ -33,7 +33,7 @@ function Flagged(props: { value: number }) {
   );
 }
 
-function MonthPicker(props: {
+export function MonthPicker(props: {
   action: string;
   month: string;
   months: readonly string[];
@@ -60,7 +60,7 @@ function MonthPicker(props: {
   );
 }
 
-function Stat(props: { label: string; value: string; flag?: boolean }) {
+export function Stat(props: { label: string; value: string; flag?: boolean }) {
   return (
     <div class={props.flag ? "stat stat-flag" : "stat"}>
       <span class="stat-label">{props.label}</span>

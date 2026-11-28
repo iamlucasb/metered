@@ -48,8 +48,11 @@ export type Reminders = BalanceAlerts & {
   deliver(): Promise<{ readonly sent: number; readonly failed: number }>;
   /** A client's reminders, newest first. */
   list(clientId: number): ReminderListing[];
-  /** Where mails go out, or null when no SMTP server is set. */
-  mailerDescription(): string | null;
+  /** Where mails go out and the operator's copy; null when no SMTP server is set. */
+  mailerSettings(): {
+    readonly description: string;
+    readonly operatorEmail: string;
+  } | null;
   /** A mail to the operator, to check the settings. */
   sendTestMail(): Promise<"sent" | "not_configured" | "failed">;
 };
@@ -247,7 +250,13 @@ export function createReminders(dependencies: {
           attempts: row.attempts,
         }));
     },
-    mailerDescription: () => mailer?.description ?? null,
+    mailerSettings: () =>
+      mailer === null
+        ? null
+        : {
+            description: mailer.description,
+            operatorEmail: mailer.operatorEmail,
+          },
     async sendTestMail() {
       if (mailer === null) return "not_configured";
       try {

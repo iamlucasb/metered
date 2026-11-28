@@ -1,0 +1,630 @@
+/** @jsxImportSource hono/jsx */
+import { randomBytes } from "node:crypto";
+import { appNameSchema, type MonthUsage } from "@metered/protocol";
+import type { Context, Hono } from "hono";
+import type { Child } from "hono/jsx";
+import { z } from "zod";
+import type { AuditLog } from "../audit-log";
+import type { ClientInput, Clients } from "../billing/clients";
+import type { Ledger } from "../billing/ledger";
+import { monthMargin } from "../billing/margin";
+import type { Reminders } from "../billing/reminders";
+import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { AdminEnv } from "./admin-env";
+import {
+  ClientsView,
+  ClientView,
+  LedgerView,
+  SettingsView,
+  StatementView,
+} from "./billing-views";
+import { monthOf, parseDecimal } from "./format";
+import type { Notice, PageSession } from "./layout";
+
+/** The clients, their ledger and the reminders, as the admin's pages use them. */
+export type Billing = {
+  readonly clients: Clients;
+  readonly ledger: Ledger;
+  readonly reminders: Reminders;
+  /** Asks for a sync with the gateway soon, after a change of balances. */
+  readonly syncSoon: () => void;
+};
+
+/** What the billing routes borrow from the admin app. */
+export type BillingRouteTools = {
+  render(
+    c: Context<AdminEnv>,
+    content: Child,
+    status?: 200 | 404,
+  ): Response | Promise<Response>;
+  pageSession(c: Context<AdminEnv>): PageSession;
+  /** A redirect to the passkey check when the last one is not recent. */
+  recentCheckRedirect(c: Context<AdminEnv>, next: string): Response | null;
+  now(): number;
+};
+
+const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const DOCUMENT_NUMBER = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** The messages a redirect names in its query, `?ok=` or `?error=`. */
+const NOTICES: Record<string, Notice> = {
+  "client-created": { kind: "success", text: "Client créé." },
+  "client-updated": { kind: "success", text: "Coordonnées enregistrées." },
+  "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
+  "invalid-client": {
+    kind: "error",
+    text: "Vérifiez le nom, le mail et le seuil (un nombre de crédits positif, deux décimales au plus).",
+  },
+  "app-attached": { kind: "success", text: "App rattachée." },
+  "app-detached": { kind: "success", text: "App détachée." },
+  "app-taken": {
+    kind: "error",
+    text: "Cette app appartient déjà à un client : détachez-la d'abord.",
+  },
+  "price-set": { kind: "success", text: "Nouveau tarif en vigueur." },
+  "invalid-price": {
+    kind: "error",
+    text: "Le multiple (trois décimales au plus) et le prix du crédit (six décimales au plus) doivent être positifs.",
+  },
+  "invoice-recorded": {
+    kind: "success",
+    text: "Facture enregistrée : ses crédits sont accordés.",
+  },
+  "invoice-duplicate": {
+    kind: "error",
+    text: "Une facture porte déjà ce numéro.",
+  },
+  "invalid-invoice": {
+    kind: "error",
+    text: "Vérifiez le numéro, la date, le montant (deux décimales au plus) et les crédits (positifs).",
+  },
+  "invoice-paid": { kind: "success", text: "Facture marquée payée." },
+  "invoice-not-paid": {
+    kind: "error",
+    text: "Cette facture est déjà payée, ou n'existe pas.",
+  },
+  "credit-note-recorded": {
+    kind: "success",
+    text: "Avoir enregistré : ses crédits sont retirés.",
+  },
+  "credit-note-duplicate": {
+    kind: "error",
+    text: "Un avoir porte déjà ce numéro.",
+  },
+  "invalid-credit-note": {
+    kind: "error",
+    text: "Vérifiez le numéro, la date, le montant, les crédits et la note.",
+  },
+  adjusted: { kind: "success", text: "Ajustement enregistré." },
+  "adjustment-replayed": {
+    kind: "info",
+    text: "Cet ajustement était déjà enregistré : il n'a pas été compté deux fois.",
+  },
+  "invalid-adjustment": {
+    kind: "error",
+    text: "Un ajustement demande un nombre de crédits non nul (deux décimales au plus) et une note.",
+  },
+  refunded: { kind: "success", text: "Débit rendu au client." },
+  "refund-refused": {
+    kind: "error",
+    text: "Ce débit est déjà remboursé, ou n'est pas celui d'une copie.",
+  },
+  "invalid-refund": {
+    kind: "error",
+    text: "Un remboursement demande une note.",
+  },
+  "rate-set": { kind: "success", text: "Nouveau taux en vigueur." },
+  "invalid-rate": {
+    kind: "error",
+    text: "Le taux doit être positif, six décimales au plus.",
+  },
+  "mail-sent": { kind: "success", text: "Mail de test envoyé." },
+  "mail-failed": {
+    kind: "error",
+    text: "Le mail de test n'est pas parti : voir les journaux de l'admin.",
+  },
+  "mail-not-configured": {
+    kind: "error",
+    text: "Aucun serveur SMTP n'est réglé.",
+  },
+};
+
+function noticeOf(c: Context): Notice | null {
+  const code = c.req.query("ok") ?? c.req.query("error");
+  return code === undefined ? null : (NOTICES[code] ?? null);
+}
+
+/** The twelve months up to the month of `now`, newest first. */
+function lastMonths(now: number): string[] {
+  const date = new Date(now);
+  const index = date.getUTCFullYear() * 12 + date.getUTCMonth();
+  return Array.from({ length: 12 }, (_, back) => {
+    const i = index - back;
+    return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`;
+  });
+}
+
+const text = (max: number) =>
+  z
+    .unknown()
+    .optional()
+    .transform((value) => (typeof value === "string" ? value.trim() : ""))
+    .pipe(z.string().max(max));
+
+const decimal = (decimals: number) =>
+  text(40).transform((value, ctx) => {
+    const parsed = parseDecimal(value, decimals);
+    if (parsed === null) {
+      ctx.addIssue({ code: "custom", message: "not a decimal" });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+
+const clientFormSchema = z.object({
+  name: text(120).pipe(z.string().min(1)),
+  billingEmail: text(254).pipe(z.email()),
+  lowBalanceThreshold: decimal(2).pipe(z.number().nonnegative()),
+  notes: text(1000),
+  active: z
+    .unknown()
+    .optional()
+    .transform((value) => value === "yes"),
+});
+
+const priceFormSchema = z.object({
+  costMultiple: decimal(3).pipe(z.number().positive()),
+  creditPrice: decimal(6).pipe(z.number().positive()),
+});
+
+const documentFormSchema = z.object({
+  number: text(64).pipe(z.string().regex(DOCUMENT_NUMBER)),
+  issuedOn: text(10).pipe(z.string().regex(DAY)),
+  amount: decimal(2).pipe(z.number().nonnegative()),
+  credits: decimal(2).pipe(z.number().positive()),
+});
+
+const noteSchema = text(500).pipe(z.string().min(1));
+
+const appFormSchema = z.object({ app: appNameSchema });
+
+export function addBillingRoutes(
+  routes: Hono<AdminEnv>,
+  dependencies: {
+    readonly billing: Billing;
+    readonly gateway: GatewayClient;
+    readonly auditLog: AuditLog;
+  },
+  tools: BillingRouteTools,
+): void {
+  const { billing, gateway, auditLog } = dependencies;
+  const { clients, ledger, reminders } = billing;
+
+  /** The month of the query, or this month. */
+  const monthParam = (c: Context) => {
+    const month = c.req.query("month") ?? "";
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : monthOf(tools.now());
+  };
+
+  /** A month's usage, or null when the gateway cannot be read. */
+  async function usageOf(month: string): Promise<MonthUsage | null> {
+    try {
+      return await gateway.monthUsage(month);
+    } catch (error) {
+      if (error instanceof GatewayUnavailableError) return null;
+      throw error;
+    }
+  }
+
+  function marginOf(
+    clientId: number,
+    apps: readonly string[],
+    month: string,
+    usage: MonthUsage | null,
+  ) {
+    if (usage === null) return null;
+    return monthMargin({
+      month,
+      apps,
+      usageRows: usage.rows,
+      debited:
+        ledger.monthTotals(month).find((t) => t.clientId === clientId) ?? null,
+      exchangeRateAt: (at) => clients.exchangeRateAt(at),
+      nowMs: tools.now(),
+    });
+  }
+
+  async function form(c: Context): Promise<Record<string, unknown>> {
+    return (await c.req.parseBody()) as Record<string, unknown>;
+  }
+
+  /** The client of the path, or null. */
+  function clientOf(c: Context) {
+    const id = Number(c.req.param("id"));
+    return Number.isSafeInteger(id) ? clients.get(id) : null;
+  }
+
+  const notFound = (c: Context) =>
+    tools.render(c, <p>Ce client n'existe pas.</p>, 404);
+
+  /** A change: checks the passkey, then runs `change` on the client. */
+  function clientChange(
+    path: string,
+    change: (
+      c: Context<AdminEnv>,
+      clientId: number,
+      fields: Record<string, unknown>,
+    ) => string,
+  ) {
+    routes.post(path, async (c) => {
+      const client = clientOf(c);
+      if (client === null) return notFound(c);
+      const base = `/clients/${client.id}`;
+      const redirect = tools.recentCheckRedirect(c, base);
+      if (redirect !== null) return redirect;
+      const outcome = change(c, client.id, await form(c));
+      return c.redirect(`${base}?${outcome}`, 303);
+    });
+  }
+
+  routes.get("/clients", async (c) => {
+    const month = monthParam(c);
+    const usage = await usageOf(month);
+    const rows = clients.list().map((client) => ({
+      client,
+      balanceHundredths: ledger.balance(client.id),
+      margin:
+        usage === null ? null : marginOf(client.id, client.apps, month, usage),
+    }));
+    return tools.render(
+      c,
+      <ClientsView
+        session={tools.pageSession(c)}
+        month={month}
+        months={lastMonths(tools.now())}
+        rows={rows}
+        waiting={ledger.waitingReports()}
+        usageMissing={usage === null}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  routes.post("/clients", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/clients");
+    if (redirect !== null) return redirect;
+    const parsed = clientFormSchema.safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/clients?error=invalid-client", 303);
+    }
+    const input: ClientInput = {
+      name: parsed.data.name,
+      billingEmail: parsed.data.billingEmail,
+      notes: parsed.data.notes,
+      lowBalanceThresholdHundredths: parsed.data.lowBalanceThreshold,
+      active: true,
+    };
+    const created = clients.create(input);
+    if (created.kind === "name_taken") {
+      return c.redirect("/clients?error=name-taken", 303);
+    }
+    return c.redirect(`/clients/${created.id}?ok=client-created`, 303);
+  });
+
+  routes.get("/clients/:id", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const month = monthOf(tools.now());
+    let freeApps: string[] | null;
+    let usage: MonthUsage | null;
+    try {
+      const [keys, monthUsage] = await Promise.all([
+        gateway.appKeys(),
+        gateway.monthUsage(month),
+      ]);
+      usage = monthUsage;
+      freeApps = [
+        ...new Set(
+          keys.filter((key) => key.revokedAt === null).map((key) => key.app),
+        ),
+      ]
+        .filter((app) => clients.clientOfApp(app) === null)
+        .sort();
+    } catch (error) {
+      if (!(error instanceof GatewayUnavailableError)) throw error;
+      freeApps = null;
+      usage = null;
+    }
+    return tools.render(
+      c,
+      <ClientView
+        session={tools.pageSession(c)}
+        client={client}
+        balanceHundredths={ledger.balance(client.id)}
+        month={month}
+        margin={marginOf(client.id, client.apps, month, usage)}
+        prices={clients.prices(client.id)}
+        invoices={ledger.invoices(client.id)}
+        creditNotes={ledger.creditNotes(client.id)}
+        reminders={reminders.list(client.id)}
+        waiting={ledger
+          .waitingReports()
+          .filter((w) => w.clientId === client.id)}
+        freeApps={freeApps}
+        adjustmentKey={randomBytes(16).toString("base64url")}
+        today={new Date(tools.now()).toISOString().slice(0, 10)}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  clientChange("/clients/:id", (_c, clientId, fields) => {
+    const parsed = clientFormSchema.safeParse(fields);
+    if (!parsed.success) return "error=invalid-client";
+    const outcome = clients.update(clientId, {
+      name: parsed.data.name,
+      billingEmail: parsed.data.billingEmail,
+      notes: parsed.data.notes,
+      lowBalanceThresholdHundredths: parsed.data.lowBalanceThreshold,
+      active: parsed.data.active,
+    });
+    if (outcome === "name_taken") return "error=name-taken";
+    billing.syncSoon();
+    return "ok=client-updated";
+  });
+
+  clientChange("/clients/:id/apps", (_c, clientId, fields) => {
+    const parsed = appFormSchema.safeParse(fields);
+    if (!parsed.success) return "error=app-taken";
+    if (clients.attachApp(clientId, parsed.data.app) !== "attached") {
+      return "error=app-taken";
+    }
+    billing.syncSoon();
+    return "ok=app-attached";
+  });
+
+  clientChange("/clients/:id/apps/detach", (_c, clientId, fields) => {
+    const parsed = appFormSchema.safeParse(fields);
+    if (parsed.success) clients.detachApp(clientId, parsed.data.app);
+    billing.syncSoon();
+    return "ok=app-detached";
+  });
+
+  clientChange("/clients/:id/prices", (_c, clientId, fields) => {
+    const parsed = priceFormSchema.safeParse(fields);
+    if (!parsed.success) return "error=invalid-price";
+    clients.setPrice(clientId, {
+      costMultipleThousandths: parsed.data.costMultiple,
+      creditPriceMicroEur: parsed.data.creditPrice,
+    });
+    billing.syncSoon();
+    return "ok=price-set";
+  });
+
+  clientChange("/clients/:id/invoices", (_c, clientId, fields) => {
+    const parsed = documentFormSchema.safeParse(fields);
+    if (!parsed.success) return "error=invalid-invoice";
+    const recorded = ledger.recordInvoice(clientId, {
+      number: parsed.data.number,
+      issuedOn: parsed.data.issuedOn,
+      amountCents: parsed.data.amount,
+      creditsHundredths: parsed.data.credits,
+    });
+    if (recorded.kind !== "recorded") return "error=invoice-duplicate";
+    billing.syncSoon();
+    return "ok=invoice-recorded";
+  });
+
+  clientChange(
+    "/clients/:id/invoices/:invoiceId/paid",
+    (c, clientId, fields) => {
+      const paidOn = z
+        .object({ paidOn: text(10).pipe(z.string().regex(DAY)) })
+        .safeParse(fields);
+      const invoiceId = Number(c.req.param("invoiceId"));
+      const owned = ledger
+        .invoices(clientId)
+        .some((invoice) => invoice.id === invoiceId);
+      if (!paidOn.success || !owned) return "error=invoice-not-paid";
+      return ledger.markInvoicePaid(invoiceId, paidOn.data.paidOn) === "marked"
+        ? "ok=invoice-paid"
+        : "error=invoice-not-paid";
+    },
+  );
+
+  clientChange("/clients/:id/credit-notes", (_c, clientId, fields) => {
+    const parsed = documentFormSchema
+      .extend({ note: noteSchema })
+      .safeParse(fields);
+    if (!parsed.success) return "error=invalid-credit-note";
+    const recorded = ledger.recordCreditNote(clientId, {
+      number: parsed.data.number,
+      issuedOn: parsed.data.issuedOn,
+      amountCents: parsed.data.amount,
+      creditsHundredths: parsed.data.credits,
+      note: parsed.data.note,
+    });
+    if (recorded.kind !== "recorded") return "error=credit-note-duplicate";
+    billing.syncSoon();
+    return "ok=credit-note-recorded";
+  });
+
+  clientChange("/clients/:id/adjustments", (_c, clientId, fields) => {
+    const parsed = z
+      .object({
+        credits: decimal(2).pipe(z.number().refine((n) => n !== 0)),
+        note: noteSchema,
+        idempotencyKey: text(64).pipe(z.string().regex(IDEMPOTENCY_KEY)),
+      })
+      .safeParse(fields);
+    if (!parsed.success) return "error=invalid-adjustment";
+    const adjusted = ledger.adjust(clientId, {
+      hundredths: parsed.data.credits,
+      note: parsed.data.note,
+      idempotencyKey: parsed.data.idempotencyKey,
+    });
+    if (adjusted.kind === "replayed") return "ok=adjustment-replayed";
+    billing.syncSoon();
+    return "ok=adjusted";
+  });
+
+  routes.post("/clients/:id/refunds", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const back = `/clients/${client.id}/ledger`;
+    const redirect = tools.recentCheckRedirect(c, back);
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({
+        note: noteSchema,
+        movementId: z.coerce.number().int().positive(),
+      })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect(`${back}?error=invalid-refund`, 303);
+    }
+    const refunded = ledger.refund(
+      client.id,
+      parsed.data.movementId,
+      parsed.data.note,
+    );
+    if (refunded.kind !== "recorded") {
+      return c.redirect(`${back}?error=refund-refused`, 303);
+    }
+    billing.syncSoon();
+    return c.redirect(`${back}?ok=refunded`, 303);
+  });
+
+  routes.get("/clients/:id/ledger", (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const before = Number(c.req.query("before"));
+    return tools.render(
+      c,
+      <LedgerView
+        session={tools.pageSession(c)}
+        client={client}
+        balanceHundredths={ledger.balance(client.id)}
+        movements={ledger.movements(client.id, {
+          ...(Number.isSafeInteger(before) && before > 0 && { before }),
+        })}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  routes.get("/clients/:id/statement", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const month = monthParam(c);
+    return tools.render(
+      c,
+      <StatementView
+        session={tools.pageSession(c)}
+        client={client}
+        month={month}
+        months={lastMonths(tools.now())}
+        lines={ledger.statement(client.id, month)}
+        margin={marginOf(client.id, client.apps, month, await usageOf(month))}
+      />,
+    );
+  });
+
+  routes.get("/clients/:id/statement/export", (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const month = monthParam(c);
+    const lines = ledger.statement(client.id, month);
+    auditLog.append("operator", "statement.exported", {
+      clientId: client.id,
+      month,
+      lines: lines.length,
+    });
+    const decimals = (value: number, places: number) => {
+      const sign = value < 0 ? "-" : "";
+      const magnitude = Math.abs(value);
+      const scale = 10 ** places;
+      return `${sign}${Math.floor(magnitude / scale)}.${String(magnitude % scale).padStart(places, "0")}`;
+    };
+    const header = [
+      "reported at",
+      "app",
+      "copy ref",
+      "attempt ref",
+      "calls",
+      "calls without price",
+      "cost USD",
+      "EUR per USD",
+      "cost EUR",
+      "cost multiple",
+      "credit price EUR",
+      "credits",
+      "credits EUR",
+      "refunded",
+    ].join("\t");
+    const rows = lines.map((line) =>
+      [
+        line.at,
+        line.app,
+        line.copyRef,
+        line.attemptRef,
+        line.calls,
+        line.callsWithoutPrice,
+        decimals(line.costMicroUsd, 6),
+        decimals(line.microEurPerUsd, 6),
+        decimals(line.costMicroEur, 6),
+        decimals(line.costMultipleThousandths, 3),
+        decimals(line.creditPriceMicroEur, 6),
+        decimals(line.debitedHundredths, 2),
+        decimals(line.valueMicroEur, 6),
+        line.refunded ? "yes" : "no",
+      ].join("\t"),
+    );
+    return c.body(`${[header, ...rows].join("\n")}\n`, 200, {
+      "content-type": "text/tab-separated-values; charset=utf-8",
+      "content-disposition": `attachment; filename="statement-${client.id}-${month}.tsv"`,
+    });
+  });
+
+  routes.get("/settings", (c) => {
+    const mailer = reminders.mailerSettings();
+    return tools.render(
+      c,
+      <SettingsView
+        session={tools.pageSession(c)}
+        rates={clients.exchangeRates()}
+        mailer={mailer?.description ?? null}
+        operatorEmail={mailer?.operatorEmail ?? null}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  routes.post("/settings/exchange-rates", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({ rate: decimal(6).pipe(z.number().positive()) })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/settings?error=invalid-rate", 303);
+    }
+    clients.setExchangeRate(parsed.data.rate);
+    billing.syncSoon();
+    return c.redirect("/settings?ok=rate-set", 303);
+  });
+
+  routes.post("/settings/test-mail", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const sent = await reminders.sendTestMail();
+    const code =
+      sent === "sent"
+        ? "ok=mail-sent"
+        : sent === "failed"
+          ? "error=mail-failed"
+          : "error=mail-not-configured";
+    return c.redirect(`/settings?${code}`, 303);
+  });
+}

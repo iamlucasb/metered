@@ -91,10 +91,15 @@ describe("balance", () => {
       idempotencyKey: "form-0001",
     });
     expect(ledger.balance(1)).toBe(9_750);
-    expect(ledger.movements(1).map((m) => [m.kind, m.hundredths])).toEqual([
-      ["adjustment", -250],
-      ["grant", 10_000],
+    expect(
+      ledger.movements(1).map((m) => [m.kind, m.hundredths, m.balanceAfter]),
+    ).toEqual([
+      ["adjustment", -250, 9_750],
+      ["grant", 10_000, 10_000],
     ]);
+    expect(
+      ledger.movements(1, { before: 2 }).map((m) => m.balanceAfter),
+    ).toEqual([10_000]);
   });
 
   it("refuses any change or removal of a movement", () => {
