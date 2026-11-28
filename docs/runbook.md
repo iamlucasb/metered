@@ -448,6 +448,48 @@ aside (keep it: it holds the audit log) and start over with
   does not know the admin's public key (`ADMIN_PUBLIC_KEY`), or the two
   halves are not from the same pair.
 
+### Clients and credits
+
+The admin holds the clients and their credit ledger
+([ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md)). Invoices are
+issued in the e-invoicing platform; the admin only records their
+references.
+
+1. **Mail.** Put the SMTP settings in `admin.env` (`SMTP_HOST`,
+   `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
+   `OPERATOR_EMAIL`; see `apps/admin/.env.example`) and redeploy. In
+   « Réglages », send a test mail. Without them, reminders wait in the
+   queue.
+2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
+   copies reported from then on; change it when you decide to, the history
+   stays.
+3. **Client.** In « Clients », create the client (name, billing address,
+   low-balance threshold). On its page, set its price (multiple of real
+   cost, credit price) and attach its apps: a report of an app with no
+   client, or with no price or rate in force at its time, waits and is
+   shown at the top of the page.
+4. **The app's signing key.** The consuming app makes an Ed25519 key pair
+   and keeps the private half; in « Clés d'app », « Clés de signature des
+   apps », register its public half under the app's name. Then the app
+   reports its copies and reads its balance
+   ([`consuming-apps.md`](consuming-apps.md)).
+5. **Invoice.** Issue the invoice in the platform, then record its number,
+   date, amount and credits on the client's page: the credits are granted
+   at once. Mark it paid when the money arrives; unpaid, reminders go at
+   30, 45 and 60 days, copied to `OPERATOR_EMAIL`.
+6. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
+   with a note. Any other correction: « Ajustement », with a note. Credits
+   paid back in money: issue a credit note in the platform, then record it
+   (« Avoirs »).
+7. **Each month.** « Relevé mensuel » of each client: the copies, their
+   real cost in euros and credits, exportable as TSV; « Clients » shows the
+   margin of the month.
+
+`ledger sync failed` in the admin's logs: the admin could not read or
+write the gateway's internal API; debits wait and the apps keep the last
+balance. `mail not sent` with a code: the SMTP server refused or was out of
+reach; the reminder is retried every 30 seconds.
+
 ### Rotating the admin's key pair
 
 Make a new pair (`admin:signing-key`), put `ADMIN_PUBLIC_KEY` in

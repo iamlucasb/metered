@@ -35,12 +35,18 @@ check="$(sqlite3 "$partial" "PRAGMA integrity_check")"
 count_tables() {
   sqlite3 "$partial" "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ($1)"
 }
+# Tables added in later releases: counted only when the backup has them.
+reports="$(count_tables "'consumption_reports'")"
+ledger="$(count_tables "'clients', 'ledger_movements'")"
 if [ "$(count_tables "'app_keys', 'usage_records'")" = "2" ]; then
   mv "$partial" "$target"
   # Counts only: never a row.
   sqlite3 "$target" "SELECT 'app keys: ' || count(*) FROM app_keys" \
     "SELECT 'usage records: ' || count(*) FROM usage_records" \
     "SELECT 'last usage record: ' || coalesce(max(at), 'none') FROM usage_records"
+  if [ "$reports" = "1" ]; then
+    sqlite3 "$target" "SELECT 'consumption reports: ' || count(*) FROM consumption_reports"
+  fi
 elif [ "$(count_tables "'operator', 'passkeys', 'audit_log'")" = "3" ]; then
   mv "$partial" "$target"
   # Counts only: never a key, a hash or a session. The audit chain is
@@ -48,6 +54,10 @@ elif [ "$(count_tables "'operator', 'passkeys', 'audit_log'")" = "3" ]; then
   sqlite3 "$target" "SELECT 'passkeys: ' || count(*) FROM passkeys" \
     "SELECT 'audit log entries: ' || count(*) FROM audit_log" \
     "SELECT 'last audit log entry: ' || coalesce(max(seq) || ' ' || max(at), 'none') FROM audit_log"
+  if [ "$ledger" = "2" ]; then
+    sqlite3 "$target" "SELECT 'clients: ' || count(*) FROM clients" \
+      "SELECT 'ledger movements: ' || count(*) FROM ledger_movements"
+  fi
 else
   fail "the backup is neither a gateway store nor an admin store"
 fi

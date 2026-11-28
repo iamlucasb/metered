@@ -24,6 +24,15 @@ every gap is written in an ADR with its compensating controls.
 - **The operator's sign-in**: passkeys, recovery codes and sessions of the
   admin; whoever holds them does what the admin does.
 - **The audit log**: the trace of every action in the admin.
+- **The credit ledger**: clients' balances, invoice references, debits per
+  copy, prices and exchange rates. Tampering means wrong balances and wrong
+  statements. Clients' billing addresses are personal data.
+- **Consumption reports**: what tells the admin to debit a copy. A forged
+  report debits a client for a copy it did not finish.
+- **App signing keys**: whoever holds an app's private key, with its app
+  key, reports copies and reads its client's balance and statement.
+- **The SMTP credentials** of the admin: whoever holds them sends mail as
+  the operator.
 - **The supply chain**: the code, dependencies, CI and images that build the
   services.
 
@@ -31,6 +40,7 @@ every gap is written in an ADR with its compensating controls.
 
 ```
 consuming app ──(internal Docker network, app key)──► gateway ──(TLS)──► providers
+consuming app ──(same network, app key + app's Ed25519 signature)──► gateway /v1/consumptions, /v1/balance, /v1/statement
                                                         │  └──(TLS, signed JWT)──► Google token endpoint
                                                         │
                                   usage store and app key hashes (SQLite, data volume)
@@ -43,7 +53,9 @@ usage store ──(backup.sh on the host, age)──► encrypted backups ──
 operator's browser ──(private network, passkey session)──► admin ──(admin-only network,
                                                              │      Ed25519-signed requests)──► gateway internal API
                                                              │
-                                  passkeys, sessions, recovery codes, audit log (SQLite, admin data volume)
+                 passkeys, sessions, recovery codes, audit log, clients, credit ledger (SQLite, admin data volume)
+admin ──(admin pulls reports, pushes debits and balances: signed internal API)──► gateway
+admin ──(SMTP, STARTTLS or TLS, from its own network)──► mail server ──► clients' billing addresses, operator
 operator ──(command in the admin container)──► admin:setup (one-time setup token)
 
 CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)──► host
@@ -53,6 +65,8 @@ CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)�
 - The admin is served on a private network only, to the operator alone,
   signed in with passkeys (ADR 0016). It reads and changes the gateway only
   through the internal API, on a port of its own (ADR 0015).
+- The gateway never calls the admin: the admin pulls consumption reports
+  and pushes balances (ADR 0019).
 
 ## Gateway
 
@@ -118,3 +132,17 @@ CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)�
 | **Information disclosure** | A new app key or recovery codes left in a page or a log. | Shown once, in a `no-store` response; never in the audit log or the logs; only hashes stored.                                                                                                                                                         |
 | **Information disclosure** | The admin is reached from the Internet.                  | Published on the host's loopback only and served to the tailnet with `tailscale serve`, never a public route (runbook); plain http refused except on localhost.                                                                                       |
 | **Denial of service**      | The admin is down or broken.                             | The gateway never depends on it (ADR 0001); the key command stays on the gateway's console.                                                                                                                                                           |
+
+## Consumption and credits
+
+| Threat                     | Example                                                              | Controls                                                                                                                                                                                                                    |
+| -------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Spoofing**               | A container with a leaked app key reports copies or reads a balance. | The consumption routes also need a signature by one of the app's own Ed25519 keys, under the app's name; the gateway holds only public keys, registered by the operator after a passkey check (ADR 0019).                   |
+| **Tampering**              | A compromised app inflates or hides what a copy is debited.          | The app reports refs and a time only; the cost is the gateway's, frozen when the report comes, and priced by the admin at the client's versioned price (ADR 0018, ADR 0019).                                                |
+| **Tampering**              | A report sent twice, or a form posted twice, debits twice.           | Idempotency key on every write: one report per app and copy ref (`409` on a different body), one movement per key in the ledger (ADR 0020).                                                                                 |
+| **Tampering**              | A balance or a movement edited in the admin's file.                  | The balance is a sum, never stored; triggers refuse changes to movements, price and rate versions and invoices; every write is in the hash-chained audit log, in the same transaction (ADR 0017, ADR 0020).                 |
+| **Repudiation**            | A client disputes a debit; the operator disputes a change.           | Each debit keeps its report (refs, times, cost) and the rate, multiple and credit price it was priced with; every operator change needs a recent passkey check and is in the audit log.                                     |
+| **Information disclosure** | A reminder leaks copy data to a mailbox.                             | Mails hold the client's name, invoice references and balances only, never a ref, an app or anything of a copy; checked by test (ADR 0021).                                                                                  |
+| **Information disclosure** | The SMTP password leaks.                                             | From the admin's environment only, never in the repository or the logs; SMTP over STARTTLS or TLS, plain only to localhost. Logs of a failed mail hold a code, never the server's words.                                    |
+| **Denial of service**      | The admin is down: balances freeze, reports pile up.                 | Reports are kept by the gateway and debited at the price of their time once the admin is back; the app reads the last balance with its date and keeps its own blocking threshold; the relay never depends on it (ADR 0001). |
+| **Denial of service**      | The mail server refuses or is down.                                  | Reminders stay queued in the admin's file and are retried every 30 seconds; nothing is lost.                                                                                                                                |
