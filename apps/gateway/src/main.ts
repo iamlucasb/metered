@@ -1,6 +1,8 @@
 import { join } from "node:path";
+import { createSignedRequestVerifier } from "@metered/protocol";
 import { loadConfig } from "./config";
 import { createGateway, type LogLine } from "./gateway";
+import { createInternalApi } from "./internal-api";
 import { createPricer, readPriceList } from "./pricing";
 import { openStore } from "./store";
 
@@ -43,10 +45,27 @@ const server = Bun.serve({
   maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
 });
 
+// The admin's API, on a port of its own (ADR 0015).
+const internalServer =
+  config.internalApi === null
+    ? null
+    : Bun.serve({
+        port: config.internalApi.port,
+        fetch: createInternalApi({
+          store,
+          priceList,
+          verifier: createSignedRequestVerifier(
+            config.internalApi.adminPublicKey,
+          ),
+          log,
+        }).fetch,
+      });
+
 log({
   level: "info",
   msg: "gateway started",
   port: server.port ?? null,
+  internalPort: internalServer?.port ?? null,
   priceListVersion: priceList.version,
   pricesToConfirm: priceList.models.filter((price) => price.toConfirm).length,
   openai: config.openai !== null,
@@ -56,7 +75,7 @@ log({
 
 async function shutdown(signal: string) {
   log({ level: "info", msg: "gateway stopping", signal });
-  await server.stop();
+  await Promise.all([server.stop(), internalServer?.stop()]);
   store.close();
   process.exit(0);
 }

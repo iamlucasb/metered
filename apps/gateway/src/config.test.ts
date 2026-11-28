@@ -1,3 +1,4 @@
+import { generateRequestSigningKeys } from "@metered/protocol";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config";
 
@@ -96,6 +97,46 @@ describe("loadConfig", () => {
 
   it("treats an empty variable as absent", () => {
     expect(loadConfig({ ...minimal, MISTRAL_API_KEY: "" }).mistral).toBeNull();
+  });
+
+  it("serves no internal API without the admin's public key", () => {
+    expect(loadConfig(minimal).internalApi).toBeNull();
+  });
+
+  it("serves the internal API on its own port with the admin's public key", () => {
+    const { publicKey } = generateRequestSigningKeys();
+    expect(
+      loadConfig({ ...minimal, ADMIN_PUBLIC_KEY: publicKey }).internalApi,
+    ).toEqual({ port: 8081, adminPublicKey: publicKey });
+    expect(
+      loadConfig({
+        ...minimal,
+        ADMIN_PUBLIC_KEY: publicKey,
+        INTERNAL_PORT: "9001",
+      }).internalApi?.port,
+    ).toBe(9001);
+  });
+
+  it("refuses an admin public key that is not one, without echoing it", () => {
+    let message = "";
+    try {
+      loadConfig({ ...minimal, ADMIN_PUBLIC_KEY: "do-not-echo-me" });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("ADMIN_PUBLIC_KEY");
+    expect(message).not.toContain("do-not-echo-me");
+  });
+
+  it("refuses the same port for the relay and the internal API", () => {
+    const { publicKey } = generateRequestSigningKeys();
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ADMIN_PUBLIC_KEY: publicKey,
+        INTERNAL_PORT: "8080",
+      }),
+    ).toThrow("INTERNAL_PORT");
   });
 
   it("refuses a Vertex location that could change the address", () => {

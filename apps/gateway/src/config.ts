@@ -1,3 +1,4 @@
+import { createSignedRequestVerifier } from "@metered/protocol";
 import { z } from "zod";
 
 /** The fields of a Google service account key the gateway uses. */
@@ -48,6 +49,10 @@ const envSchema = z.object({
   VERTEX_API_VERSION: optional(z.enum(["v1", "v1beta1"])),
   /** Defaults to the address of `VERTEX_LOCATION`. */
   VERTEX_BASE_URL: optional(z.url({ protocol: /^https?$/ })),
+  /** The internal API's port, for the admin alone (ADR 0015). */
+  INTERNAL_PORT: positiveInt(8081),
+  /** The admin's Ed25519 public key; absent: no internal API. */
+  ADMIN_PUBLIC_KEY: optional(z.string()),
 });
 
 export type Config = {
@@ -68,6 +73,11 @@ export type Config = {
     readonly project: string;
     readonly location: string;
     readonly account: ServiceAccount;
+  } | null;
+  /** Served only when the admin's public key is set (ADR 0015). */
+  readonly internalApi: {
+    readonly port: number;
+    readonly adminPublicKey: string;
   } | null;
 };
 
@@ -125,6 +135,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       ? null
       : parseServiceAccount(e.GOOGLE_SERVICE_ACCOUNT_JSON);
   const location = e.VERTEX_LOCATION ?? "eu";
+  if (e.ADMIN_PUBLIC_KEY !== undefined) {
+    try {
+      createSignedRequestVerifier(e.ADMIN_PUBLIC_KEY);
+    } catch {
+      throw new ConfigError(["ADMIN_PUBLIC_KEY: not an Ed25519 public key"]);
+    }
+    if (e.INTERNAL_PORT === e.PORT) {
+      throw new ConfigError(["INTERNAL_PORT: must differ from PORT"]);
+    }
+  }
   const config: Config = {
     port: e.PORT,
     dataDir: e.DATA_DIR,
@@ -153,6 +173,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
             location,
             account,
           },
+    internalApi:
+      e.ADMIN_PUBLIC_KEY === undefined
+        ? null
+        : { port: e.INTERNAL_PORT, adminPublicKey: e.ADMIN_PUBLIC_KEY },
   };
   if (
     config.openai === null &&
