@@ -58,7 +58,6 @@ log({
   level: "info",
   msg: "admin started",
   port: server.port ?? null,
-  origin: config.origin,
   setUp: auth.hasOperator(),
 });
 

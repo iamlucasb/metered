@@ -19,7 +19,6 @@ const db = openAdminDatabase(join(config.dataDir, "admin.sqlite"));
 const auditLog = createAuditLog(db);
 const result = runSetupCommand(
   createAuth({ db, origin: config.origin, auditLog }),
-  config.origin,
 );
 db.close();
 (result.exitCode === 0 ? console.log : console.error)(result.output);

@@ -9,7 +9,6 @@ export type SetupCommandResult = { exitCode: 0 | 1; output: string };
  */
 export function runSetupCommand(
   auth: Pick<Auth, "hasOperator" | "issueSetupToken">,
-  origin: string,
 ): SetupCommandResult {
   if (auth.hasOperator()) {
     return {
@@ -22,7 +21,7 @@ export function runSetupCommand(
   return {
     exitCode: 0,
     output: [
-      `Open ${origin}/setup and paste this setup token. It works once, for 30 minutes:`,
+      "Open the admin's /setup page and paste this setup token. It works once, for 30 minutes:",
       token,
     ].join("\n"),
   };

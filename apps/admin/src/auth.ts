@@ -1,5 +1,10 @@
 import type { Database } from "bun:sqlite";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from "node:crypto";
 import {
   type AuthenticationResponseJSON,
   generateAuthenticationOptions,
@@ -234,10 +239,11 @@ function sameHash(stored: Uint8Array, presented: Buffer): boolean {
   return bytes.length === presented.length && timingSafeEqual(bytes, presented);
 }
 
+/** 16 characters of a 32-letter alphabet: 80 random bits. */
 function newRecoveryCode(): string {
-  const bytes = randomBytes(16);
-  const chars = [...bytes].map(
-    (byte) => RECOVERY_ALPHABET[byte % RECOVERY_ALPHABET.length],
+  const chars = Array.from(
+    { length: 16 },
+    () => RECOVERY_ALPHABET[randomInt(RECOVERY_ALPHABET.length)],
   );
   return [0, 4, 8, 12].map((at) => chars.slice(at, at + 4).join("")).join("-");
 }
