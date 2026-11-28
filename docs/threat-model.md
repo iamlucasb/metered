@@ -19,6 +19,11 @@ every gap is written in an ADR with its compensating controls.
 - **The price list**: the operator's file that turns counters into costs.
   Tampering means wrong costs on every record priced with it.
 - **App keys**: whoever holds one spends through the gateway.
+- **The admin's signing key**: whoever holds it reads usage and creates app
+  keys through the gateway's internal API.
+- **The operator's sign-in**: passkeys, recovery codes and sessions of the
+  admin; whoever holds them does what the admin does.
+- **The audit log**: the trace of every action in the admin.
 - **The supply chain**: the code, dependencies, CI and images that build the
   services.
 
@@ -34,14 +39,20 @@ operator ──(command in the gateway container)──► key:add / key:list / 
 operator's price list file ──(read-only mount)──► gateway, at start
 operator's env file (host, root only) ──► gateway's provider credentials, at start
 usage store ──(backup.sh on the host, age)──► encrypted backups ──► off-host copy
-admin (later, private network only) ──► usage records, keys, price list
+
+operator's browser ──(private network, passkey session)──► admin ──(admin-only network,
+                                                             │      Ed25519-signed requests)──► gateway internal API
+                                                             │
+                                  passkeys, sessions, recovery codes, audit log (SQLite, admin data volume)
+operator ──(command in the admin container)──► admin:setup (one-time setup token)
 
 CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)──► host
 ```
 
 - The gateway has no public route and no user interface (ADR 0006).
-- The admin, when it exists, is served on a private network only, to the
-  operator alone, with passkeys.
+- The admin is served on a private network only, to the operator alone,
+  signed in with passkeys (ADR 0016). It reads and changes the gateway only
+  through the internal API, on a port of its own (ADR 0015).
 
 ## Gateway
 
@@ -83,8 +94,27 @@ CI (GitHub Actions, OIDC) ──► signed image on GHCR ──(pinned digest)�
 | **Elevation of privilege** | A pull request publishes an image.  | Pull requests only build; `packages: write` and `id-token: write` belong to the publishing job, on pushes to `main` and version tags.                                                     |
 | **Information disclosure** | A secret committed.                 | gitleaks before commit and in CI; GitHub secret scanning and push protection.                                                                                                             |
 
-## Admin (later)
+## Gateway internal API
 
-Out of scope for phase 1. The model above gains the admin when it is built:
-passkey sign-in, re-authentication bound to each sensitive operation,
-hash-chained audit log, signed requests from apps.
+| Threat                     | Example                                                  | Controls                                                                                                                                                                  |
+| -------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Spoofing**               | A container on the network calls the internal API.       | Every request signed with the admin's Ed25519 key; the gateway holds only the public key; served only when that key is set, on its own port, never published (ADR 0015).  |
+| **Tampering**              | A signed request is altered or replayed.                 | The signature covers method, path, query and body digest; valid 60 seconds; each nonce accepted once.                                                                     |
+| **Information disclosure** | The API leaks content or keys.                           | Answers hold counters, refs, costs and price entries only (ADR 0005); a new app key is returned once, in the answer that creates it; key lists never hold keys or hashes. |
+| **Information disclosure** | The admin's private key leaks.                           | From the admin's environment only, never in the repository; startup errors name the variable, never its value. Rotation: a new pair in both environments, then restart.   |
+| **Denial of service**      | A flood of requests to the internal API slows the relay. | Bound to the admin-only network (`INTERNAL_HOST`); at most 600 requests a minute; a signature check before any query. The relay starts even if the internal API cannot.   |
+
+## Admin
+
+| Threat                     | Example                                                  | Controls                                                                                                                                                                                                                                              |
+| -------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Spoofing**               | Someone signs in as the operator.                        | Passkeys only, user verification required, bound to the admin's origin; no password, no default account; first passkey enrolled with a one-time setup token from the console (ADR 0016). Gap to ASVS L3 6.3.3 (synced passkeys are AAL2) in ADR 0016. |
+| **Spoofing**               | Guessing sign-in, setup tokens or recovery codes.        | 256-bit setup token valid 30 minutes and once; 80-bit recovery codes, once each; 20 requests per minute per address on the sign-in routes; refusals in the audit log.                                                                                 |
+| **Spoofing**               | A stolen session cookie.                                 | `__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`; random 256-bit token stored as a hash; new token at every sign-in and passkey check; ends 12 hours after sign-in; sign-out ends it.                                                               |
+| **Tampering**              | A forged request from another site (CSRF).               | Every change must come from the admin's origin (`Origin`, or `Sec-Fetch-Site: same-origin`) and carry the session's CSRF token; `SameSite=Strict`.                                                                                                    |
+| **Tampering**              | Script injection in a page.                              | Server-rendered pages with escaped output; CSP `default-src 'none'`, scripts and styles from the admin's origin only, no inline code, no frames.                                                                                                      |
+| **Elevation of privilege** | A left-open session creates an app key.                  | Sensitive operations need a passkey check younger than 15 minutes (ADR 0016).                                                                                                                                                                         |
+| **Repudiation**            | An action denied, or its trace edited.                   | Hash-chained, append-only audit log of every sign-in event and change, checked on each view; its head can be noted down off the server (ADR 0017). Anchoring off the machine: **not built yet**.                                                      |
+| **Information disclosure** | A new app key or recovery codes left in a page or a log. | Shown once, in a `no-store` response; never in the audit log or the logs; only hashes stored.                                                                                                                                                         |
+| **Information disclosure** | The admin is reached from the Internet.                  | Published on the host's loopback only and served to the tailnet with `tailscale serve`, never a public route (runbook); plain http refused except on localhost.                                                                                       |
+| **Denial of service**      | The admin is down or broken.                             | The gateway never depends on it (ADR 0001); the key command stays on the gateway's console.                                                                                                                                                           |

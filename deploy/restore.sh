@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Restores a backup made by deploy/backup.sh into a new SQLite file, and
-# checks it: integrity, the gateway's tables, their row counts. It never
-# overwrites a file: to put a backup back under a gateway, stop the gateway
-# first and follow docs/runbook.md, "Restoring a backup".
+# checks it: integrity, the tables of a gateway or an admin store, their row
+# counts. It never overwrites a file: to put a backup back under a service,
+# stop the service first and follow docs/runbook.md, "Restoring a backup".
 #
 #   restore.sh <backup.sqlite.age> <new store file>
 #
@@ -31,11 +31,23 @@ age --decrypt -i "$AGE_IDENTITY_FILE" -o "$partial" "$backup"
 
 check="$(sqlite3 "$partial" "PRAGMA integrity_check")"
 [ "$check" = "ok" ] || fail "the backup fails its integrity check"
-tables="$(sqlite3 "$partial" "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('app_keys', 'usage_records')")"
-[ "$tables" = "2" ] || fail "the backup is not a gateway store"
 
-mv "$partial" "$target"
-# Counts only: never a row.
-sqlite3 "$target" "SELECT 'app keys: ' || count(*) FROM app_keys" \
-  "SELECT 'usage records: ' || count(*) FROM usage_records" \
-  "SELECT 'last usage record: ' || coalesce(max(at), 'none') FROM usage_records"
+count_tables() {
+  sqlite3 "$partial" "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ($1)"
+}
+if [ "$(count_tables "'app_keys', 'usage_records'")" = "2" ]; then
+  mv "$partial" "$target"
+  # Counts only: never a row.
+  sqlite3 "$target" "SELECT 'app keys: ' || count(*) FROM app_keys" \
+    "SELECT 'usage records: ' || count(*) FROM usage_records" \
+    "SELECT 'last usage record: ' || coalesce(max(at), 'none') FROM usage_records"
+elif [ "$(count_tables "'operator', 'passkeys', 'audit_log'")" = "3" ]; then
+  mv "$partial" "$target"
+  # Counts only: never a key, a hash or a session. The audit chain is
+  # checked by the admin itself (« Journal ») once the store is back.
+  sqlite3 "$target" "SELECT 'passkeys: ' || count(*) FROM passkeys" \
+    "SELECT 'audit log entries: ' || count(*) FROM audit_log" \
+    "SELECT 'last audit log entry: ' || coalesce(max(seq) || ' ' || max(at), 'none') FROM audit_log"
+else
+  fail "the backup is neither a gateway store nor an admin store"
+fi

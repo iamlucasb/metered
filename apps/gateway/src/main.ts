@@ -1,6 +1,8 @@
 import { join } from "node:path";
+import { createSignedRequestVerifier } from "@metered/protocol";
 import { loadConfig } from "./config";
 import { createGateway, type LogLine } from "./gateway";
+import { createInternalApi } from "./internal-api";
 import { createPricer, readPriceList } from "./pricing";
 import { openStore } from "./store";
 
@@ -43,10 +45,42 @@ const server = Bun.serve({
   maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
 });
 
+// The admin's API, on a port of its own (ADR 0015). If it cannot start
+// (an address that does not resolve, a port taken), the gateway logs it and
+// relays anyway: the admin never stops the calls (ADR 0001).
+function serveInternalApi() {
+  if (config.internalApi === null) return null;
+  try {
+    return Bun.serve({
+      port: config.internalApi.port,
+      ...(config.internalApi.host !== null && {
+        hostname: config.internalApi.host,
+      }),
+      fetch: createInternalApi({
+        store,
+        priceList,
+        verifier: createSignedRequestVerifier(
+          config.internalApi.adminPublicKey,
+        ),
+        log,
+      }).fetch,
+    });
+  } catch (error) {
+    log({
+      level: "error",
+      msg: "internal API not started",
+      reason: error instanceof Error ? error.message : "unknown",
+    });
+    return null;
+  }
+}
+const internalServer = serveInternalApi();
+
 log({
   level: "info",
   msg: "gateway started",
   port: server.port ?? null,
+  internalPort: internalServer?.port ?? null,
   priceListVersion: priceList.version,
   pricesToConfirm: priceList.models.filter((price) => price.toConfirm).length,
   openai: config.openai !== null,
@@ -56,7 +90,7 @@ log({
 
 async function shutdown(signal: string) {
   log({ level: "info", msg: "gateway stopping", signal });
-  await server.stop();
+  await Promise.all([server.stop(), internalServer?.stop()]);
   store.close();
   process.exit(0);
 }

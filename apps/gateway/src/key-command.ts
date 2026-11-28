@@ -1,3 +1,4 @@
+import { appNameSchema } from "@metered/protocol";
 import type { Store } from "./store";
 
 const USAGE = [
@@ -6,9 +7,6 @@ const USAGE = [
   "  bun run key:list          list the keys (never the keys themselves)",
   "  bun run key:revoke <id>   revoke a key",
 ].join("\n");
-
-/** An app name: a short lowercase slug, such as `sample-app-preprod`. */
-const APP_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export type KeyCommandResult = { exitCode: 0 | 1; output: string };
 
@@ -20,7 +18,10 @@ export function runKeyCommand(
   const [command, argument] = args;
   switch (command) {
     case "add": {
-      if (argument === undefined || !APP_NAME.test(argument)) {
+      if (
+        !appNameSchema.safeParse(argument).success ||
+        argument === undefined
+      ) {
         return {
           exitCode: 1,
           output: `The app name must be a lowercase slug (a-z, 0-9, -).\n${USAGE}`,

@@ -17,3 +17,6 @@ coverage/
 *.db-shm
 
 .DS_Store
+
+# Local development data (`bun run dev`).
+.dev/

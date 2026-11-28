@@ -1,0 +1,133 @@
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+// `bun run dev`: a local gateway in front of a fake upstream, and the admin
+// in front of the gateway's internal API, with a fresh signing key pair and
+// the fictitious seed. Data stays in `.dev/` (ignored by git). Ports:
+// DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311), DEV_INTERNAL_PORT (4312),
+// DEV_UPSTREAM_PORT (4313).
+
+const root = new URL("..", import.meta.url).pathname;
+const port = (name: string, fallback: number) =>
+  String(Number(process.env[name]) || fallback);
+const ports = {
+  gateway: port("DEV_GATEWAY_PORT", 4310),
+  admin: port("DEV_ADMIN_PORT", 4311),
+  internal: port("DEV_INTERNAL_PORT", 4312),
+  upstream: port("DEV_UPSTREAM_PORT", 4313),
+};
+const gatewayData = join(root, ".dev/gateway");
+const adminData = join(root, ".dev/admin");
+mkdirSync(gatewayData, { recursive: true });
+mkdirSync(adminData, { recursive: true });
+
+function bun(script: string, env: Record<string, string>) {
+  return spawnSync("bun", [join(root, script)], {
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+  });
+}
+
+// A key pair for this run: the admin signs, the gateway checks.
+const { ADMIN_SIGNING_KEY = "", ADMIN_PUBLIC_KEY = "" } = Object.fromEntries(
+  bun("apps/admin/src/signing-key-cli.ts", {})
+    .stdout.split("\n")
+    .filter((line) => /^[A-Z_]+=/.test(line))
+    .map((line) => [
+      line.slice(0, line.indexOf("=")),
+      line.slice(line.indexOf("=") + 1),
+    ]),
+);
+
+process.stdout.write(
+  bun("apps/gateway/src/testing/dev-seed-cli.ts", { DATA_DIR: gatewayData })
+    .stdout,
+);
+
+const adminEnv = {
+  DATA_DIR: adminData,
+  PORT: ports.admin,
+  HOST: "127.0.0.1",
+  ADMIN_ORIGIN: `http://localhost:${ports.admin}`,
+  GATEWAY_INTERNAL_URL: `http://127.0.0.1:${ports.internal}`,
+  ADMIN_SIGNING_KEY,
+};
+
+const services = [
+  {
+    name: "upstream",
+    script: "apps/gateway/src/testing/dev-upstream.ts",
+    env: { PORT: ports.upstream },
+  },
+  {
+    name: "gateway",
+    script: "apps/gateway/src/main.ts",
+    env: {
+      DATA_DIR: gatewayData,
+      PORT: ports.gateway,
+      INTERNAL_PORT: ports.internal,
+      ADMIN_PUBLIC_KEY,
+      PRICE_LIST_PATH: join(
+        root,
+        "apps/gateway/prices/price-list.example.json",
+      ),
+      OPENAI_API_KEY: "dev-not-a-real-key",
+      OPENAI_BASE_URL: `http://127.0.0.1:${ports.upstream}/openai/v1`,
+      MISTRAL_API_KEY: "dev-not-a-real-key",
+      MISTRAL_BASE_URL: `http://127.0.0.1:${ports.upstream}/mistral`,
+    },
+  },
+  { name: "admin", script: "apps/admin/src/main.ts", env: adminEnv },
+];
+
+const children = services.map((service) => {
+  const child = spawn("bun", [join(root, service.script)], {
+    env: { ...process.env, ...service.env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const stream of [child.stdout, child.stderr]) {
+    let pending = "";
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => {
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) console.log(`[${service.name}] ${line}`);
+    });
+  }
+  child.on("exit", (code) => {
+    console.log(`[${service.name}] exited (${code})`);
+    stop();
+  });
+  return child;
+});
+
+let stopping = false;
+function stop() {
+  if (stopping) return;
+  stopping = true;
+  for (const child of children) child.kill("SIGTERM");
+  setTimeout(() => process.exit(0), 500);
+}
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+
+// Once the admin answers, a setup token if it has no operator yet.
+for (let i = 0; i < 50; i += 1) {
+  const ready = await fetch(`http://127.0.0.1:${ports.admin}/healthz`)
+    .then((response) => response.ok)
+    .catch(() => false);
+  if (ready) break;
+  await Bun.sleep(100);
+}
+const setup = bun("apps/admin/src/setup-cli.ts", adminEnv);
+console.log(
+  [
+    "",
+    `Admin:   http://localhost:${ports.admin}`,
+    `Gateway: http://127.0.0.1:${ports.gateway} (fake OpenAI and Mistral behind it)`,
+    setup.status === 0 ? `\n${setup.stdout.trim()}` : "",
+    "",
+  ].join("\n"),
+);

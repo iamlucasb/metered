@@ -2,14 +2,17 @@
 
 `metered` is a public, open-source platform: a thin AI **gateway** that
 relays consuming apps' calls to OpenAI, Gemini (Vertex AI) and Mistral
-unchanged and meters their real cost per copy and attempt. An admin service
-comes later. Read [`GLOSSARY.md`](GLOSSARY.md) for the words to use and
+unchanged and meters their real cost per copy and attempt, and an **admin**,
+the operator's passkey-protected interface to it. Read [`GLOSSARY.md`](GLOSSARY.md) for the words to use and
 [`docs/adr/`](docs/adr/) before changing anything an ADR covers.
 
 ## Stack
 
-Bun (workspaces, runtime, `bun:sqlite`), TypeScript strict, Hono for HTTP,
-Zod at every boundary, Vitest run under Bun, Biome for lint and format.
+Bun (workspaces, runtime, `bun:sqlite`), TypeScript strict, Hono for HTTP
+(and Hono JSX for the admin's server-rendered pages: no SPA, no inline
+script), Zod at every boundary, Vitest run under Bun, Biome for lint and
+format. `bun run dev` runs the gateway, fake providers and the admin locally
+with fictitious data.
 Usage records live in one SQLite file in WAL mode (ADR 0007): no Postgres, no
 Redis, nothing on the hot path that depends on another service. Containers
 are distroless, non-root, read-only except the data volume.
@@ -23,7 +26,10 @@ risk in a public repo.
 - `packages/protocol`: contracts shared with consuming apps: header names,
   schemas, client code (Apache-2.0). Code a consuming app may embed goes
   here, never in `apps/*`.
-- `apps/admin`: does not exist yet. Do not create it.
+- `apps/admin`: the admin service (AGPL-3.0-or-later), the operator's
+  interface. It reaches the gateway only through the gateway's signed
+  internal API (ADR 0015), never its SQLite file or its code; its own
+  SQLite holds passkeys, sessions and the audit log.
 - `docs/adr/`: decisions. `docs/threat-model.md`: STRIDE model; update it
   when a change adds a boundary, a secret or a store.
 

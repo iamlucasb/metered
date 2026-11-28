@@ -1,0 +1,189 @@
+import {
+  type AppKeyListing,
+  type AppModelUsage,
+  type CopyUsageList,
+  INTERNAL_API_PATHS,
+  type MonthUsage,
+  monthSchema,
+  type NewAppKey,
+  newAppKeyRequestSchema,
+  type PriceList,
+  refSearchSchema,
+  type SignedRequestVerifier,
+  type UsageMonth,
+} from "@metered/protocol";
+import { Hono } from "hono";
+import type { LogLine } from "./gateway";
+import type { Store } from "./store";
+import { runUsageSummary } from "./usage-summary";
+
+export type InternalApiDependencies = {
+  readonly store: Pick<
+    Store,
+    | "addAppKey"
+    | "listAppKeys"
+    | "revokeAppKey"
+    | "monthUsage"
+    | "usageMonths"
+    | "monthUsageByApp"
+    | "copyUsage"
+  >;
+  readonly priceList: PriceList;
+  /** Checks the admin's signature on each request (ADR 0015). */
+  readonly verifier: SignedRequestVerifier;
+  readonly log: (line: LogLine) => void;
+  /** Requests a minute, all callers together; default 600. */
+  readonly requestsPerMinute?: number;
+  readonly now?: () => number;
+};
+
+export type InternalApi = Hono<{ Variables: { body: Uint8Array } }>;
+
+/** The most copies one list returns. */
+const COPY_LIST_LIMIT = 200;
+
+function apiError(
+  status: 400 | 401 | 404 | 429,
+  type: string,
+  message: string,
+) {
+  return Response.json({ error: { type, message } }, { status });
+}
+
+/**
+ * The gateway's internal API, served on its own port for the admin alone:
+ * usage totals, the monthly summary, app keys and the price list. Every
+ * request must carry the admin's signature, checked before anything else.
+ * It answers with counters, refs and costs only, never content (ADR 0005).
+ */
+export function createInternalApi(
+  dependencies: InternalApiDependencies,
+): InternalApi {
+  const { store, priceList, verifier, log } = dependencies;
+  const app: InternalApi = new Hono();
+  const limit = dependencies.requestsPerMinute ?? 600;
+  const now = dependencies.now ?? Date.now;
+  // One fixed window of a minute for every caller: the admin is the only
+  // legitimate one, and its pages make a few requests each.
+  let window = { start: now(), count: 0 };
+
+  app.use(async (_c, next) => {
+    if (now() - window.start >= 60_000) window = { start: now(), count: 0 };
+    window.count += 1;
+    if (window.count > limit) {
+      if (window.count === limit + 1) {
+        log({
+          level: "warn",
+          msg: "internal request refused",
+          status: 429,
+          reason: "rate limited",
+        });
+      }
+      return apiError(429, "rate_limited", "Too many requests.");
+    }
+    await next();
+  });
+
+  app.use(async (c, next) => {
+    const check = await verifier.verify(c.req.raw);
+    if (!check.ok) {
+      log({
+        level: "warn",
+        msg: "internal request refused",
+        status: 401,
+        reason: check.reason,
+      });
+      return apiError(401, "unsigned_request", check.reason);
+    }
+    c.set("body", check.body);
+    await next();
+  });
+
+  function month(value: string | undefined) {
+    return monthSchema.safeParse(value);
+  }
+  const badMonth = () =>
+    apiError(400, "invalid_month", "month must be YYYY-MM.");
+
+  app.get(INTERNAL_API_PATHS.usageMonths, (c) =>
+    c.json<UsageMonth[]>(store.usageMonths()),
+  );
+
+  app.get(INTERNAL_API_PATHS.monthUsage, (c) => {
+    const parsed = month(c.req.query("month"));
+    if (!parsed.success) return badMonth();
+    const rows: AppModelUsage[] = store.monthUsageByApp(parsed.data);
+    return c.json<MonthUsage>({
+      month: parsed.data,
+      rows,
+      priceListVersions: store.monthUsage(parsed.data).priceListVersions,
+    });
+  });
+
+  app.get(INTERNAL_API_PATHS.copyUsage, (c) => {
+    const monthQuery = c.req.query("month");
+    const refQuery = c.req.query("ref");
+    const parsedMonth =
+      monthQuery === undefined ? undefined : month(monthQuery);
+    if (parsedMonth !== undefined && !parsedMonth.success) return badMonth();
+    const parsedRef =
+      refQuery === undefined ? undefined : refSearchSchema.safeParse(refQuery);
+    if (parsedRef !== undefined && !parsedRef.success) {
+      return apiError(400, "invalid_ref", "ref holds A-Z a-z 0-9 _ - only.");
+    }
+    return c.json<CopyUsageList>(
+      store.copyUsage({
+        ...(parsedMonth?.success && { month: parsedMonth.data }),
+        ...(parsedRef?.success && { ref: parsedRef.data }),
+        limit: COPY_LIST_LIMIT,
+      }),
+    );
+  });
+
+  app.get(INTERNAL_API_PATHS.usageSummary, (c) => {
+    const parsed = month(c.req.query("month"));
+    if (!parsed.success) return badMonth();
+    const { output } = runUsageSummary(["--month", parsed.data], store);
+    return c.body(`${output}\n`, 200, {
+      "content-type": "text/tab-separated-values; charset=utf-8",
+    });
+  });
+
+  app.get(INTERNAL_API_PATHS.appKeys, (c) =>
+    c.json<AppKeyListing[]>(store.listAppKeys()),
+  );
+
+  app.post(INTERNAL_API_PATHS.appKeys, (c) => {
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder().decode(c.get("body")));
+    } catch {
+      value = undefined;
+    }
+    const parsed = newAppKeyRequestSchema.safeParse(value);
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_app_name",
+        "The app name must be a lowercase slug (a-z, 0-9, -).",
+      );
+    }
+    const { id, key } = store.addAppKey(parsed.data.app);
+    return c.json<NewAppKey>({ id, app: parsed.data.app, key }, 201);
+  });
+
+  app.post("/v1/app-keys/:id/revoke", (c) => {
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id) || !store.revokeAppKey(id)) {
+      return apiError(404, "unknown_app_key", "No active key with this id.");
+    }
+    return c.json({ id, revoked: true });
+  });
+
+  app.get(INTERNAL_API_PATHS.priceList, (c) => c.json<PriceList>(priceList));
+
+  app.all("*", () =>
+    apiError(404, "unknown_route", "No such route on the internal API."),
+  );
+  return app;
+}

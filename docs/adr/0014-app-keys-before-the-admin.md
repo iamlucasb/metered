@@ -34,3 +34,7 @@ bun run key:revoke <id>
   from flooding the providers but caps no amount.
 - Whoever can run a command in the gateway's container can add a key: the
   container is the operator's.
+
+Since phase 2, the admin also creates, lists and revokes app keys, through
+the gateway's internal API (ADR 0015), after a recent passkey check
+(ADR 0016). The command stays, for the console.

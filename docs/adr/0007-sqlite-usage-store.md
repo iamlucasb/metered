@@ -30,8 +30,8 @@ instead of two.
 
 ## Open questions
 
-- **How the admin reads usage.** The admin sums the usage records of an
-  attempt; whether it reads them through a gateway endpoint, a read-only
-  mount of the file, or an export is not set.
 - **Retention.** How long usage records stay in the gateway once the admin
   has them is not set.
+
+Settled in phase 2: the admin reads usage through the gateway's signed
+internal API, never the file (ADR 0015).

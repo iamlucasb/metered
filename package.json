@@ -16,10 +16,15 @@
     "test": "bun --bun vitest run",
     "check": "bun run typecheck && biome check . && bun run test",
     "start": "bun --filter @metered/gateway start",
+    "start:admin": "bun --filter @metered/admin start",
     "key:add": "bun apps/gateway/src/key-cli.ts add",
     "key:list": "bun apps/gateway/src/key-cli.ts list",
     "key:revoke": "bun apps/gateway/src/key-cli.ts revoke",
-    "usage:summary": "bun apps/gateway/src/usage-cli.ts"
+    "usage:summary": "bun apps/gateway/src/usage-cli.ts",
+    "admin:setup": "bun apps/admin/src/setup-cli.ts",
+    "admin:signing-key": "bun apps/admin/src/signing-key-cli.ts",
+    "dev": "bun scripts/dev.ts",
+    "dev:seed": "bun apps/gateway/src/testing/dev-seed-cli.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -1,0 +1,368 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  appKeyListingsSchema,
+  copyUsageListSchema,
+  createSignedRequestVerifier,
+  generateRequestSigningKeys,
+  INTERNAL_API_PATHS,
+  monthUsageSchema,
+  newAppKeySchema,
+  priceListSchema,
+  readRequestSigner,
+  usageMonthsSchema,
+} from "@metered/protocol";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { LogLine } from "./gateway";
+import { createInternalApi, type InternalApi } from "./internal-api";
+import { NO_USAGE, type Usage } from "./pricing";
+import { openStore, type Store, type UsageRecord } from "./store";
+import { TEST_PRICE_LIST } from "./testing/harness";
+
+const COPY_A = "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c";
+const COPY_B = "Zx3_kQ-9mP2rT7vWaaaa";
+const ATTEMPT_1 = "a1a1a1a1a1a1a1a1a1a1";
+const ATTEMPT_2 = "a2a2a2a2a2a2a2a2a2a2";
+
+const keys = generateRequestSigningKeys();
+const signer = readRequestSigner(keys.privateKey);
+
+let dir: string;
+let store: Store;
+let api: InternalApi;
+let logs: LogLine[];
+
+function record(
+  at: string,
+  fields: Partial<Omit<UsageRecord, "usage">> & { usage?: Partial<Usage> },
+): UsageRecord {
+  return {
+    at,
+    app: "sample-app",
+    keyId: 1,
+    copyRef: COPY_A,
+    attemptRef: ATTEMPT_1,
+    provider: "openai",
+    operation: "responses",
+    model: "text-model-a",
+    status: 200,
+    outcome: "completed",
+    durationMs: 1200,
+    costMicroUsd: 1_000,
+    priceListVersion: "test-1",
+    ...fields,
+    usage: { ...NO_USAGE, ...fields.usage },
+  };
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "metered-internal-"));
+  store = openStore(join(dir, "gateway.sqlite"));
+  logs = [];
+  api = createInternalApi({
+    store,
+    priceList: TEST_PRICE_LIST,
+    verifier: createSignedRequestVerifier(keys.publicKey),
+    log: (line) => logs.push(line),
+  });
+  store.recordUsage(
+    record("2030-01-03T10:00:00.000Z", {
+      usage: { inputTokens: 1000, outputTokens: 50 },
+      costMicroUsd: 1_250_000,
+    }),
+  );
+  store.recordUsage(
+    record("2030-01-04T10:00:00.000Z", {
+      attemptRef: ATTEMPT_2,
+      usage: { inputTokens: 500, outputTokens: 25 },
+      costMicroUsd: 2_500_000,
+    }),
+  );
+  store.recordUsage(
+    record("2030-01-05T10:00:00.000Z", {
+      app: "other-app",
+      copyRef: COPY_B,
+      provider: "mistral",
+      operation: "ocr",
+      model: "ocr-model-new",
+      usage: { units: 2 },
+      costMicroUsd: null,
+    }),
+  );
+  store.recordUsage(
+    record("2030-01-06T10:00:00.000Z", {
+      copyRef: "internal",
+      attemptRef: "internal",
+      status: 502,
+      outcome: "upstream_error",
+      costMicroUsd: 0,
+    }),
+  );
+  store.recordUsage(
+    record("2030-02-01T00:00:00.000Z", {
+      status: 200,
+      outcome: "aborted",
+      costMicroUsd: 7,
+    }),
+  );
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function call(
+  path: string,
+  init: { method?: string; body?: unknown; signed?: boolean } = {},
+): Promise<Response> {
+  const method = init.method ?? "GET";
+  const url = `http://gateway.example${path}`;
+  const body =
+    init.body === undefined
+      ? new Uint8Array()
+      : new TextEncoder().encode(JSON.stringify(init.body));
+  const headers: Record<string, string> =
+    init.signed === false ? {} : signer.sign({ method, url, body });
+  if (init.body !== undefined) headers["content-type"] = "application/json";
+  return api.fetch(
+    new Request(url, {
+      method,
+      headers,
+      ...(method === "GET" ? {} : { body }),
+    }),
+  );
+}
+
+describe("internal API: signatures", () => {
+  it("refuses an unsigned request, and logs why without any value", async () => {
+    const response = await call(INTERNAL_API_PATHS.appKeys, { signed: false });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: { type: "unsigned_request", message: "missing signature" },
+    });
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "internal request refused",
+        status: 401,
+        reason: "missing signature",
+      },
+    ]);
+  });
+
+  it("refuses a request signed with another key", async () => {
+    const other = readRequestSigner(generateRequestSigningKeys().privateKey);
+    const url = `http://gateway.example${INTERNAL_API_PATHS.appKeys}`;
+    const response = await api.fetch(
+      new Request(url, {
+        headers: other.sign({ method: "GET", url, body: new Uint8Array() }),
+      }),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it("answers 404 on an unknown path, signed or not", async () => {
+    expect((await call("/v1/nothing")).status).toBe(404);
+    expect((await call("/v1/nothing", { signed: false })).status).toBe(401);
+  });
+});
+
+describe("internal API: rate limit", () => {
+  it("refuses requests over the limit of the minute, and logs the first refusal only", async () => {
+    let now = Date.UTC(2030, 0, 15, 12, 0, 0);
+    api = createInternalApi({
+      store,
+      priceList: TEST_PRICE_LIST,
+      verifier: createSignedRequestVerifier(keys.publicKey),
+      log: (line) => logs.push(line),
+      requestsPerMinute: 3,
+      now: () => now,
+    });
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      statuses.push((await call(INTERNAL_API_PATHS.priceList)).status);
+    }
+    expect(statuses).toEqual([200, 200, 200, 429, 429]);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "internal request refused",
+        status: 429,
+        reason: "rate limited",
+      },
+    ]);
+    now += 60_000;
+    expect((await call(INTERNAL_API_PATHS.priceList)).status).toBe(200);
+  });
+});
+
+describe("internal API: usage", () => {
+  it("lists the months with calls, newest first, with their totals", async () => {
+    const response = await call(INTERNAL_API_PATHS.usageMonths);
+    expect(response.status).toBe(200);
+    expect(usageMonthsSchema.parse(await response.json())).toEqual([
+      {
+        month: "2030-02",
+        calls: 1,
+        callsWithoutPrice: 0,
+        failedCalls: 1,
+        costMicroUsd: 7,
+      },
+      {
+        month: "2030-01",
+        calls: 4,
+        callsWithoutPrice: 1,
+        failedCalls: 1,
+        costMicroUsd: 3_750_000,
+      },
+    ]);
+  });
+
+  it("totals a month per app, provider and model", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.monthUsage}?month=2030-01`,
+    );
+    const usage = monthUsageSchema.parse(await response.json());
+    expect(usage.month).toBe("2030-01");
+    expect(usage.priceListVersions).toEqual(["test-1"]);
+    expect(usage.rows).toEqual([
+      {
+        app: "other-app",
+        provider: "mistral",
+        model: "ocr-model-new",
+        calls: 1,
+        callsWithoutPrice: 1,
+        failedCalls: 0,
+        costMicroUsd: 0,
+        usage: { ...NO_USAGE, units: 2 },
+      },
+      {
+        app: "sample-app",
+        provider: "openai",
+        model: "text-model-a",
+        calls: 3,
+        callsWithoutPrice: 0,
+        failedCalls: 1,
+        costMicroUsd: 3_750_000,
+        usage: { ...NO_USAGE, inputTokens: 1500, outputTokens: 75 },
+      },
+    ]);
+  });
+
+  it("refuses a month that is not YYYY-MM", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.monthUsage}?month=2030-13`,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("lists a month's copies, newest first, with their attempts and cost", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.copyUsage}?month=2030-01`,
+    );
+    const list = copyUsageListSchema.parse(await response.json());
+    expect(list.truncated).toBe(false);
+    expect(list.copies.map((copy) => copy.copyRef)).toEqual([
+      "internal",
+      COPY_B,
+      COPY_A,
+    ]);
+    expect(list.copies[2]).toEqual({
+      copyRef: COPY_A,
+      app: "sample-app",
+      attempts: 2,
+      calls: 2,
+      callsWithoutPrice: 0,
+      failedCalls: 0,
+      costMicroUsd: 3_750_000,
+      firstCallAt: "2030-01-03T10:00:00.000Z",
+      lastCallAt: "2030-01-04T10:00:00.000Z",
+    });
+  });
+
+  it("finds copies by part of their ref, in every month", async () => {
+    const response = await call(`${INTERNAL_API_PATHS.copyUsage}?ref=6d4a1e9`);
+    const list = copyUsageListSchema.parse(await response.json());
+    expect(list.copies).toHaveLength(1);
+    expect(list.copies[0]).toMatchObject({ copyRef: COPY_A, calls: 3 });
+  });
+
+  it("refuses a ref search with characters no ref holds", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.copyUsage}?ref=${encodeURIComponent("a%")}`,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("serves the month summary exactly as `usage:summary` prints it", async () => {
+    const response = await call(
+      `${INTERNAL_API_PATHS.usageSummary}?month=2030-01`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain(
+      "text/tab-separated-values",
+    );
+    const text = await response.text();
+    expect(text).toContain(
+      "openai\ttext-model-a\t3\t0\t1500\t0\t0\t75\t0\t3.750000",
+    );
+    expect(text).toContain("Price list versions: test-1");
+    expect(text).not.toContain(COPY_A);
+  });
+});
+
+describe("internal API: app keys", () => {
+  it("creates a key, shows it once, and the gateway knows its app", async () => {
+    const response = await call(INTERNAL_API_PATHS.appKeys, {
+      method: "POST",
+      body: { app: "sample-app-preprod" },
+    });
+    expect(response.status).toBe(201);
+    const created = newAppKeySchema.parse(await response.json());
+    expect(created.app).toBe("sample-app-preprod");
+    expect(store.appOfKey(created.key)).toEqual({
+      keyId: created.id,
+      app: "sample-app-preprod",
+    });
+    const listed = await (await call(INTERNAL_API_PATHS.appKeys)).text();
+    expect(appKeyListingsSchema.parse(JSON.parse(listed))).toEqual([
+      expect.objectContaining({ id: created.id, revokedAt: null }),
+    ]);
+    expect(listed).not.toContain(created.key);
+  });
+
+  it("refuses an app name that is not a short slug", async () => {
+    const response = await call(INTERNAL_API_PATHS.appKeys, {
+      method: "POST",
+      body: { app: "Some App!" },
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it("revokes a key: the gateway no longer knows it", async () => {
+    const { id, key } = store.addAppKey("sample-app");
+    const response = await call(INTERNAL_API_PATHS.revokeAppKey(id), {
+      method: "POST",
+    });
+    expect(response.status).toBe(200);
+    expect(store.appOfKey(key)).toBeNull();
+  });
+
+  it("answers 404 when no active key has the id", async () => {
+    const response = await call(INTERNAL_API_PATHS.revokeAppKey(999), {
+      method: "POST",
+    });
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("internal API: price list", () => {
+  it("serves the price list the gateway prices calls with", async () => {
+    const response = await call(INTERNAL_API_PATHS.priceList);
+    expect(priceListSchema.parse(await response.json())).toEqual(
+      TEST_PRICE_LIST,
+    );
+  });
+});

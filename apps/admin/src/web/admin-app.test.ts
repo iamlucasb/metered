@@ -1,0 +1,492 @@
+import type { Database } from "bun:sqlite";
+import {
+  generateRequestSigningKeys,
+  readRequestSigner,
+} from "@metered/protocol";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openAdminDatabase } from "../admin-database";
+import { type AuditLog, createAuditLog } from "../audit-log";
+import { type Auth, createAuth } from "../auth";
+import { createGatewayClient } from "../gateway-client";
+import {
+  createFakeGateway,
+  FAKE_COPY_REF,
+  FAKE_SUMMARY,
+  type FakeGateway,
+} from "../testing/fake-gateway";
+import {
+  createSoftAuthenticator,
+  type SoftAuthenticator,
+} from "../testing/soft-authenticator";
+import { type AdminLogLine, createAdminApp } from "./admin-app";
+
+const ORIGIN = "https://admin.example.test";
+const MINUTE = 60_000;
+const COOKIE = "__Host-metered-session";
+
+let db: Database;
+let auditLog: AuditLog;
+let auth: Auth;
+let gateway: FakeGateway;
+let app: ReturnType<typeof createAdminApp>;
+let now: number;
+let passkey: SoftAuthenticator;
+let logs: AdminLogLine[];
+
+beforeEach(() => {
+  logs = [];
+  db = openAdminDatabase(":memory:");
+  now = Date.UTC(2030, 0, 15, 8, 0, 0);
+  auditLog = createAuditLog(db, () => now);
+  auth = createAuth({ db, origin: ORIGIN, auditLog, now: () => now });
+  const keys = generateRequestSigningKeys();
+  gateway = createFakeGateway(keys.publicKey);
+  app = createAdminApp({
+    auth,
+    auditLog,
+    gateway: createGatewayClient({
+      baseUrl: "http://gateway.example:8081",
+      signer: readRequestSigner(keys.privateKey),
+      fetch: gateway.fetch,
+    }),
+    origin: ORIGIN,
+    now: () => now,
+    authRequestsPerMinute: 10,
+    log: (line) => logs.push(line),
+  });
+  passkey = createSoftAuthenticator({ origin: ORIGIN });
+});
+
+afterEach(() => db.close());
+
+/** A browser on the admin's origin: keeps the session cookie. */
+class Browser {
+  cookie: string | null = null;
+  csrf: string | null = null;
+
+  async request(
+    path: string,
+    init: {
+      method?: string;
+      json?: unknown;
+      form?: Record<string, string>;
+      origin?: string | null;
+    } = {},
+  ): Promise<Response> {
+    const method = init.method ?? ((init.json ?? init.form) ? "POST" : "GET");
+    const headers = new Headers();
+    if (this.cookie !== null) headers.set("cookie", `${COOKIE}=${this.cookie}`);
+    if (method !== "GET" && init.origin !== null) {
+      headers.set("origin", init.origin ?? ORIGIN);
+    }
+    let body: string | undefined;
+    if (init.json !== undefined) {
+      headers.set("content-type", "application/json");
+      if (this.csrf !== null) headers.set("x-csrf-token", this.csrf);
+      body = JSON.stringify(init.json);
+    } else if (init.form !== undefined) {
+      headers.set("content-type", "application/x-www-form-urlencoded");
+      body = new URLSearchParams(init.form).toString();
+    }
+    const response = await app.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined && { body }),
+      }),
+    );
+    const setCookie = response.headers.get("set-cookie");
+    const value = setCookie?.match(new RegExp(`${COOKIE}=([^;]*)`))?.[1];
+    if (value !== undefined) this.cookie = value === "" ? null : value;
+    return response;
+  }
+
+  async page(path: string): Promise<string> {
+    const response = await this.request(path);
+    const text = await response.text();
+    this.csrf = text.match(/name="csrf-token" content="([^"]+)"/)?.[1] ?? null;
+    return text;
+  }
+
+  form(path: string, fields: Record<string, string> = {}) {
+    return this.request(path, {
+      form: { csrf: this.csrf ?? "", ...fields },
+    });
+  }
+}
+
+async function setUp(browser: Browser): Promise<string[]> {
+  const token = auth.issueSetupToken();
+  const start = (await (
+    await browser.request("/setup/options", { json: { setupToken: token } })
+  ).json()) as { ceremonyId: string; options: never };
+  const done = await browser.request("/setup/verify", {
+    json: {
+      ceremonyId: start.ceremonyId,
+      response: passkey.register(start.options),
+      passkeyName: "Laptop",
+    },
+  });
+  expect(done.status).toBe(200);
+  const { recoveryCodes } = (await done.json()) as { recoveryCodes: string[] };
+  await browser.page("/");
+  return recoveryCodes;
+}
+
+async function signedInBrowser(): Promise<Browser> {
+  const browser = new Browser();
+  await setUp(browser);
+  return browser;
+}
+
+describe("admin: security of every response", () => {
+  it("sends a strict CSP and the usual hardening headers", async () => {
+    const response = await new Browser().request("/sign-in");
+    expect(response.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    );
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("referrer-policy")).toBe("same-origin");
+    expect(response.headers.get("strict-transport-security")).toContain(
+      "max-age=",
+    );
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("sends the session cookie HttpOnly, Secure, SameSite=Strict, host-only", async () => {
+    const browser = new Browser();
+    const token = auth.issueSetupToken();
+    const start = (await (
+      await browser.request("/setup/options", { json: { setupToken: token } })
+    ).json()) as { ceremonyId: string; options: never };
+    const done = await browser.request("/setup/verify", {
+      json: {
+        ceremonyId: start.ceremonyId,
+        response: passkey.register(start.options),
+      },
+    });
+    const cookie = done.headers.get("set-cookie") ?? "";
+    expect(cookie).toMatch(/^__Host-metered-session=[A-Za-z0-9_-]{43};/);
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("Secure");
+    expect(cookie).toContain("SameSite=Strict");
+    expect(cookie).toContain("Path=/");
+    expect(cookie).not.toContain("Domain");
+  });
+
+  it("refuses a change sent from another origin, or without one", async () => {
+    const browser = await signedInBrowser();
+    const other = await browser.request("/keys", {
+      form: { csrf: browser.csrf ?? "", app: "sample-app" },
+      origin: "https://elsewhere.example",
+    });
+    expect(other.status).toBe(403);
+    const none = await browser.request("/keys", {
+      form: { csrf: browser.csrf ?? "", app: "sample-app" },
+      origin: null,
+    });
+    expect(none.status).toBe(403);
+    expect(gateway.keys).toHaveLength(1);
+  });
+
+  it("accepts a form posted by the admin's page with `Origin: null`, as browsers send it", async () => {
+    const browser = await signedInBrowser();
+    const posted = (fetchSite: string) =>
+      app.fetch(
+        new Request(`${ORIGIN}/keys/1/revoke`, {
+          method: "POST",
+          headers: {
+            cookie: `${COOKIE}=${browser.cookie}`,
+            origin: "null",
+            "sec-fetch-site": fetchSite,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ csrf: browser.csrf ?? "" }).toString(),
+        }),
+      );
+    expect((await posted("cross-site")).status).toBe(403);
+    expect((await posted("same-origin")).status).toBe(303);
+  });
+
+  it("refuses a change without the session's CSRF token", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.request("/keys", {
+      form: { csrf: "not-the-token", app: "sample-app" },
+    });
+    expect(response.status).toBe(403);
+    expect(gateway.keys).toHaveLength(1);
+  });
+
+  it("limits the sign-in requests per minute, and logs it once", async () => {
+    await signedInBrowser();
+    const browser = new Browser();
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      statuses.push(
+        (await browser.request("/sign-in/options", { json: {} })).status,
+      );
+    }
+    expect(statuses.filter((status) => status === 429)).toHaveLength(4);
+    expect(
+      auditLog
+        .entries()
+        .filter((entry) => entry.action === "auth.rate_limited"),
+    ).toHaveLength(1);
+    now += MINUTE;
+    expect(
+      (await browser.request("/sign-in/options", { json: {} })).status,
+    ).toBe(200);
+  });
+});
+
+describe("admin: signing in", () => {
+  it("sends a first visit to the setup page, then to the sign-in page", async () => {
+    const response = await new Browser().request("/");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/setup");
+    await signedInBrowser();
+    expect((await new Browser().request("/")).headers.get("location")).toBe(
+      "/sign-in",
+    );
+    expect(
+      (await new Browser().request("/setup")).headers.get("location"),
+    ).toBe("/sign-in");
+  });
+
+  it("refuses a wrong setup token with the same answer as any refusal", async () => {
+    auth.issueSetupToken();
+    const response = await new Browser().request("/setup/options", {
+      json: { setupToken: "wrong" },
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "refused" });
+  });
+
+  it("signs in with the passkey and rotates the session token", async () => {
+    const browser = await signedInBrowser();
+    const before = browser.cookie;
+    const start = (await (
+      await browser.request("/sign-in/options", { json: {} })
+    ).json()) as { ceremonyId: string; options: never };
+    const done = await browser.request("/sign-in/verify", {
+      json: {
+        ceremonyId: start.ceremonyId,
+        response: passkey.authenticate(start.options),
+      },
+    });
+    expect(await done.json()).toEqual({ redirect: "/" });
+    expect(browser.cookie).not.toBe(before);
+    expect(auth.session(before ?? undefined)).toBeNull();
+  });
+
+  it("signs in with a recovery code, then sends to the security page", async () => {
+    const codes = await setUp(new Browser());
+    const browser = new Browser();
+    const response = await browser.request("/sign-in/recovery-code", {
+      form: { code: codes[0] ?? "" },
+    });
+    expect(response.headers.get("location")).toBe("/security?recovered=1");
+    expect(await browser.page("/security?recovered=1")).toContain(
+      "enregistrez une nouvelle passkey",
+    );
+  });
+
+  it("signs out", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.form("/sign-out");
+    expect(response.headers.get("location")).toBe("/sign-in");
+    expect(browser.cookie).toBeNull();
+  });
+
+  it("ends the session after 12 hours", async () => {
+    const browser = await signedInBrowser();
+    now += 12 * 60 * MINUTE;
+    expect((await browser.request("/")).headers.get("location")).toBe(
+      "/sign-in",
+    );
+  });
+});
+
+describe("admin: overview and usage", () => {
+  it("shows this month's calls, cost per provider, calls without price and failed calls", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("Vue d&#39;ensemble");
+    expect(page).toContain("12,5957"); // total cost, USD
+    expect(page).toContain("OpenAI");
+    expect(page).toContain("12,3457");
+    expect(page).toContain("Gemini (Vertex AI)");
+    expect(page).toMatch(/Appels sans prix<\/span><span class="stat-value">3</);
+    expect(page).toMatch(/Appels en échec<\/span><span class="stat-value">3</);
+  });
+
+  it("shows the usage by app, by provider and model, by month, and the copies", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/usage?month=2030-01");
+    expect(page).toContain("sample-app-preprod");
+    expect(page).toContain("sample-app-prod");
+    expect(page).toContain("example-gemini-unpriced-model");
+    expect(page).toContain("décembre 2029");
+    expect(page).toContain(FAKE_COPY_REF);
+  });
+
+  it("finds a copy by part of its ref", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/usage?month=2030-01&ref=6d4a1e9");
+    expect(page).toContain(FAKE_COPY_REF);
+    expect(page).not.toContain("<code>internal</code></td>");
+  });
+
+  it("refuses a ref search with characters no ref holds", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page(
+      `/usage?ref=${encodeURIComponent("<script>")}`,
+    );
+    expect(page).toContain("ne contient que");
+    expect(page).not.toContain("<script>");
+  });
+
+  it("exports the month exactly as `usage:summary` prints it, and logs the export", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.request("/usage/export?month=2030-01");
+    expect(response.headers.get("content-disposition")).toBe(
+      'attachment; filename="usage-2030-01.tsv"',
+    );
+    expect(await response.text()).toBe(FAKE_SUMMARY);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      action: "usage.exported",
+      details: { month: "2030-01" },
+    });
+  });
+
+  it("says when the gateway cannot be read, and logs why", async () => {
+    const browser = await signedInBrowser();
+    gateway.failWith = 502;
+    const response = await browser.request("/");
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("Passerelle injoignable");
+    expect(logs).toEqual([
+      { level: "error", msg: "gateway unavailable", reason: "status 502" },
+    ]);
+  });
+});
+
+describe("admin: app keys", () => {
+  it("lists the keys", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/keys");
+    expect(page).toContain("sample-app-preprod");
+    expect(page).toContain("Révoquer");
+  });
+
+  it("creates a key after a recent passkey check, shows it once, and logs it without the key", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.form("/keys", { app: "sample-app-prod" });
+    const page = await response.text();
+    const key = page.match(/mtr_[A-Za-z0-9_-]+/)?.[0];
+    expect(key).toBeDefined();
+    expect(page).toContain("elle ne sera plus affichée");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const entry = auditLog.entries({ limit: 1 })[0];
+    expect(entry).toMatchObject({
+      action: "app_key.created",
+      details: { keyId: 2, app: "sample-app-prod" },
+    });
+    expect(JSON.stringify(auditLog.entries())).not.toContain(key);
+    expect(await browser.page("/keys")).not.toContain(key);
+  });
+
+  it("asks for a passkey check before creating a key when the last one is older than 15 minutes", async () => {
+    const browser = await signedInBrowser();
+    now += 16 * MINUTE;
+    await browser.page("/keys");
+    const response = await browser.form("/keys", { app: "sample-app-prod" });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/reauth?next=%2Fkeys");
+    expect(gateway.keys).toHaveLength(1);
+  });
+
+  it("creates the key once the passkey check is renewed", async () => {
+    const browser = await signedInBrowser();
+    now += 16 * MINUTE;
+    await browser.page("/keys");
+    const start = (await (
+      await browser.request("/reauth/options", { json: {} })
+    ).json()) as { ceremonyId: string; options: never };
+    const renewed = await browser.request("/reauth/verify", {
+      json: {
+        ceremonyId: start.ceremonyId,
+        response: passkey.authenticate(start.options),
+      },
+    });
+    expect(renewed.status).toBe(200);
+    const response = await browser.form("/keys", { app: "sample-app-prod" });
+    expect(response.status).toBe(200);
+    expect(gateway.keys).toHaveLength(2);
+  });
+
+  it("refuses an app name that is not a short slug", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.form("/keys", { app: "Some App!" });
+    expect(response.status).toBe(400);
+    expect(gateway.keys).toHaveLength(1);
+  });
+
+  it("revokes a key and logs it", async () => {
+    const browser = await signedInBrowser();
+    const response = await browser.form("/keys/1/revoke");
+    expect(response.headers.get("location")).toBe("/keys?revoked=1");
+    expect(gateway.keys[0]?.revokedAt).not.toBeNull();
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      action: "app_key.revoked",
+      details: { keyId: 1 },
+    });
+  });
+});
+
+describe("admin: price list, audit log, security", () => {
+  it("shows the price list: version, entries, source, check date, prices to confirm", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/prices");
+    expect(page).toContain("example-2030-01");
+    expect(page).toContain("example-openai-text-model");
+    expect(page).toContain('href="https://provider.example/ocr-pricing"');
+    expect(page).toContain("2030-01-02");
+    expect(page).toContain("à confirmer");
+    expect(page).toContain("0,001");
+  });
+
+  it("shows the audit log and that its chain holds", async () => {
+    const browser = await signedInBrowser();
+    await browser.form("/keys/1/revoke");
+    const page = await browser.page("/audit");
+    expect(page).toContain("Chaîne intacte");
+    expect(page).toContain("Clé d&#39;app révoquée");
+    expect(page).toContain("Mise en service");
+  });
+
+  it("says when the audit chain is broken", async () => {
+    const browser = await signedInBrowser();
+    db.run("DROP TRIGGER audit_log_append_only_update");
+    db.run("UPDATE audit_log SET actor = 'console' WHERE seq = 2");
+    expect(await browser.page("/audit")).toContain(
+      "Chaîne rompue à l&#39;entrée n° 2",
+    );
+  });
+
+  it("lists the passkeys and the recovery codes left", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/security");
+    expect(page).toContain("Laptop");
+    expect(page).toContain("10 code(s) inutilisé(s)");
+  });
+
+  it("gives new recovery codes after a recent check", async () => {
+    const browser = await signedInBrowser();
+    const page = await (await browser.form("/security/recovery-codes")).text();
+    expect(
+      page.match(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/g),
+    ).toHaveLength(10);
+  });
+});
