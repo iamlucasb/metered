@@ -6,7 +6,11 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "start": "bun src/main.ts",
+    "key:add": "bun src/key-cli.ts add",
+    "key:list": "bun src/key-cli.ts list",
+    "key:revoke": "bun src/key-cli.ts revoke"
   },
   "dependencies": {
     "@metered/protocol": "workspace:*",

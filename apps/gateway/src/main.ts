@@ -1,0 +1,64 @@
+import { join } from "node:path";
+import { loadConfig } from "./config";
+import { createGateway, type LogLine } from "./gateway";
+import { createPricer, readPriceList } from "./pricing";
+import { openStore } from "./store";
+
+// The gateway process: checks its settings and price list, opens the usage
+// store on the data volume, and serves. Any setup error stops it at once.
+
+const log = (line: LogLine) => console.log(JSON.stringify(line));
+
+function setUp() {
+  try {
+    const config = loadConfig(process.env);
+    const priceList = readPriceList(config.priceListPath);
+    const store = openStore(join(config.dataDir, "gateway.sqlite"));
+    return { config, priceList, store };
+  } catch (error) {
+    // Setup errors name variables and paths, never a value.
+    log({
+      level: "error",
+      msg: "gateway not started",
+      reason: error instanceof Error ? error.message : "unknown",
+    });
+    process.exit(1);
+  }
+}
+
+const { config, priceList, store } = setUp();
+const app = createGateway({
+  config,
+  store,
+  pricer: createPricer(priceList),
+  log,
+});
+
+const server = Bun.serve({
+  port: config.port,
+  fetch: app.fetch,
+  // Calls last up to the upstream timeout without a byte: the gateway's own
+  // timer ends them, not the server's idle timeout.
+  idleTimeout: 0,
+  maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
+});
+
+log({
+  level: "info",
+  msg: "gateway started",
+  port: server.port ?? config.port,
+  priceListVersion: priceList.version,
+  pricesToConfirm: priceList.models.filter((price) => price.toConfirm).length,
+  openai: config.openai !== null,
+  gemini: config.vertex !== null,
+  mistral: config.mistral !== null,
+});
+
+async function shutdown(signal: string) {
+  log({ level: "info", msg: "gateway stopping", signal });
+  await server.stop();
+  store.close();
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
