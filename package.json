@@ -18,7 +18,8 @@
     "start": "bun --filter @metered/gateway start",
     "key:add": "bun apps/gateway/src/key-cli.ts add",
     "key:list": "bun apps/gateway/src/key-cli.ts list",
-    "key:revoke": "bun apps/gateway/src/key-cli.ts revoke"
+    "key:revoke": "bun apps/gateway/src/key-cli.ts revoke",
+    "usage:summary": "bun apps/gateway/src/usage-cli.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

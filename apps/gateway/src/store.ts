@@ -43,6 +43,23 @@ export type UsageRecord = {
   readonly priceListVersion: string;
 };
 
+/** The usage of one provider model over a month: counters only. */
+export type ModelUsageTotal = {
+  readonly provider: Provider;
+  readonly model: string | null;
+  readonly calls: number;
+  /** Calls recorded without a cost: their model had no price. */
+  readonly callsWithoutPrice: number;
+  readonly usage: Usage;
+  /** The cost of the priced calls, in integer micro-dollars. */
+  readonly costMicroUsd: number;
+};
+
+export type MonthUsage = {
+  readonly models: ModelUsageTotal[];
+  readonly priceListVersions: string[];
+};
+
 /**
  * The gateway's SQLite file (ADR 0007): the app keys, as hashes, and the
  * usage records. Several processes may open it (the gateway and the key
@@ -59,6 +76,8 @@ export type Store = {
   recordUsage(record: UsageRecord): void;
   /** The usage records, oldest first. */
   usageRecords(): UsageRecord[];
+  /** The usage of a month (`YYYY-MM`, UTC), per provider and model. */
+  monthUsage(month: string): MonthUsage;
   close(): void;
 };
 
@@ -241,6 +260,58 @@ export function openStore(path: string): Store {
           costMicroUsd: row.cost_micro_usd,
           priceListVersion: row.price_list_version,
         }));
+    },
+    monthUsage(month) {
+      const models = db
+        .query<
+          {
+            provider: Provider;
+            model: string | null;
+            calls: number;
+            calls_without_price: number;
+            input_tokens: number;
+            cached_input_tokens: number;
+            cache_write_tokens: number;
+            output_tokens: number;
+            units: number;
+            cost_micro_usd: number;
+          },
+          [string]
+        >(
+          `SELECT provider, model, COUNT(*) AS calls,
+             SUM(cost_micro_usd IS NULL) AS calls_without_price,
+             SUM(input_tokens) AS input_tokens,
+             SUM(cached_input_tokens) AS cached_input_tokens,
+             SUM(cache_write_tokens) AS cache_write_tokens,
+             SUM(output_tokens) AS output_tokens,
+             SUM(units) AS units,
+             COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd
+           FROM usage_records WHERE substr(at, 1, 7) = ?
+           GROUP BY provider, model ORDER BY provider, model`,
+        )
+        .all(month)
+        .map((row) => ({
+          provider: row.provider,
+          model: row.model,
+          calls: row.calls,
+          callsWithoutPrice: row.calls_without_price,
+          usage: {
+            inputTokens: row.input_tokens,
+            cachedInputTokens: row.cached_input_tokens,
+            cacheWriteTokens: row.cache_write_tokens,
+            outputTokens: row.output_tokens,
+            units: row.units,
+          },
+          costMicroUsd: row.cost_micro_usd,
+        }));
+      const priceListVersions = db
+        .query<{ version: string }, [string]>(
+          `SELECT DISTINCT price_list_version AS version FROM usage_records
+           WHERE substr(at, 1, 7) = ? ORDER BY version`,
+        )
+        .all(month)
+        .map((row) => row.version);
+      return { models, priceListVersions };
     },
     close() {
       db.close();

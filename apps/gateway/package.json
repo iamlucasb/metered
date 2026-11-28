@@ -10,7 +10,8 @@
     "start": "bun src/main.ts",
     "key:add": "bun src/key-cli.ts add",
     "key:list": "bun src/key-cli.ts list",
-    "key:revoke": "bun src/key-cli.ts revoke"
+    "key:revoke": "bun src/key-cli.ts revoke",
+    "usage:summary": "bun src/usage-cli.ts"
   },
   "dependencies": {
     "@metered/protocol": "workspace:*",
