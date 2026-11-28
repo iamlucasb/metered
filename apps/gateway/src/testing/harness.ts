@@ -28,7 +28,7 @@ export const PROVIDER_KEYS = {
   mistral: "test-mistral-0000",
 } as const;
 
-export const VERTEX_ACCESS_TOKEN = "ya29.test-access-token-0000";
+export const VERTEX_ACCESS_TOKEN = "test-vertex-access-token-0000";
 
 /** A request the fake provider received. */
 export type ReceivedRequest = {
