@@ -16,7 +16,7 @@ function setUp() {
     const store = openStore(join(config.dataDir, "gateway.sqlite"));
     return { config, priceList, store };
   } catch (error) {
-    // Setup errors name variables and paths, never a value.
+    // Setup errors name variables, never a value or a path.
     log({
       level: "error",
       msg: "gateway not started",
@@ -46,7 +46,7 @@ const server = Bun.serve({
 log({
   level: "info",
   msg: "gateway started",
-  port: server.port ?? config.port,
+  port: server.port ?? null,
   priceListVersion: priceList.version,
   pricesToConfirm: priceList.models.filter((price) => price.toConfirm).length,
   openai: config.openai !== null,

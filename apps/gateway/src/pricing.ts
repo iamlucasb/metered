@@ -119,14 +119,16 @@ export function readPriceList(path: string): PriceList {
   } catch (error) {
     const reason =
       error instanceof SyntaxError ? "not valid JSON" : "not readable";
-    throw new Error(`Price list ${path}: ${reason}`);
+    throw new Error(`Price list (PRICE_LIST_PATH): ${reason}`);
   }
   const parsed = priceListSchema.safeParse(value);
   if (!parsed.success) {
     const problems = parsed.error.issues.map(
       (issue) => `${issue.path.join(".")}: ${issue.message}`,
     );
-    throw new Error(`Price list ${path}:\n- ${problems.join("\n- ")}`);
+    throw new Error(
+      `Price list (PRICE_LIST_PATH):\n- ${problems.join("\n- ")}`,
+    );
   }
   return parsed.data;
 }
