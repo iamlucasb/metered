@@ -1,0 +1,19 @@
+{
+  "pages": [
+    {
+      "index": 0,
+      "markdown": "# SYNTHETIC-OUTPUT-MARKER\n\nA synthetic typed page.",
+      "images": [],
+      "dimensions": { "dpi": 200, "height": 2339, "width": 1653 }
+    },
+    {
+      "index": 1,
+      "markdown": "A second synthetic page.",
+      "images": [],
+      "dimensions": { "dpi": 200, "height": 2339, "width": 1653 }
+    }
+  ],
+  "model": "example-mistral-ocr-model",
+  "document_annotation": null,
+  "usage_info": { "pages_processed": 2, "doc_size_bytes": 217810 }
+}

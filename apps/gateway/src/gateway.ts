@@ -1,0 +1,396 @@
+import { type Provider, readUsageRefs } from "@metered/protocol";
+import { Hono } from "hono";
+import type { Config } from "./config";
+import { NO_USAGE, type Pricer } from "./pricing";
+import type { CallOutcome, Store, UsageRecord } from "./store";
+import { createUpstream, type Upstream, type UpstreamCall } from "./upstream";
+import { createUsageReader, type UsageReader } from "./usage-reader";
+
+/**
+ * One log line: metadata only (ADR 0005). Never a body, a prompt, an
+ * output, a key or a header value other than the refs.
+ */
+export type LogLine = {
+  readonly level: "info" | "warn" | "error";
+  readonly msg: string;
+} & LogFields;
+
+type LogFields = Readonly<Record<string, string | number | boolean | null>>;
+
+export type GatewayDependencies = {
+  readonly config: Config;
+  readonly store: Pick<Store, "appOfKey" | "recordUsage">;
+  readonly pricer: Pricer;
+  readonly log: (line: LogLine) => void;
+  /** The providers; defaults to the ones of `config`. */
+  readonly upstream?: Upstream;
+};
+
+/** Headers the app sends that never reach the provider. */
+const DROPPED_REQUEST_HEADERS = new Set([
+  "host",
+  "authorization",
+  "x-goog-api-key",
+  "cookie",
+  "x-copy-ref",
+  "x-attempt-ref",
+  "content-length",
+  "accept-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "forwarded",
+  "x-real-ip",
+]);
+
+/**
+ * Headers of the provider's response that the app does not get: hop-by-hop
+ * headers, cookies, and the encoding and length of a body the gateway
+ * received decompressed.
+ */
+const DROPPED_RESPONSE_HEADERS = new Set([
+  "content-encoding",
+  "content-length",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "trailer",
+  "upgrade",
+  "set-cookie",
+]);
+
+function forwardedRequestHeaders(headers: Headers, token: string): Headers {
+  const forwarded = new Headers();
+  for (const [name, value] of headers) {
+    if (DROPPED_REQUEST_HEADERS.has(name)) continue;
+    if (name.startsWith("x-forwarded-")) continue;
+    forwarded.append(name, value);
+  }
+  forwarded.set("authorization", `Bearer ${token}`);
+  return forwarded;
+}
+
+function relayedResponseHeaders(headers: Headers): Headers {
+  const relayed = new Headers();
+  for (const [name, value] of headers) {
+    if (!DROPPED_RESPONSE_HEADERS.has(name)) relayed.append(name, value);
+  }
+  return relayed;
+}
+
+/** The app key, sent as a bearer token or as a Gemini API key. */
+function appKeyOf(headers: Headers): string | null {
+  const authorization = headers.get("authorization");
+  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
+  return headers.get("x-goog-api-key");
+}
+
+/** An error the gateway itself answers, in the providers' JSON error shape. */
+function gatewayError(status: number, type: string, message: string): Response {
+  return Response.json({ error: { type, message } }, { status });
+}
+
+/** The request body, or null when it is larger than `maxBytes`. */
+async function readBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("content-length") ?? 0) > maxBytes) {
+    return null;
+  }
+  if (request.body === null) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks);
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
+/** Errors carry no content; only their kind and code are logged. */
+function errorFields(error: unknown): LogFields {
+  const name = error instanceof Error ? error.name : "unknown";
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code: unknown }).code)
+      : null;
+  return { error: name, errorCode: code };
+}
+
+/**
+ * The gateway: checks the app key and the refs, relays the call to its
+ * provider unchanged, streams the response back unchanged, and writes one
+ * usage record when the response ends, however it ends.
+ */
+export function createGateway(dependencies: GatewayDependencies): Hono {
+  const { config, store, pricer, log } = dependencies;
+  const upstream = dependencies.upstream ?? createUpstream(config);
+  const callsInFlight = new Map<number, number>();
+
+  function refused(status: number, type: string, message: string): Response {
+    log({ level: "warn", msg: "call refused", status, reason: type });
+    return gatewayError(status, type, message);
+  }
+
+  async function relay(request: Request): Promise<Response> {
+    const owner = store.appOfKey(appKeyOf(request.headers) ?? "");
+    if (owner === null) {
+      return refused(401, "invalid_app_key", "Missing or invalid app key.");
+    }
+    const url = new URL(request.url);
+    const match = upstream.match(url.pathname, url.search);
+    if (match.kind === "unknown") {
+      return refused(404, "unknown_route", "No such route on the gateway.");
+    }
+    const refs = readUsageRefs(request.headers);
+    if (!refs.ok) return refused(400, "invalid_usage_ref", refs.reason);
+    if (match.kind === "not-configured") {
+      return refused(
+        503,
+        "provider_not_configured",
+        `The gateway has no credentials for ${match.provider}.`,
+      );
+    }
+    let body: Uint8Array | null;
+    try {
+      body = await readBody(request, config.maxBodyBytes);
+    } catch {
+      return refused(400, "request_not_read", "The request body was cut.");
+    }
+    if (body === null) {
+      return refused(
+        413,
+        "request_too_large",
+        `The request is larger than ${config.maxBodyBytes} bytes.`,
+      );
+    }
+    const inFlight = callsInFlight.get(owner.keyId) ?? 0;
+    if (inFlight >= config.maxConcurrentCallsPerKey) {
+      return refused(
+        429,
+        "too_many_concurrent_calls",
+        "Too many calls in flight for this app key.",
+      );
+    }
+    callsInFlight.set(owner.keyId, inFlight + 1);
+    const release = () => {
+      const count = (callsInFlight.get(owner.keyId) ?? 1) - 1;
+      if (count === 0) callsInFlight.delete(owner.keyId);
+      else callsInFlight.set(owner.keyId, count);
+    };
+
+    const call = match.call;
+    const started = performance.now();
+    const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, config.upstreamTimeoutMs);
+    const onClientAbort = () => abort.abort();
+    request.signal.addEventListener("abort", onClientAbort);
+
+    let status = 0;
+    let reader: UsageReader | null = null;
+    let finished = false;
+    const finish = (outcome: CallOutcome) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      request.signal.removeEventListener("abort", onClientAbort);
+      release();
+      meter({
+        call,
+        app: owner.app,
+        keyId: owner.keyId,
+        copyRef: refs.copyRef,
+        attemptRef: refs.attemptRef,
+        status,
+        outcome,
+        durationMs: Math.round(performance.now() - started),
+        reader,
+      });
+    };
+    const failedOutcome = (): CallOutcome =>
+      timedOut
+        ? "timeout"
+        : request.signal.aborted
+          ? "aborted"
+          : "upstream_error";
+
+    let response: Response;
+    try {
+      const token = await upstream.credentials(call.provider);
+      response = await fetch(call.url, {
+        method: "POST",
+        headers: forwardedRequestHeaders(request.headers, token),
+        body,
+        signal: abort.signal,
+        redirect: "manual",
+      });
+    } catch (error) {
+      const outcome = failedOutcome();
+      status = outcome === "timeout" ? 504 : outcome === "aborted" ? 499 : 502;
+      log({
+        level: "error",
+        msg: "provider unreachable",
+        provider: call.provider,
+        ...errorFields(error),
+      });
+      finish(outcome);
+      return outcome === "timeout"
+        ? gatewayError(
+            504,
+            "provider_timeout",
+            "The provider did not answer in time.",
+          )
+        : gatewayError(
+            502,
+            "provider_unreachable",
+            "The provider could not be reached.",
+          );
+    }
+
+    status = response.status;
+    if (response.body === null) {
+      finish("completed");
+      return new Response(null, {
+        status: response.status,
+        headers: relayedResponseHeaders(response.headers),
+      });
+    }
+    const usageReader = createUsageReader(
+      call,
+      response.headers.get("content-type"),
+      config.maxBodyBytes,
+    );
+    reader = usageReader;
+    const source = response.body.getReader();
+    const relayed = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await source.read();
+          if (done) {
+            controller.close();
+            finish("completed");
+            return;
+          }
+          usageReader.push(value);
+          controller.enqueue(value);
+        } catch {
+          const outcome = failedOutcome();
+          finish(outcome);
+          // The app sees the connection cut, as it would from the provider.
+          controller.error(new Error(`provider stream cut (${outcome})`));
+        }
+      },
+      cancel() {
+        finish("aborted");
+        abort.abort();
+      },
+    });
+    return new Response(relayed, {
+      status: response.status,
+      headers: relayedResponseHeaders(response.headers),
+    });
+  }
+
+  function meter(ended: {
+    call: UpstreamCall;
+    app: string;
+    keyId: number;
+    copyRef: string;
+    attemptRef: string;
+    status: number;
+    outcome: CallOutcome;
+    durationMs: number;
+    reader: UsageReader | null;
+  }): void {
+    const reading = ended.reader?.finish() ?? {
+      model: ended.call.model,
+      usage: NO_USAGE,
+      found: false,
+    };
+    const provider: Provider = ended.call.provider;
+    const costMicroUsd = pricer.costOf(provider, reading.model, reading.usage);
+    const record: UsageRecord = {
+      at: new Date().toISOString(),
+      app: ended.app,
+      keyId: ended.keyId,
+      copyRef: ended.copyRef,
+      attemptRef: ended.attemptRef,
+      provider,
+      operation: ended.call.operation,
+      model: reading.model,
+      status: ended.status,
+      outcome: ended.outcome,
+      durationMs: ended.durationMs,
+      usage: reading.usage,
+      costMicroUsd,
+      priceListVersion: pricer.version,
+    };
+    const fields: LogFields = {
+      at: record.at,
+      app: record.app,
+      keyId: record.keyId,
+      copyRef: record.copyRef,
+      attemptRef: record.attemptRef,
+      provider: record.provider,
+      operation: record.operation,
+      model: record.model,
+      status: record.status,
+      outcome: record.outcome,
+      durationMs: record.durationMs,
+      usageFound: reading.found,
+      inputTokens: record.usage.inputTokens,
+      cachedInputTokens: record.usage.cachedInputTokens,
+      cacheWriteTokens: record.usage.cacheWriteTokens,
+      outputTokens: record.usage.outputTokens,
+      units: record.usage.units,
+      costMicroUsd: record.costMicroUsd,
+      priceListVersion: record.priceListVersion,
+    };
+    let written = true;
+    try {
+      store.recordUsage(record);
+    } catch (error) {
+      written = false;
+      log({
+        level: "error",
+        msg: "usage record not written",
+        ...fields,
+        ...errorFields(error),
+      });
+    }
+    log({ level: "info", msg: "call", ...fields, recorded: written });
+    if (costMicroUsd === null) {
+      log({
+        level: "warn",
+        msg: "price missing",
+        provider,
+        model: reading.model,
+        priceListVersion: pricer.version,
+      });
+    }
+  }
+
+  const app = new Hono();
+  app.get("/healthz", (c) => c.text("ok"));
+  app.post("*", (c) => relay(c.req.raw));
+  app.all("*", () =>
+    gatewayError(404, "unknown_route", "No such route on the gateway."),
+  );
+  return app;
+}

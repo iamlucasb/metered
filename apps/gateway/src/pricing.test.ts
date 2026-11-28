@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { priceListSchema } from "@metered/protocol";
 import { describe, expect, it } from "vitest";
-import { createPricer, NO_USAGE, type Usage } from "./pricing";
+import { createPricer, NO_USAGE, readPriceList, type Usage } from "./pricing";
 
 // Fictitious prices, chosen to make the worked examples easy to check.
 const pricer = createPricer(
@@ -133,5 +136,30 @@ describe("createPricer", () => {
         usage({ outputTokens: 4_000_000_000 }),
       ),
     ).toBe(24_000_000_000);
+  });
+});
+
+describe("readPriceList", () => {
+  it("reads the example price list of the repository", () => {
+    const list = readPriceList(
+      new URL("../prices/price-list.example.json", import.meta.url).pathname,
+    );
+    expect(list.models.every((price) => price.toConfirm)).toBe(true);
+  });
+
+  it("refuses an invalid file, naming the problem", () => {
+    const dir = mkdtempSync(join(tmpdir(), "metered-prices-"));
+    const path = join(dir, "price-list.json");
+    writeFileSync(path, JSON.stringify({ version: "x", currency: "EUR" }));
+    expect(() => readPriceList(path)).toThrow("currency");
+    rmSync(dir, { recursive: true });
+  });
+
+  it("refuses a file that is not JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "metered-prices-"));
+    const path = join(dir, "price-list.json");
+    writeFileSync(path, "{");
+    expect(() => readPriceList(path)).toThrow("not valid JSON");
+    rmSync(dir, { recursive: true });
   });
 });

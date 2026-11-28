@@ -1,4 +1,10 @@
-import type { ModelPrice, PriceList, Provider } from "@metered/protocol";
+import { readFileSync } from "node:fs";
+import {
+  type ModelPrice,
+  type PriceList,
+  type Provider,
+  priceListSchema,
+} from "@metered/protocol";
 
 /**
  * What one call used, as the provider reports it. `inputTokens` counts every
@@ -99,4 +105,28 @@ export function createPricer(list: PriceList): Pricer {
       return Number(tokenMicro + BigInt(usage.units) * price.unit);
     },
   };
+}
+
+/**
+ * The operator's price list file, checked against the schema: the gateway
+ * does not start on an invalid file. A model missing from it is not an
+ * error: its calls are recorded without a cost.
+ */
+export function readPriceList(path: string): PriceList {
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    const reason =
+      error instanceof SyntaxError ? "not valid JSON" : "not readable";
+    throw new Error(`Price list ${path}: ${reason}`);
+  }
+  const parsed = priceListSchema.safeParse(value);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+    throw new Error(`Price list ${path}:\n- ${problems.join("\n- ")}`);
+  }
+  return parsed.data;
 }

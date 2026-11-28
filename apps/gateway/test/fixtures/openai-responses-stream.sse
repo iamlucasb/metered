@@ -1,0 +1,24 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1b2c3d4e5f60718293a4b5c6d7e8f90a","object":"response","created_at":1893456000,"model":"example-openai-text-model-2030-01-01","output":[],"store":false,"status":"in_progress","usage":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1b2c3d4e5f60718293a4b5c6d7e8f90a","object":"response","created_at":1893456000,"model":"example-openai-text-model-2030-01-01","output":[],"store":false,"status":"in_progress","usage":null}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1b2c","output_index":0,"content_index":0,"delta":"SYNTHETIC-OUTPUT-MARKER "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_1b2c","output_index":0,"content_index":0,"delta":"a clear "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_1b2c","output_index":0,"content_index":0,"delta":"plan, "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":5,"item_id":"msg_1b2c","output_index":0,"content_index":0,"delta":"sources cited."}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":6,"item_id":"msg_1b2c","output_index":0,"content_index":0,"text":"SYNTHETIC-OUTPUT-MARKER a clear plan, sources cited."}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_1b2c3d4e5f60718293a4b5c6d7e8f90a","object":"response","created_at":1893456000,"model":"example-openai-text-model-2030-01-01","output":[{"type":"message","id":"msg_1b2c","status":"completed","role":"assistant","content":[{"type":"output_text","text":"SYNTHETIC-OUTPUT-MARKER a clear plan, sources cited.","annotations":[]}]}],"store":false,"status":"completed","usage":{"input_tokens":2048,"input_tokens_details":{"cached_tokens":1024},"output_tokens":300,"output_tokens_details":{"reasoning_tokens":192},"total_tokens":2348}}}
+
