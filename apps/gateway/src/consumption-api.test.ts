@@ -174,6 +174,48 @@ describe("consumption reports", () => {
     }
   });
 
+  it("refuses with 422 a report of an attempt without any call, and records nothing", async () => {
+    const response = await report(
+      {
+        ...REPORT,
+        copyRef: "c0000000000000000000000000000000",
+        attemptRef: "a3a3a3a3a3a3a3a3a3a3",
+      },
+      { "Idempotency-Key": "c0000000000000000000000000000000" },
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      error: { type: "attempt_without_calls" },
+    });
+    expect(
+      gateway.store.consumptionReports({ after: 0, limit: 10 }).reports,
+    ).toEqual([]);
+  });
+
+  it("refuses a report whose body is larger than its stated length allows, even sent in chunks", async () => {
+    const url = `${gateway.url}${CONSUMPTION_API_PATHS.consumptions}`;
+    const big = new TextEncoder().encode(
+      JSON.stringify({ ...REPORT, padding: "x".repeat(32 * 1024) }),
+    );
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${gateway.key}`,
+        "content-type": "application/json",
+        "Idempotency-Key": COPY,
+        ...appSigner.sign({ method: "POST", url, body: big }),
+      },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(big);
+          controller.close();
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    expect(response.status).toBe(413);
+  });
+
   it("needs the copy ref as idempotency key", async () => {
     for (const headers of [{}, { "Idempotency-Key": FIRST_ATTEMPT }]) {
       const response = await report(REPORT, headers);

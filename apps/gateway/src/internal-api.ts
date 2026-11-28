@@ -77,7 +77,7 @@ function isEd25519PublicKey(publicKey: string): boolean {
 }
 
 function apiError(
-  status: 400 | 401 | 404 | 429,
+  status: 400 | 401 | 404 | 409 | 429,
   type: string,
   message: string,
 ) {
@@ -242,9 +242,7 @@ export function createInternalApi(
         "Debits do not follow the schema.",
       );
     }
-    return c.json({
-      recorded: store.recordConsumptionDebits(parsed.data.debits),
-    });
+    return c.json(store.recordConsumptionDebits(parsed.data.debits));
   });
 
   app.post(INTERNAL_API_PATHS.creditBalances, (c) => {
@@ -256,7 +254,13 @@ export function createInternalApi(
         "Balances do not follow the schema.",
       );
     }
-    store.replaceCreditBalances(parsed.data);
+    if (!store.replaceCreditBalances(parsed.data)) {
+      return apiError(
+        409,
+        "stale_balances",
+        "Newer balances were already received.",
+      );
+    }
     return c.json({ apps: parsed.data.balances.length });
   });
 

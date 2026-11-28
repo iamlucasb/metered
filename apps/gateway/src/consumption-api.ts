@@ -32,6 +32,30 @@ type ConsumptionEnv = {
 /** A report is a few refs: anything larger is not one. */
 const MAX_BODY_BYTES = 16 * 1024;
 
+/**
+ * The request body, read up to {@link MAX_BODY_BYTES} whatever the stated
+ * length (a chunked body has none); null when it is larger.
+ */
+async function boundedBody(request: Request): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+    return null;
+  }
+  if (request.body === null) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks);
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
 function apiError(status: number, type: string, message: string): Response {
   return Response.json({ error: { type, message } }, { status });
 }
@@ -74,10 +98,18 @@ export function createConsumptionApi(
       if (owner === null) {
         return refused(401, "invalid_app_key", "Missing or invalid app key.");
       }
-      if (Number(c.req.header("content-length") ?? 0) > MAX_BODY_BYTES) {
+      const body = await boundedBody(c.req.raw);
+      if (body === null) {
         return refused(413, "request_too_large", "The request is too large.");
       }
-      const check = await verifier.verify(c.req.raw);
+      const raw = c.req.raw;
+      const check = await verifier.verify(
+        new Request(raw.url, {
+          method: raw.method,
+          headers: raw.headers,
+          ...(raw.method !== "GET" && raw.method !== "HEAD" && { body }),
+        }),
+      );
       if (!check.ok || check.keyId !== owner.app) {
         return refused(
           401,
@@ -119,6 +151,13 @@ export function createConsumptionApi(
       report.data,
       new Date(now()).toISOString(),
     );
+    if (result.kind === "no_calls") {
+      return refused(
+        422,
+        "attempt_without_calls",
+        "The gateway has no call of this attempt: nothing to debit.",
+      );
+    }
     if (result.kind === "conflict") {
       return refused(
         409,

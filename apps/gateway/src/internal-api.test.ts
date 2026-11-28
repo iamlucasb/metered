@@ -379,6 +379,9 @@ describe("internal API: consumption reports", () => {
   }
 
   it("lists the reports after an id, oldest first, page by page", async () => {
+    store.recordUsage(
+      record("2030-01-05T08:00:00.000Z", { copyRef: "Zx3_kQ-9mP2rT7vWbbbb" }),
+    );
     reportCopy(COPY_A, ATTEMPT_2);
     reportCopy("Zx3_kQ-9mP2rT7vWbbbb", ATTEMPT_1);
     const first = consumptionReportPageSchema.parse(
@@ -428,9 +431,28 @@ describe("internal API: consumption reports", () => {
       },
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ recorded: 1 });
+    expect(await response.json()).toEqual({ recorded: 1, refused: 0 });
     expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
       { copyRef: COPY_A, debitedHundredths: 412 },
+    ]);
+  });
+
+  it("writes a debit once: another amount is refused, a refund only goes one way", async () => {
+    reportCopy(COPY_A, ATTEMPT_2);
+    const send = async (debitedHundredths: number, refunded: boolean) =>
+      (
+        await call(INTERNAL_API_PATHS.consumptionDebits, {
+          method: "POST",
+          body: { debits: [{ reportId: 1, debitedHundredths, refunded }] },
+        })
+      ).json();
+    expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(999, false)).toEqual({ recorded: 0, refused: 1 });
+    expect(await send(412, true)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(412, false)).toEqual({ recorded: 0, refused: 1 });
+    expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
+      { debitedHundredths: 412, refunded: true },
     ]);
   });
 
@@ -468,15 +490,82 @@ describe("internal API: consumption reports", () => {
       balanceHundredths: -150,
       asOf: "2030-01-05T10:00:00.000Z",
     });
-    await send([
-      {
-        app: "sample-app",
-        balanceHundredths: 50,
-        lowBalanceThresholdHundredths: 1_000,
-      },
-    ]);
+    const send2 = (asOf: string, balanceHundredths: number) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: {
+          asOf,
+          balances: [
+            {
+              app: "sample-app",
+              balanceHundredths,
+              lowBalanceThresholdHundredths: 1_000,
+            },
+          ],
+        },
+      });
+    expect((await send2("2030-01-05T10:01:00.000Z", 50)).status).toBe(200);
     expect(store.creditBalance("other-app")).toBeNull();
     expect(store.creditBalance("sample-app")?.balanceHundredths).toBe(50);
+  });
+
+  it("never lets an older set of balances replace a newer one", async () => {
+    const send = (asOf: string, balanceHundredths: number) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: {
+          asOf,
+          balances: [
+            {
+              app: "sample-app",
+              balanceHundredths,
+              lowBalanceThresholdHundredths: 0,
+            },
+          ],
+        },
+      });
+    // Two sends race: the newer one lands first, the older one after.
+    const [newer, older] = await Promise.all([
+      send("2030-01-05T10:00:30.000Z", 200),
+      Bun.sleep(1).then(() => send("2030-01-05T10:00:00.000Z", 900)),
+    ]);
+    expect(newer.status).toBe(200);
+    expect(older.status).toBe(409);
+    expect(await older.json()).toMatchObject({
+      error: { type: "stale_balances" },
+    });
+    const same = await send("2030-01-05T10:00:30.000Z", 300);
+    expect(same.status).toBe(409);
+    expect(store.creditBalance("sample-app")).toMatchObject({
+      balanceHundredths: 200,
+      asOf: "2030-01-05T10:00:30.000Z",
+    });
+  });
+
+  it("keeps the date of an empty set of balances, so an older one cannot come back", async () => {
+    const send = (asOf: string, balances: object[]) =>
+      call(INTERNAL_API_PATHS.creditBalances, {
+        method: "POST",
+        body: { asOf, balances },
+      });
+    await send("2030-01-05T10:00:00.000Z", [
+      {
+        app: "sample-app",
+        balanceHundredths: 5,
+        lowBalanceThresholdHundredths: 0,
+      },
+    ]);
+    expect((await send("2030-01-05T11:00:00.000Z", [])).status).toBe(200);
+    expect(store.creditBalance("sample-app")).toBeNull();
+    const stale = await send("2030-01-05T10:30:00.000Z", [
+      {
+        app: "sample-app",
+        balanceHundredths: 5,
+        lowBalanceThresholdHundredths: 0,
+      },
+    ]);
+    expect(stale.status).toBe(409);
+    expect(store.creditBalance("sample-app")).toBeNull();
   });
 });
 

@@ -84,7 +84,9 @@ export type ConsumptionReportResult =
       readonly calls: number;
     }
   /** The copy was reported already, with another attempt or time. */
-  | { readonly kind: "conflict" };
+  | { readonly kind: "conflict" }
+  /** The reported attempt has no call: nothing to debit, a wrong ref. */
+  | { readonly kind: "no_calls" };
 
 /**
  * The gateway's SQLite file (ADR 0007): the app keys, as hashes, and the
@@ -127,7 +129,8 @@ export type Store = {
   /**
    * Records that `app` finished a copy, once per copy ref: the cost of the
    * reported attempt's calls is summed now and kept. The same report again
-   * gives the same receipt; another attempt or time for the copy, a conflict.
+   * gives the same receipt; another attempt or time for the copy, a
+   * conflict; an attempt without any call is refused.
    */
   recordConsumptionReport(
     app: string,
@@ -139,10 +142,20 @@ export type Store = {
     readonly after: number;
     readonly limit: number;
   }): ConsumptionReportPage;
-  /** What the admin debited per report; returns how many reports it knew. */
-  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): number;
-  /** The admin's balances, replacing every earlier one. */
-  replaceCreditBalances(balances: CreditBalances): void;
+  /**
+   * What the admin debited per report. A debit is written once: another
+   * amount for the same report is refused, and a refund is never undone.
+   * Unknown reports are left out of both counts.
+   */
+  recordConsumptionDebits(debits: ConsumptionDebits["debits"]): {
+    readonly recorded: number;
+    readonly refused: number;
+  };
+  /**
+   * The admin's balances, replacing every earlier one, unless they are not
+   * newer (`asOf`) than the last ones: false then, and nothing changes.
+   */
+  replaceCreditBalances(balances: CreditBalances): boolean;
   /** An app's last balance from the admin, or null if it never sent one. */
   creditBalance(app: string): CreditBalance | null;
   /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
@@ -216,6 +229,10 @@ CREATE TABLE IF NOT EXISTS credit_balances (
   app TEXT PRIMARY KEY,
   balance_hundredths INTEGER NOT NULL,
   low_balance_threshold_hundredths INTEGER NOT NULL,
+  as_of TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS credit_balances_as_of (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   as_of TEXT NOT NULL
 ) STRICT;
 `;
@@ -349,6 +366,7 @@ export function openStore(path: string): Store {
         };
       }
       const cost = attemptCost.get(app, report.copyRef, report.attemptRef);
+      if ((cost?.calls ?? 0) === 0) return { kind: "no_calls" };
       insertReport.run(
         app,
         report.copyRef,
@@ -374,36 +392,54 @@ export function openStore(path: string): Store {
     },
   );
   const setDebit = db.query(
-    `UPDATE consumption_reports SET debited_hundredths = ?, refunded = ?
-     WHERE id = ?`,
+    `UPDATE consumption_reports
+     SET debited_hundredths = ?1, refunded = MAX(refunded, ?2)
+     WHERE id = ?3
+       AND (debited_hundredths IS NULL OR debited_hundredths = ?1)
+       AND NOT (refunded = 1 AND ?2 = 0)`,
   );
-  const recordDebits = db.transaction(
-    (debits: ConsumptionDebits["debits"]): number => {
-      let known = 0;
-      for (const debit of debits) {
-        known += setDebit.run(
-          debit.debitedHundredths,
-          debit.refunded ? 1 : 0,
-          debit.reportId,
-        ).changes;
-      }
-      return known;
-    },
+  const reportExists = db.query<{ id: number }, [number]>(
+    "SELECT id FROM consumption_reports WHERE id = ?",
   );
+  const recordDebits = db.transaction((debits: ConsumptionDebits["debits"]) => {
+    let recorded = 0;
+    let refused = 0;
+    for (const debit of debits) {
+      const changed = setDebit.run(
+        debit.debitedHundredths,
+        debit.refunded ? 1 : 0,
+        debit.reportId,
+      ).changes;
+      if (changed === 1) recorded += 1;
+      else if (reportExists.get(debit.reportId) !== null) refused += 1;
+    }
+    return { recorded, refused };
+  });
   const insertBalance = db.query(
     `INSERT INTO credit_balances (app, balance_hundredths,
        low_balance_threshold_hundredths, as_of) VALUES (?, ?, ?, ?)`,
   );
+  const balancesAsOf = db.query<{ as_of: string }, []>(
+    "SELECT as_of FROM credit_balances_as_of WHERE singleton = 1",
+  );
   const replaceBalances = db.transaction((balances: CreditBalances) => {
+    const asOf = new Date(balances.asOf).toISOString();
+    const last = balancesAsOf.get()?.as_of;
+    if (last !== undefined && last >= asOf) return false;
+    db.query(
+      `INSERT INTO credit_balances_as_of (singleton, as_of) VALUES (1, ?)
+       ON CONFLICT (singleton) DO UPDATE SET as_of = excluded.as_of`,
+    ).run(asOf);
     db.run("DELETE FROM credit_balances");
     for (const balance of balances.balances) {
       insertBalance.run(
         balance.app,
         balance.balanceHundredths,
         balance.lowBalanceThresholdHundredths,
-        balances.asOf,
+        asOf,
       );
     }
+    return true;
   });
 
   return {
@@ -709,7 +745,7 @@ export function openStore(path: string): Store {
       return recordDebits.immediate(debits);
     },
     replaceCreditBalances(balances) {
-      replaceBalances.immediate(balances);
+      return replaceBalances.immediate(balances);
     },
     creditBalance(app) {
       const row = db

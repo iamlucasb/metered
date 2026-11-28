@@ -188,7 +188,8 @@ Logs are JSON lines on stdout: one `call` line per relayed call (the fields
 of its usage record), `call refused` lines (status and reason), and
 `price missing`, `provider unreachable`, `provider stream cut`,
 `usage record not written`, `consumption reported` (app, refs, cost),
-`consumption request refused`, `internal request refused` and
+`consumption request refused` (with its status, such as `422` for an
+attempt without calls), `internal request refused` and
 `internal API not started` lines. They
 never hold a body, a prompt, an output or a key.
 
