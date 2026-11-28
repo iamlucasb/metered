@@ -1,0 +1,63 @@
+/* PROTOTYPE, throwaway: the floating variant switcher, outside any variant's design. */
+
+.proto-switcher {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  background: #ff3d7f;
+  color: #fff;
+  border-radius: 999px;
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.35),
+    0 0 0 3px rgba(255, 255, 255, 0.85);
+  font:
+    600 13px / 1 system-ui,
+    -apple-system,
+    sans-serif;
+  letter-spacing: 0;
+}
+
+.proto-switcher a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  text-decoration: none;
+  font-size: 16px;
+}
+
+.proto-switcher a:hover {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.proto-switcher-label {
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.proto-switcher-tag {
+  margin-right: 8px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #fff;
+  color: #ff3d7f;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+@media print {
+  .proto-switcher {
+    display: none;
+  }
+}

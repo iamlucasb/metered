@@ -24,6 +24,16 @@ import {
   PricesView,
   SecurityView,
 } from "./operation-views";
+import {
+  installPrototypeRoutes,
+  prototypeAudit,
+  prototypeKeys,
+  prototypeOverview,
+  prototypePrices,
+  prototypeSecurity,
+  prototypeSignIn,
+  prototypeUsage,
+} from "./prototype/prototype-routes";
 import { createRateLimiter } from "./rate-limit";
 import { OverviewView, UsageView } from "./usage-views";
 
@@ -292,6 +302,9 @@ export function createAdminApp(
 
   // Sign-in.
   app.get("/sign-in", (c) => {
+    // PROTOTYPE: the sign-in variants show even with a session.
+    const proto = prototypeSignIn(c);
+    if (proto !== null) return c.html(document(proto));
     if (!auth.hasOperator()) return c.redirect("/setup", 303);
     if (c.get("session") !== null) return c.redirect("/", 303);
     return c.html(document(<SignInView />));
@@ -347,6 +360,15 @@ export function createAdminApp(
     app.use(path, signedIn);
   }
 
+  // PROTOTYPE: the variants' assets and the stub clients screens.
+  installPrototypeRoutes(app, {
+    signedIn,
+    gateway,
+    recent: (c) => auth.isRecent(signedInSession(c)),
+    document,
+  });
+  const recentOf = (c: Context<AdminEnv>) => auth.isRecent(signedInSession(c));
+
   app.post("/sign-out", (c) => {
     auth.signOut(c.get("token"));
     clearSessionCookie(c);
@@ -393,6 +415,13 @@ export function createAdminApp(
       gateway.monthUsage(month),
       gateway.priceList(),
     ]);
+    const proto = prototypeOverview(c, recentOf(c), {
+      month,
+      months,
+      usage,
+      priceList,
+    });
+    if (proto !== null) return c.html(document(proto));
     return c.html(
       document(
         <OverviewView
@@ -420,6 +449,15 @@ export function createAdminApp(
           ? gateway.copyUsage({ month })
           : Promise.resolve({ copies: [], truncated: false }),
     ]);
+    const proto = prototypeUsage(c, recentOf(c), {
+      month,
+      months,
+      usage,
+      copies,
+      ref,
+      refError: !refValid,
+    });
+    if (proto !== null) return c.html(document(proto));
     return c.html(
       document(
         <UsageView
@@ -458,6 +496,8 @@ export function createAdminApp(
 
   app.get("/keys", async (c) => {
     const keys = await gateway.appKeys();
+    const proto = prototypeKeys(c, recentOf(c), { keys });
+    if (proto !== null) return c.html(document(proto));
     return c.html(
       document(
         <KeysView
@@ -513,19 +553,31 @@ export function createAdminApp(
     return c.redirect(`/keys?revoked=${id}`, 303);
   });
 
-  app.get("/prices", async (c) =>
-    c.html(
+  app.get("/prices", async (c) => {
+    const priceList = await gateway.priceList();
+    const proto = prototypePrices(c, recentOf(c), { priceList });
+    if (proto !== null) return c.html(document(proto));
+    return c.html(
       document(
         <PricesView
           session={pageSession(signedInSession(c))}
-          priceList={await gateway.priceList()}
+          priceList={priceList}
         />,
       ),
-    ),
-  );
+    );
+  });
 
   app.get("/audit", (c) => {
     const before = Number(c.req.query("before"));
+    const proto = prototypeAudit(c, recentOf(c), {
+      entries: auditLog.entries({
+        limit: 100,
+        ...(Number.isSafeInteger(before) && before > 0 && { before }),
+      }),
+      chain: auditLog.verify(),
+      head: auditLog.head(),
+    });
+    if (proto !== null) return c.html(document(proto));
     return c.html(
       document(
         <AuditView
@@ -542,6 +594,11 @@ export function createAdminApp(
   });
 
   function securityPage(c: Context<AdminEnv>, notice: Notice | null) {
+    const proto = prototypeSecurity(c, recentOf(c), {
+      passkeys: auth.passkeys(),
+      recoveryCodesLeft: auth.recoveryCodesLeft(),
+    });
+    if (proto !== null) return c.html(document(proto));
     return c.html(
       document(
         <SecurityView

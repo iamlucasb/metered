@@ -24,7 +24,8 @@
     "admin:setup": "bun apps/admin/src/setup-cli.ts",
     "admin:signing-key": "bun apps/admin/src/signing-key-cli.ts",
     "dev": "bun scripts/dev.ts",
-    "dev:seed": "bun apps/gateway/src/testing/dev-seed-cli.ts"
+    "dev:seed": "bun apps/gateway/src/testing/dev-seed-cli.ts",
+    "prototype": "bun apps/admin/src/web/prototype/prototype-main.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
