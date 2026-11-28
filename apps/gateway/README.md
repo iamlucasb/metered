@@ -15,7 +15,7 @@ key where the SDK sends a provider key.
 | `POST /openai/responses`                                  | `{OPENAI_BASE_URL}/responses`                                                                          | `Authorization`  |
 | `POST /openai/embeddings`                                 | `{OPENAI_BASE_URL}/embeddings`                                                                         | `Authorization`  |
 | `POST /genai/v1beta/models/{model}:generateContent`       | Vertex AI `…/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent` | `x-goog-api-key` |
-| `POST /genai/v1beta/models/{model}:streamGenerateContent` | the same, `:streamGenerateContent` (query kept, `alt=sse` included)                                    | `x-goog-api-key` |
+| `POST /genai/v1beta/models/{model}:streamGenerateContent` | the same, `:streamGenerateContent` (`alt=sse` kept)                                                    | `x-goog-api-key` |
 | `POST /v1/ocr`                                            | `{MISTRAL_BASE_URL}/v1/ocr`                                                                            | `Authorization`  |
 | `POST /v1/embeddings`                                     | `{MISTRAL_BASE_URL}/v1/embeddings`                                                                     | `Authorization`  |
 | `GET /healthz`                                            | none: answers `ok`, without a key                                                                      | none             |
@@ -31,11 +31,28 @@ to 64 characters of `A-Z a-z 0-9 _ -`
 ([ADR 0012](../../docs/adr/0012-usage-ref-format.md)). Without them, the
 call is metered under the `internal` ref.
 
-Errors the gateway answers itself (`400` bad refs, `401` bad key, `404`,
-`413` body too large, `429` too many calls in flight, `502` provider
+Errors the gateway answers itself (`400` bad refs or a refused call, `401`
+bad key, `404`, `408` body not received in time, `413` body too large,
+`429` too many calls in flight, `500` gateway failure, `502` provider
 unreachable, `503` provider not configured, `504` provider timeout) are
 JSON: `{"error": {"type": "…", "message": "…"}}`. Provider errors are
 relayed as they are.
+
+The gateway refuses with a `400`, before sending anything, a call that
+would hide its usage or add a cost the price list does not hold
+([ADR 0022](../../docs/adr/0022-metering-that-cannot-be-bypassed.md)): any
+query except `alt=sse` on a Gemini stream, `X-Goog-FieldMask`, a body that
+is not a JSON object, and on OpenAI Responses `background`, a non-standard
+`service_tier`, a stored `prompt` or a hosted tool; on Gemini, grounding
+and search tools; on Mistral OCR, annotations. It forwards only
+`content-type`, `accept` and `openai-beta` (OpenAI) with the operator's
+credentials, and returns only `content-type`, `cache-control`,
+`retry-after`, `retry-after-ms`, `x-should-retry` and `x-request-id`.
+
+A call counts against its key's concurrency limit from the moment its key
+is checked, body read included. A connection idles at most 30 seconds
+until it shows a valid key; a call with a valid key is ended by
+`UPSTREAM_TIMEOUT_MS` instead, its body included (`408`).
 
 ## Settings
 
@@ -91,7 +108,10 @@ prices and model ids are fictitious:
    and restart the gateway.
 
 A call to a model missing from the list is still relayed and recorded with
-its counters, without a cost, and logged as `price missing`.
+its counters, without a cost, and logged as `price missing`. A call with
+unknown usage (a success without usage, or a call cut before its end) is
+recorded with what was read, without a cost, and logged as
+`usage unknown`.
 
 ## Monthly check against the invoices
 
@@ -100,11 +120,12 @@ Once a month, when the providers' invoices arrive:
 1. Run `bun run usage:summary --month YYYY-MM` (in a container:
    `docker compose exec gateway bun apps/gateway/src/usage-cli.ts --month YYYY-MM`).
    It prints, per provider and model, the calls, the calls without a price,
-   the raw counters and the cost in USD, then a total per provider and for
+   the calls with unknown usage, the raw counters and the cost in USD, then a total per provider and for
    the month, and the price list versions used. No ref, no app, no content.
 2. Set each provider's total against its invoice for the same month (UTC).
-3. A gap: check the calls without a price, the prices and their `source`
-   pages, and the calls made on a direct route (not metered). Fix the price
+3. A gap: check the calls without a price, the calls with unknown usage
+   (billed by the provider, at a cost the gateway could not compute), the
+   prices and their `source` pages, and the calls made on a direct route (not metered). Fix the price
    list under a new version; past records keep their version and counters,
    so their cost can be recomputed.
 
@@ -114,23 +135,25 @@ The admin reads usage and the price list and manages app keys through an
 API the gateway serves on `INTERNAL_PORT`, only when `ADMIN_PUBLIC_KEY` is
 set ([ADR 0015](../../docs/adr/0015-gateway-internal-api-for-the-admin.md)).
 Every request must carry the admin's Ed25519 signature (HTTP Message
-Signatures, valid 60 seconds, each nonce once); anything else gets `401`.
+Signatures, valid 60 seconds, each nonce once, made after the gateway
+started), checked before the body is read, which may then hold 1 MiB at
+most; anything else gets `401`.
 It answers at most 600 requests a minute, all callers together (`429`
 beyond). Reach that port only from a network shared with the admin; never
 publish it. `INTERNAL_HOST` set to the gateway's alias on that network
 binds the port to that network alone. If the internal API cannot start,
 the gateway logs `internal API not started` and relays anyway.
 
-| Path                               | What                                                        |
-| ---------------------------------- | ----------------------------------------------------------- |
-| `GET /v1/usage/months`             | Every month with calls: calls, without price, failed, cost. |
-| `GET /v1/usage/month?month=`       | The month per app, provider and model.                      |
-| `GET /v1/usage/copies?month=&ref=` | Copies, newest first, by month or by part of their ref.     |
-| `GET /v1/usage/summary?month=`     | The text of `usage:summary`.                                |
-| `GET /v1/app-keys`                 | The keys, never the keys themselves.                        |
-| `POST /v1/app-keys`                | `{ "app": "…" }`: a new key, returned once.                 |
-| `POST /v1/app-keys/{id}/revoke`    | Revokes a key.                                              |
-| `GET /v1/price-list`               | The price list in force.                                    |
+| Path                               | What                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /v1/usage/months`             | Every month with calls: calls, without price, with unknown usage, failed, cost. |
+| `GET /v1/usage/month?month=`       | The month per app, provider and model.                                          |
+| `GET /v1/usage/copies?month=&ref=` | Copies, newest first, by month or by part of their ref.                         |
+| `GET /v1/usage/summary?month=`     | The text of `usage:summary`.                                                    |
+| `GET /v1/app-keys`                 | The keys, never the keys themselves.                                            |
+| `POST /v1/app-keys`                | `{ "app": "…" }`: a new key, returned once.                                     |
+| `POST /v1/app-keys/{id}/revoke`    | Revokes a key.                                                                  |
+| `GET /v1/price-list`               | The price list in force.                                                        |
 
 The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
 
@@ -147,6 +170,11 @@ bun run key:revoke 3
 ```
 
 In a container: `docker compose exec gateway bun apps/gateway/src/key-cli.ts add sample-app-preprod`.
+
+Each key added or revoked, by the command or the internal API, is logged
+as `app key added` or `app key revoked`: key id, app and `origin` (`cli`
+or `internal-api`), never the key. The command writes the line to the
+container's log as well as to stderr.
 
 ## Running
 
@@ -167,9 +195,10 @@ published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
 of its usage record), `call refused` lines (status and reason), and
-`price missing`, `provider unreachable`, `provider stream cut`,
-`usage record not written`, `internal request refused` and
-`internal API not started` lines. They
+`price missing`, `usage unknown`, `provider unreachable`,
+`provider stream cut`, `usage record not written`, `request failed` (an
+unexpected error, by its kind only), `app key added`, `app key revoked`,
+`internal request refused` and `internal API not started` lines. They
 never hold a body, a prompt, an output or a key.
 
 ## If the gateway is down
