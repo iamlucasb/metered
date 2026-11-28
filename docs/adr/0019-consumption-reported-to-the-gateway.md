@@ -66,6 +66,18 @@ What a debit covers:
   operator's), or leaves them waiting. Refusing it instead would leave the
   app retrying a report it cannot fix, since the cost is frozen.
 
+**Report ids never go back.** The admin pulls the reports after the last
+id it holds. A report's id is therefore above every id the gateway gave
+before, its time in microseconds when that is higher than the last id plus
+one: a gateway restored from an earlier backup does not give again an id
+the admin already holds for another copy, which the admin would skip. If
+the clock goes back, the id is still the last one plus one. As a guard,
+the admin reads its last report again at each pull, and keeps apart a
+report that disagrees with one it holds under its id or its copy (another
+app, copy, attempt or cost): it is never debited, the admin's log says
+`gateway reports in conflict` (counts only), and the overview lists it
+under « À traiter », for the operator to compare the two stores.
+
 The apps' statement holds the copies and their debits only: grants,
 adjustments and credit notes stay in the admin's statement.
 

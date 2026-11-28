@@ -344,6 +344,54 @@ describe("debits of consumption reports", () => {
     expect(ledger.acceptKnownCost(1)).toBe(0);
   });
 
+  it("keeps a report that disagrees with one it holds as a conflict, never debited", () => {
+    grant(100);
+    expect(ledger.recordReports([report({ id: 1 })])).toEqual({
+      recorded: 1,
+      conflicts: 0,
+    });
+    // The same report again, its time read again: nothing new.
+    expect(
+      ledger.recordReports([report({ id: 1, reportedAt: iso(now + 1) })]),
+    ).toEqual({ recorded: 0, conflicts: 0 });
+    // Its id given to another copy, as by a gateway restored from a backup.
+    const reused = report({
+      id: 1,
+      copyRef: "copy-ref-restored-000001",
+      costMicroUsd: 99,
+    });
+    // A copy it holds, under another id with another attempt.
+    const reattempted = report({
+      id: 7,
+      copyRef: "copy-ref-00000000000001",
+      attemptRef: "attempt-ref-000000009",
+    });
+    expect(ledger.recordReports([reused, reattempted])).toEqual({
+      recorded: 0,
+      conflicts: 2,
+    });
+    expect(ledger.recordReports([reused])).toEqual({
+      recorded: 0,
+      conflicts: 0,
+    });
+    expect(ledger.reportConflicts()).toEqual([
+      {
+        reportId: 1,
+        app: "sample-app-prod",
+        copyRef: "copy-ref-restored-000001",
+        detectedAt: iso(now),
+      },
+      {
+        reportId: 7,
+        app: "sample-app-prod",
+        copyRef: "copy-ref-00000000000001",
+        detectedAt: iso(now),
+      },
+    ]);
+    expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
+    expect(ledger.balance(1)).toBe(10_000 - 500);
+  });
+
   it("moves the report cursor to the last report it holds", () => {
     expect(ledger.reportCursor()).toBe(0);
     ledger.recordReports([report(), report()]);

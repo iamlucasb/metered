@@ -83,6 +83,16 @@ const reason = (error: unknown) =>
 async function billingTick(scheduleReminders: boolean) {
   try {
     const outcome = await sync.run();
+    if (outcome.conflicts > 0) {
+      // The gateway sent reports that disagree with the ledger's under
+      // their id or copy: one store restored from a backup, most likely.
+      // They are not debited; the overview lists them.
+      log({
+        level: "error",
+        msg: "gateway reports in conflict",
+        conflicts: outcome.conflicts,
+      });
+    }
     if (outcome.refusedDebits > 0) {
       // The gateway holds other amounts for these reports: a restored
       // backup on one side, most likely. Nothing is overwritten.

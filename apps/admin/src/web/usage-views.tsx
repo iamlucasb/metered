@@ -136,6 +136,8 @@ function attentionItems(input: {
   toConfirm: number;
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
+  /** Reports of the gateway in conflict with the ledger's. */
+  reportConflicts: number;
   /** The last check of the price list against models.dev, or null. */
   priceCheck: DriftCheck | null;
   priceListVersion: string;
@@ -184,6 +186,15 @@ function attentionItems(input: {
       detail: `${waiting.app} : ${WAITING_SHORT[waiting.reason]}`,
       href:
         waiting.clientId === null ? "/clients" : `/clients/${waiting.clientId}`,
+    });
+  }
+  if (input.reportConflicts > 0) {
+    items.push({
+      level: "urgent",
+      title: `${formatCount(input.reportConflicts)} rapport(s) de la passerelle en conflit`,
+      detail:
+        "un id ou une copie déjà tenus, avec un autre contenu : rien n'est débité ; comparez les deux stockages (une restauration ?)",
+      href: "/clients",
     });
   }
   if (input.usageTotal.callsWithoutPrice > 0) {
@@ -287,6 +298,7 @@ export function OverviewView(props: {
   trend: readonly MarginMonth[];
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
+  reportConflicts: number;
   priceCheck: DriftCheck | null;
   openDrafts: number;
   today: string;
@@ -309,6 +321,7 @@ export function OverviewView(props: {
     toConfirm,
     unpaid: props.unpaid,
     waiting: props.waiting,
+    reportConflicts: props.reportConflicts,
     priceCheck: props.priceCheck,
     priceListVersion: props.priceList.version,
     openDrafts: props.openDrafts,

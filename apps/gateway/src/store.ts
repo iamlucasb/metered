@@ -452,10 +452,24 @@ export function openStore(path: string): Store {
      FROM usage_records WHERE app = ? AND copy_ref = ? AND attempt_ref = ?`,
   );
   const insertReport = db.query(
-    `INSERT INTO consumption_reports (app, copy_ref, attempt_ref, finished_at,
-       reported_at, cost_micro_usd, calls, calls_with_unknown_cost)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO consumption_reports (id, app, copy_ref, attempt_ref,
+       finished_at, reported_at, cost_micro_usd, calls, calls_with_unknown_cost)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
+  const lastReportId = db.query<{ last: number | null }, []>(
+    "SELECT MAX(id) AS last FROM consumption_reports",
+  );
+  /**
+   * The id of a new report: after the last one, and never below its time
+   * in microseconds. The admin pulls reports by id (ADR 0019); a store
+   * restored from an earlier backup must not give again an id it gave
+   * before, which the admin already holds for another report.
+   */
+  const nextReportId = (reportedAt: string): number =>
+    Math.max(
+      (lastReportId.get()?.last ?? 0) + 1,
+      Date.parse(reportedAt) * 1000,
+    );
   const receiptOf = (row: ReportRow): ConsumptionReceipt => ({
     copyRef: row.copy_ref,
     attemptRef: row.attempt_ref,
@@ -488,6 +502,7 @@ export function openStore(path: string): Store {
       const cost = attemptCost.get(app, report.copyRef, report.attemptRef);
       if ((cost?.calls ?? 0) === 0) return { kind: "no_calls" };
       insertReport.run(
+        nextReportId(reportedAt),
         app,
         report.copyRef,
         report.attemptRef,

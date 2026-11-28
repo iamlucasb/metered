@@ -58,6 +58,7 @@ Vocabulary: [`GLOSSARY.md`](GLOSSARY.md). Decisions: [`docs/adr/`](docs/adr/).
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run dev      # gateway, fake providers and admin, with fictitious data
+bun run test:stack  # the images, deployed and walked through end to end
 ```
 
 `bun run dev` starts, on this machine only, a fake OpenAI and Mistral, a
@@ -69,6 +70,15 @@ setup token: open the admin, paste it and enrol a passkey (Touch ID, a
 password manager, or a security key). `bun run dev:report` then plays a
 consuming app: a copy, its report, the balance. Data stays in `.dev/`;
 delete the folder to start over.
+
+`bun run test:stack` builds both images from the checkout and runs them
+with [`deploy/compose.yaml`](deploy/compose.yaml), as in production, next to
+fake providers, a local models.dev and SMTP server and a consuming app
+([`deploy/test/`](deploy/test/)). It walks the operator's and the app's
+journey (a passkey in headless Chrome, calls, reports and debits, the price
+list, backups and restores), checks the containers' hardening, and removes
+everything it made. It needs Docker and Chrome or Chromium (`CHROME_PATH`);
+no key, no provider is reached.
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

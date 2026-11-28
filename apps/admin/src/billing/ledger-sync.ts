@@ -9,6 +9,11 @@ export type SyncOutcome = {
   readonly pushedDebits: number;
   /** Debits the gateway refused: it holds another amount for the report. */
   readonly refusedDebits: number;
+  /**
+   * New reports that disagree with the ledger's under their id or copy (a
+   * store restored on one side): kept apart, not debited.
+   */
+  readonly conflicts: number;
   /** The gateway already held newer balances (another run won the race). */
   readonly staleBalances: boolean;
 };
@@ -48,10 +53,16 @@ export function createLedgerSync(dependencies: {
 
   async function once(): Promise<SyncOutcome> {
     let pulled = 0;
+    let conflicts = 0;
+    // The last report held is read again: a gateway that gave its id to
+    // another report shows it there.
+    let after = Math.max(ledger.reportCursor() - 1, 0);
     for (;;) {
-      const page = await gateway.consumptionReports(ledger.reportCursor());
-      ledger.recordReports(page.reports);
-      pulled += page.reports.length;
+      const page = await gateway.consumptionReports(after);
+      const recorded = ledger.recordReports(page.reports);
+      pulled += recorded.recorded;
+      conflicts += recorded.conflicts;
+      after = page.reports.at(-1)?.id ?? after;
       if (!page.more || page.reports.length === 0) break;
     }
     const { debited } = ledger.debitPendingReports();
@@ -71,6 +82,7 @@ export function createLedgerSync(dependencies: {
       debited,
       pushedDebits: debits.length,
       refusedDebits,
+      conflicts,
       staleBalances: balances === "stale",
     };
   }

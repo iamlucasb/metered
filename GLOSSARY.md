@@ -173,6 +173,12 @@ What a consuming app sends when a copy is finished and billable: the copy
 ref, the last attempt ref and when it finished.
 _Avoid_: Completion, consumption event, usage report
 
+**Report conflict**:
+A consumption report the gateway sends that disagrees with the one the
+admin holds under its id or its copy (one store put back from a backup):
+kept apart, never debited, until the operator compares the two stores.
+_Avoid_: Duplicate report, collision
+
 ## Credits
 
 **Credit**:

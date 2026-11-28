@@ -1,0 +1,38 @@
+# The stack test's additions to deploy/compose.yaml (deploy/test/stack-test.ts),
+# never deployed. The gateway and the admin run as in production; around
+# them, the fakes of the tools image (deploy/test/tools.Dockerfile):
+#
+#   fake-providers  OpenAI, Vertex AI and Mistral on the gateway's egress
+#                   network, where its base URL settings point
+#   admin-fakes     models.dev and an SMTP server on the admin's own
+#                   loopback, as its settings require (network namespace of
+#                   the admin's container)
+#   app-client      the consuming app, on the app network only
+#
+# Settings, from the test's environment: STACK_TEST_TOOLS_IMAGE and the
+# fake providers' throwaway keys.
+
+services:
+  fake-providers:
+    image: ${STACK_TEST_TOOLS_IMAGE:?}
+    command: [bun, deploy/test/fake-providers.ts]
+    environment:
+      FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY:?}
+      FAKE_MISTRAL_KEY: ${FAKE_MISTRAL_KEY:?}
+      FAKE_VERTEX_PUBLIC_KEY: ${FAKE_VERTEX_PUBLIC_KEY:?}
+      FAKE_VERTEX_CLIENT_EMAIL: ${FAKE_VERTEX_CLIENT_EMAIL:?}
+      FAKE_TOKEN_URI: http://fake-providers:8080/token
+    networks:
+      egress:
+        aliases: [fake-providers]
+
+  admin-fakes:
+    image: ${STACK_TEST_TOOLS_IMAGE:?}
+    command: [bun, deploy/test/fake-admin-side.ts]
+    network_mode: service:admin
+    depends_on: [admin]
+
+  app-client:
+    image: ${STACK_TEST_TOOLS_IMAGE:?}
+    command: [bun, -e, "setInterval(() => {}, 1 << 30)"]
+    networks: [app]

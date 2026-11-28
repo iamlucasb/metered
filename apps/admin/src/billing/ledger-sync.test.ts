@@ -102,6 +102,7 @@ describe("ledger sync", () => {
       debited: 3,
       pushedDebits: 3,
       refusedDebits: 0,
+      conflicts: 0,
       staleBalances: false,
     });
     expect(ledger.balance(1)).toBe(10_000 - 3 * 500);
@@ -133,6 +134,7 @@ describe("ledger sync", () => {
       debited: 0,
       pushedDebits: 0,
       refusedDebits: 0,
+      conflicts: 0,
       staleBalances: false,
     });
     expect(gateway.debits).toHaveLength(1);
@@ -151,6 +153,20 @@ describe("ledger sync", () => {
     gateway.reports.push(report(1));
     await sync.run();
     await sync.run();
+    expect(ledger.balance(1)).toBe(9_500);
+  });
+
+  it("reads its last report again, and debits nothing of a gateway that gave its id to another copy", async () => {
+    gateway.reports.push(report(1));
+    await sync.run();
+    // The gateway, restored from an earlier backup, gives id 1 again.
+    gateway.reports.splice(0, 1, {
+      ...report(1),
+      copyRef: "copy-ref-restored-000001",
+    });
+    expect(await sync.run()).toMatchObject({ pulled: 0, conflicts: 1 });
+    expect(await sync.run()).toMatchObject({ pulled: 0, conflicts: 0 });
+    expect(ledger.reportConflicts()).toHaveLength(1);
     expect(ledger.balance(1)).toBe(9_500);
   });
 

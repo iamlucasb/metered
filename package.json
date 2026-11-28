@@ -15,6 +15,7 @@
     "format:check": "biome format .",
     "test": "bun --bun vitest run",
     "check": "bun run typecheck && biome check . && bun run test",
+    "test:stack": "bun deploy/test/stack-test.ts",
     "start": "bun --filter @metered/gateway start",
     "start:admin": "bun --filter @metered/admin start",
     "key:add": "bun apps/gateway/src/key-cli.ts add",
