@@ -1,15 +1,19 @@
 name: Images
 
 # The container images of the services, for linux/amd64 and linux/arm64.
-# Pull requests build them only. Pushes to main and version tags (`v*`)
-# publish them to GHCR as ghcr.io/<owner>/metered-<service>, with provenance
-# and SBOM attestations, signed with cosign (keyless, GitHub's OIDC identity).
+# Pull requests build them and scan them only. A version tag (`vX.Y.Z`)
+# publishes them to GHCR as ghcr.io/<owner>/metered-<service>, with
+# provenance and SBOM attestations, signed with cosign (keyless, GitHub's
+# OIDC identity), and only once, on that same commit, the CI checks passed
+# and the image scan found no fixable high or critical vulnerability. The
+# publish job runs in the protected `release` environment. Nothing is
+# published from a branch: a deployment runs a tagged image (ADR 0027).
 # A service gets an image once apps/<service>/Dockerfile exists.
-# Actions are pinned by commit SHA, their version in a comment.
+# Actions are pinned by commit SHA, their version in a comment; downloaded
+# tools by version and checksum.
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -39,6 +43,13 @@ jobs:
           done
           echo "list=[$(IFS=,; echo "${services[*]}")]" >> "$GITHUB_OUTPUT"
 
+  # The CI checks, run again on the tagged commit itself.
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     if: github.event_name == 'pull_request'
     needs: services
@@ -59,10 +70,54 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
 
-  publish:
-    if: github.event_name == 'push'
+  # Known vulnerabilities of the image (base image and dependencies), with
+  # Trivy: a high or critical one that has a fix fails the run.
+  scan:
     needs: services
     runs-on: ubuntu-latest
+    env:
+      # The Trivy binary, checked against the release checksum. Bump both
+      # together from https://github.com/aquasecurity/trivy/releases.
+      TRIVY_VERSION: 0.76.2
+      TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.services.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/${{ matrix.service }}/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: metered-${{ matrix.service }}:scan
+      - name: Install Trivy
+        run: |
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${archive}"
+          echo "${TRIVY_SHA256}  ${archive}" | sha256sum --check --strict
+          tar -xzf "$archive" trivy
+          sudo install trivy /usr/local/bin/trivy
+      - name: Scan the image
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: >-
+          trivy image --scanners vuln --severity HIGH,CRITICAL
+          --ignore-unfixed --exit-code 1 "metered-${SERVICE}:scan"
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [services, ci, scan]
+    runs-on: ubuntu-latest
+    # Protected in the repository's settings: tags v* only, and a reviewer
+    # if one is set (see docs/runbook.md, "Releasing").
+    environment: release
     permissions:
       contents: read
       # Push the images and their attestations.
@@ -86,9 +141,8 @@ jobs:
         id: meta
         with:
           images: ${{ steps.image.outputs.name }}
-          # main, the full commit SHA, and on a tag vX.Y.Z: X.Y.Z, X.Y and latest.
+          # On a tag vX.Y.Z: X.Y.Z, X.Y, latest and the full commit SHA.
           tags: |
-            type=ref,event=branch
             type=sha,format=long
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
