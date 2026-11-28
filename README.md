@@ -16,18 +16,20 @@ follow; it is not part of this repository yet.
 Phase 1: the gateway relays OpenAI Responses and embeddings, Gemini
 `generateContent` (mapped to Vertex AI) and Mistral OCR and embeddings, and
 meters each call. See [`apps/gateway/README.md`](apps/gateway/README.md) to
-run it. Not yet in the gateway: routes allowed per key and the safety cap
-(ADR 0006, ADR 0014).
+run it, and [`docs/runbook.md`](docs/runbook.md) to deploy, back up and
+upgrade it. Not yet in the gateway: routes allowed per key and the safety
+cap (ADR 0006, ADR 0014).
 
 ## Layout
 
 | Path                   | What                                                     | Licence           |
 | ---------------------- | -------------------------------------------------------- | ----------------- |
 | `apps/gateway`         | The gateway service                                      | AGPL-3.0-or-later |
-| `deploy/`              | Example deployment files (fictitious values)             | AGPL-3.0-or-later |
+| `deploy/`              | Compose files, backup and restore scripts                | AGPL-3.0-or-later |
 | `packages/protocol`    | Shared contracts between the services and consuming apps | Apache-2.0        |
 | `docs/adr/`            | Architecture decision records                            | AGPL-3.0-or-later |
 | `docs/threat-model.md` | Threat model                                             | AGPL-3.0-or-later |
+| `docs/runbook.md`      | Deployment, backups, upgrades                            | AGPL-3.0-or-later |
 
 Vocabulary: [`GLOSSARY.md`](GLOSSARY.md). Decisions: [`docs/adr/`](docs/adr/).
 

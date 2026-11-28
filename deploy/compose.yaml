@@ -1,0 +1,93 @@
+# The gateway on a Docker host run by Dokploy, from the published image.
+# Generic: every host-specific value comes from the compose's environment
+# (Dokploy: the compose's "Environment" tab), never from this file. See
+# docs/runbook.md.
+#
+#   METERED_GATEWAY_IMAGE  the image, pinned by digest:
+#                          ghcr.io/<owner>/metered-gateway@sha256:<digest>
+#   GATEWAY_ENV_FILE       absolute host path of the gateway's settings and
+#                          provider secrets (apps/gateway/.env.example);
+#                          root-owned, mode 600
+#   PRICE_LIST_FILE        absolute host path of the operator's price list
+#                          (apps/gateway/prices/price-list.example.json);
+#                          readable by the container's user 65532
+#   APP_NETWORK            the Docker network of the consuming app, which
+#                          must exist before this compose starts
+#
+# The consuming app reaches the gateway on its own network at
+#   AI_GATEWAY_URL=http://metered-gateway:8080
+# No published port and no Traefik label: nothing outside that network can
+# reach the gateway (ADR 0006).
+
+# Bounded logs: the gateway writes one JSON line per call.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  gateway:
+    image: ${METERED_GATEWAY_IMAGE:?}
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    env_file: ${GATEWAY_ENV_FILE:?}
+    environment:
+      DATA_DIR: /data
+      PRICE_LIST_PATH: /config/price-list.json
+    volumes:
+      # The SQLite usage store and the app key hashes (ADR 0007). Back it up
+      # with deploy/backup.sh, never by copying the files.
+      - gateway-data:/data
+      - ${PRICE_LIST_FILE:?}:/config/price-list.json:ro
+    networks:
+      app:
+        aliases: [metered-gateway]
+      egress: {}
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - "const r = await fetch('http://127.0.0.1:' + (process.env.PORT ?? '8080') + '/healthz'); process.exit(r.ok ? 0 : 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # On SIGTERM the gateway stops taking calls and lets the calls in flight
+    # end; they last up to UPSTREAM_TIMEOUT_MS (6 minutes by default).
+    stop_grace_period: 370s
+    logging: *logging
+
+  # The admin service, not built yet (apps/admin). Placeholder only: what it
+  # reads from the gateway is not decided (ADR 0007, open questions).
+  # It gets no Traefik label and no public port: it listens on the host's
+  # loopback only, and the host serves it to the operator's tailnet with
+  # `tailscale serve` (never Funnel). See docs/runbook.md, "The admin".
+  #
+  # admin:
+  #   image: ${METERED_ADMIN_IMAGE:?}
+  #   restart: unless-stopped
+  #   read_only: true
+  #   cap_drop: [ALL]
+  #   security_opt: ["no-new-privileges:true"]
+  #   env_file: ${ADMIN_ENV_FILE:?}
+  #   ports:
+  #     - "127.0.0.1:${ADMIN_PORT:?}:8080"
+  #   logging: *logging
+
+networks:
+  # The consuming app's network, shared with it. The gateway answers there
+  # only.
+  app:
+    name: ${APP_NETWORK:?}
+    external: true
+  # The gateway's way out, to the providers. Nothing else is on it.
+  egress: {}
+
+volumes:
+  gateway-data: {}
