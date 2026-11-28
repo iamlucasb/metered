@@ -542,6 +542,13 @@ describe("timeouts and aborts", () => {
     await expect(response.text()).rejects.toThrow();
     const [record] = await recordsOnceWritten();
     expect(record).toMatchObject({ status: 200, outcome: "timeout" });
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "provider stream cut",
+      provider: "openai",
+      operation: "responses",
+      outcome: "timeout",
+    });
   });
 
   it("cancels the provider call when the app goes away", async () => {

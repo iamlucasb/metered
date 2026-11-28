@@ -293,8 +293,17 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         } catch {
           const outcome = failedOutcome();
           finish(outcome);
+          log({
+            level: "warn",
+            msg: "provider stream cut",
+            provider: call.provider,
+            operation: call.operation,
+            outcome,
+          });
           // The app sees the connection cut, as it would from the provider.
-          controller.error(new Error(`provider stream cut (${outcome})`));
+          // Without a reason, Bun cuts it without writing to stderr: the
+          // JSON line above is the only trace.
+          controller.error(undefined);
         }
       },
       cancel() {
