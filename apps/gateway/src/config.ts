@@ -1,0 +1,167 @@
+import { z } from "zod";
+
+/** The fields of a Google service account key the gateway uses. */
+const serviceAccountSchema = z.object({
+  type: z.literal("service_account"),
+  project_id: z.string().min(1),
+  client_email: z.string().min(1),
+  private_key: z.string().min(1),
+  token_uri: z.url(),
+});
+export type ServiceAccount = z.infer<typeof serviceAccountSchema>;
+
+/** An empty variable counts as absent. */
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    schema.optional(),
+  );
+
+const positiveInt = (fallback: number) =>
+  optional(z.coerce.number().int().positive()).transform(
+    (value) => value ?? fallback,
+  );
+
+const baseUrl = (fallback: string) =>
+  optional(z.url({ protocol: /^https?$/ })).transform((value) =>
+    (value ?? fallback).replace(/\/+$/, ""),
+  );
+
+const envSchema = z.object({
+  PORT: positiveInt(8080),
+  /** The data volume: the SQLite file lives there. */
+  DATA_DIR: z.string().min(1),
+  /** The operator's price list, outside the repository. */
+  PRICE_LIST_PATH: z.string().min(1),
+  /** End to end, streaming included (ADR 0003): 6 minutes. */
+  UPSTREAM_TIMEOUT_MS: positiveInt(360_000),
+  MAX_BODY_BYTES: positiveInt(64 * 1024 * 1024),
+  MAX_CONCURRENT_CALLS_PER_KEY: positiveInt(32),
+  OPENAI_API_KEY: optional(z.string()),
+  OPENAI_BASE_URL: baseUrl("https://api.openai.com/v1"),
+  MISTRAL_API_KEY: optional(z.string()),
+  MISTRAL_BASE_URL: baseUrl("https://api.mistral.ai"),
+  GOOGLE_SERVICE_ACCOUNT_JSON: optional(z.string()),
+  /** Defaults to the project of the service account. */
+  VERTEX_PROJECT: optional(z.string().regex(/^[a-z][a-z0-9-]{4,61}$/)),
+  VERTEX_LOCATION: optional(z.string().regex(/^[a-z][a-z0-9-]{1,30}$/)),
+  VERTEX_API_VERSION: optional(z.enum(["v1", "v1beta1"])),
+  /** Defaults to the address of `VERTEX_LOCATION`. */
+  VERTEX_BASE_URL: optional(z.url({ protocol: /^https?$/ })),
+});
+
+export type Config = {
+  readonly port: number;
+  readonly dataDir: string;
+  readonly priceListPath: string;
+  readonly upstreamTimeoutMs: number;
+  readonly maxBodyBytes: number;
+  readonly maxConcurrentCallsPerKey: number;
+  readonly openai: { readonly baseUrl: string; readonly apiKey: string } | null;
+  readonly mistral: {
+    readonly baseUrl: string;
+    readonly apiKey: string;
+  } | null;
+  readonly vertex: {
+    readonly baseUrl: string;
+    readonly apiVersion: "v1" | "v1beta1";
+    readonly project: string;
+    readonly location: string;
+    readonly account: ServiceAccount;
+  } | null;
+};
+
+/**
+ * The address of Vertex AI at a location: the multi-regions `eu` and `us`
+ * on `rep.googleapis.com`, `global` without a region, a region before
+ * `-aiplatform`.
+ */
+function vertexBaseUrl(location: string): string {
+  if (location === "global") return "https://aiplatform.googleapis.com";
+  if (location === "eu" || location === "us") {
+    return `https://aiplatform.${location}.rep.googleapis.com`;
+  }
+  return `https://${location}-aiplatform.googleapis.com`;
+}
+
+/** Errors name the variable, never its value. */
+class ConfigError extends Error {
+  constructor(problems: readonly string[]) {
+    super(`Invalid gateway configuration:\n- ${problems.join("\n- ")}`);
+    this.name = "ConfigError";
+  }
+}
+
+function parseServiceAccount(json: string): ServiceAccount {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new ConfigError(["GOOGLE_SERVICE_ACCOUNT_JSON: not valid JSON"]);
+  }
+  const parsed = serviceAccountSchema.safeParse(value);
+  if (!parsed.success) {
+    const fields = parsed.error.issues.map((issue) => issue.path.join("."));
+    throw new ConfigError([
+      `GOOGLE_SERVICE_ACCOUNT_JSON: not a service account key (${fields.join(", ")})`,
+    ]);
+  }
+  return parsed.data;
+}
+
+/** The gateway's settings, from the environment, checked at start. */
+export function loadConfig(env: Record<string, string | undefined>): Config {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new ConfigError(
+      parsed.error.issues.map(
+        (issue) => `${issue.path.join(".")}: ${issue.message}`,
+      ),
+    );
+  }
+  const e = parsed.data;
+  const account =
+    e.GOOGLE_SERVICE_ACCOUNT_JSON === undefined
+      ? null
+      : parseServiceAccount(e.GOOGLE_SERVICE_ACCOUNT_JSON);
+  const location = e.VERTEX_LOCATION ?? "eu";
+  const config: Config = {
+    port: e.PORT,
+    dataDir: e.DATA_DIR,
+    priceListPath: e.PRICE_LIST_PATH,
+    upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
+    maxBodyBytes: e.MAX_BODY_BYTES,
+    maxConcurrentCallsPerKey: e.MAX_CONCURRENT_CALLS_PER_KEY,
+    openai:
+      e.OPENAI_API_KEY === undefined
+        ? null
+        : { baseUrl: e.OPENAI_BASE_URL, apiKey: e.OPENAI_API_KEY },
+    mistral:
+      e.MISTRAL_API_KEY === undefined
+        ? null
+        : { baseUrl: e.MISTRAL_BASE_URL, apiKey: e.MISTRAL_API_KEY },
+    vertex:
+      account === null
+        ? null
+        : {
+            baseUrl: (e.VERTEX_BASE_URL ?? vertexBaseUrl(location)).replace(
+              /\/+$/,
+              "",
+            ),
+            apiVersion: e.VERTEX_API_VERSION ?? "v1beta1",
+            project: e.VERTEX_PROJECT ?? account.project_id,
+            location,
+            account,
+          },
+  };
+  if (
+    config.openai === null &&
+    config.mistral === null &&
+    config.vertex === null
+  ) {
+    throw new ConfigError([
+      "at least one provider is needed: OPENAI_API_KEY, MISTRAL_API_KEY or GOOGLE_SERVICE_ACCOUNT_JSON",
+    ]);
+  }
+  return config;
+}
