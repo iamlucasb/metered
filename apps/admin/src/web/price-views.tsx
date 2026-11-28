@@ -240,7 +240,11 @@ const FINDING_DATE = (finding: DriftFinding) =>
     ? ""
     : `à partir du ${formatDay(finding.effectiveOn)}`;
 
-function CheckPanel(props: { check: DriftCheck | null; session: PageSession }) {
+function CheckPanel(props: {
+  check: DriftCheck | null;
+  activeVersion: string;
+  session: PageSession;
+}) {
   const check = props.check;
   return (
     <Panel
@@ -271,6 +275,12 @@ function CheckPanel(props: { check: DriftCheck | null; session: PageSession }) {
           Contrôle impossible le {formatDateTime(check.checkedAt)} (
           {check.reason}) : la grille en service reste inchangée.
         </p>
+      ) : check.activeVersion !== props.activeVersion ? (
+        <p class="empty">
+          Le dernier contrôle, le {formatDateTime(check.checkedAt)}, portait sur
+          la version <code>{check.activeVersion}</code> : le prochain portera
+          sur <code>{props.activeVersion}</code>, ou contrôlez maintenant.
+        </p>
       ) : check.findings.length === 0 ? (
         <p class="empty">
           Aucun écart le {formatDateTime(check.checkedAt)}, version{" "}
@@ -295,33 +305,42 @@ function CheckPanel(props: { check: DriftCheck | null; session: PageSession }) {
               </tr>
             </thead>
             <tbody>
-              {check.findings.map((finding) => (
-                <tr>
-                  <td class="wrap">
-                    <ModelName
-                      provider={finding.provider}
-                      model={finding.model}
-                      region={null}
-                    />
-                  </td>
-                  <td>{priceFieldLabel(finding.field)}</td>
-                  <td class="num">
-                    <MicroPrice micro={finding.active} />
-                  </td>
-                  <td class="num warn">
-                    <MicroPrice micro={finding.catalog} />
-                  </td>
-                  <td>
-                    {finding.kind === "upcoming" ? (
-                      <span class="badge badge-info">
-                        annoncé {FINDING_DATE(finding)}
-                      </span>
-                    ) : (
-                      <span class="badge badge-warn">aujourd'hui</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {check.findings.map((finding, index) => {
+                const previous = check.findings[index - 1];
+                const first =
+                  previous === undefined ||
+                  previous.provider !== finding.provider ||
+                  previous.model !== finding.model;
+                return (
+                  <tr class={first ? "group-start" : undefined}>
+                    <td class="wrap">
+                      {first && (
+                        <ModelName
+                          provider={finding.provider}
+                          model={finding.model}
+                          region={null}
+                        />
+                      )}
+                    </td>
+                    <td>{priceFieldLabel(finding.field)}</td>
+                    <td class="num">
+                      <MicroPrice micro={finding.active} />
+                    </td>
+                    <td class="num warn">
+                      <MicroPrice micro={finding.catalog} />
+                    </td>
+                    <td>
+                      {finding.kind === "upcoming" ? (
+                        <span class="badge badge-info">
+                          annoncé {FINDING_DATE(finding)}
+                        </span>
+                      ) : (
+                        <span class="badge badge-warn">aujourd'hui</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </>
@@ -552,14 +571,16 @@ export function PricesView(props: {
         priceList={props.priceList}
         overrides={props.overrides}
       />
-      <div class="cols uneven">
-        <DraftsPanel
-          drafts={props.drafts}
-          activeVersion={props.priceList.version}
-          session={props.session}
-        />
-        <CheckPanel check={props.check} session={props.session} />
-      </div>
+      <CheckPanel
+        check={props.check}
+        activeVersion={props.priceList.version}
+        session={props.session}
+      />
+      <DraftsPanel
+        drafts={props.drafts}
+        activeVersion={props.priceList.version}
+        session={props.session}
+      />
       <OverridesPanel overrides={props.overrides} session={props.session} />
     </Page>
   );
@@ -649,10 +670,10 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
               <MicroPrice micro={change.catalog} />
             </td>
             <td class="num">
-              <MicroPrice micro={change.override} />
               {change.override !== null && (
                 <span class="badge badge-ok">votre prix</span>
-              )}
+              )}{" "}
+              <MicroPrice micro={change.override} />
             </td>
             <td class="num strong">
               <MicroPrice micro={change.proposed} /> <Gap change={change} />
@@ -749,7 +770,7 @@ export function DraftView(props: {
           <thead>
             <tr>
               <th>Prix</th>
-              <th>Écart</th>
+              <th>Changement</th>
               <th class="num">En service</th>
               <th class="num">models.dev</th>
               <th class="num">Vos prix</th>
@@ -764,40 +785,43 @@ export function DraftView(props: {
           </tbody>
         </table>
         {open && (
-          <div class="panel-body actions-row">
-            {stale ? (
+          <div class="panel-body">
+            {stale && (
               <p class="notice notice-warn">
                 La grille en service est passée à{" "}
                 <code>{props.activeVersion}</code> depuis ce brouillon :
                 importez-en un nouveau.
               </p>
-            ) : (
+            )}
+            <div class="actions-row">
+              {!stale && (
+                <ActionForm
+                  action={`/prices/drafts/${draft.id}/approve`}
+                  csrfToken={props.session.csrfToken}
+                  needsRecentCheck
+                  confirm="Approuver ce brouillon ? Il devient une nouvelle version de la grille, active tout de suite sur la passerelle."
+                >
+                  <button type="submit" disabled={changes === 0}>
+                    Approuver
+                  </button>
+                </ActionForm>
+              )}
               <ActionForm
-                action={`/prices/drafts/${draft.id}/approve`}
+                action={`/prices/drafts/${draft.id}/discard`}
                 csrfToken={props.session.csrfToken}
-                needsRecentCheck
-                confirm="Approuver ce brouillon ? Il devient une nouvelle version de la grille, active tout de suite sur la passerelle."
-                class="inline"
               >
-                <button type="submit" disabled={changes === 0}>
-                  Approuver
+                <button type="submit" class="secondary">
+                  Écarter
                 </button>
+              </ActionForm>
+              {!stale && (
                 <span class="hint">
                   {changes === 0
                     ? "Rien à approuver : le brouillon ne change rien."
                     : "Vérification par passkey de moins de 15 minutes ; la nouvelle version part à la passerelle et au journal."}
                 </span>
-              </ActionForm>
-            )}
-            <ActionForm
-              action={`/prices/drafts/${draft.id}/discard`}
-              csrfToken={props.session.csrfToken}
-              class="inline"
-            >
-              <button type="submit" class="secondary">
-                Écarter
-              </button>
-            </ActionForm>
+              )}
+            </div>
           </div>
         )}
       </Panel>

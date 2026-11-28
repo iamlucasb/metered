@@ -984,6 +984,10 @@ tr.to-confirm td:first-child {
   color: var(--accent);
 }
 
+tr.group-start td {
+  border-top: 1px solid var(--line-2);
+}
+
 table.diff tr.entry td {
   background: var(--panel-2);
   color: var(--bright);
@@ -1004,11 +1008,10 @@ table.diff td.strong {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  border-top: 1px solid var(--line);
 }
 
-.actions-row .notice {
-  margin: 0;
+.panel-body > .notice + .actions-row {
+  margin-top: 8px;
 }
 
 tr.muted td {

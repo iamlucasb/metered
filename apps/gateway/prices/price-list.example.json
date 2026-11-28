@@ -32,6 +32,7 @@
       "toConfirm": true,
       "source": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
       "checkedOn": "2030-01-01",
+      "region": "eu",
       "perMillionTokens": {
         "input": 0.5,
         "cachedInput": 0.05,
