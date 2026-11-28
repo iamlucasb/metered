@@ -1,0 +1,25 @@
+{
+  "name": "metered",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "typecheck": "tsc && bun run --filter '*' typecheck",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "test": "bun --bun vitest run",
+    "check": "bun run typecheck && biome check . && bun run test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
