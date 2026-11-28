@@ -456,7 +456,11 @@ export function ClientView(props: {
             name="costMultiple"
             required
             inputmode="decimal"
-            placeholder="2,5"
+            placeholder={
+              price === undefined
+                ? "2,5"
+                : formatMultiple(price.costMultipleThousandths).slice(2)
+            }
           />
         </label>
         <label>
