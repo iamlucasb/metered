@@ -607,6 +607,100 @@ describe("limits", () => {
   });
 });
 
+describe("headers, by allow-list", () => {
+  it("sends the provider only the content headers, its own beta header and the operator's key", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    await gateway.post("/openai/responses", {
+      headers: {
+        ...REFS,
+        accept: "application/json",
+        "openai-beta": "sample",
+        "openai-organization": "org-other",
+        "openai-project": "proj-other",
+        "x-goog-user-project": "other-project",
+        "x-http-method-override": "GET",
+        "x-server-timeout": "1",
+        "x-goog-request-params": "other",
+        "user-agent": "sample-app/1.0 (internal-host)",
+        "x-stainless-os": "Linux",
+        connection: "x-hop-header",
+        "x-hop-header": "value",
+      },
+    });
+    const [received] = gateway.provider.received;
+    const names = [...(received?.headers.keys() ?? [])];
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "accept",
+        "authorization",
+        "content-type",
+        "openai-beta",
+      ]),
+    );
+    for (const name of [
+      "openai-organization",
+      "openai-project",
+      "x-goog-user-project",
+      "x-http-method-override",
+      "x-server-timeout",
+      "x-goog-request-params",
+      "x-stainless-os",
+      "x-hop-header",
+    ]) {
+      expect(received?.headers.get(name)).toBeNull();
+    }
+    expect(received?.headers.get("user-agent")).not.toContain("sample-app");
+  });
+
+  it("sends a Gemini call without OpenAI's headers", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    await gateway.post(
+      "/genai/v1beta/models/example-gemini-vision-model:generateContent",
+      { auth: "goog", headers: { ...REFS, "openai-beta": "sample" } },
+    );
+    const [received] = gateway.provider.received;
+    expect(received?.headers.get("openai-beta")).toBeNull();
+    expect(received?.headers.get("x-goog-api-key")).toBeNull();
+  });
+
+  it("returns the app only the content, retry and request id headers of the provider", async () => {
+    gateway.provider.respond = () =>
+      new Response(fixture("openai-error-rate-limit.json"), {
+        status: 429,
+        headers: {
+          "content-type": "application/json",
+          "retry-after": "2",
+          "x-request-id": "req_example",
+          "openai-organization": "org-operator",
+          "openai-project": "proj-operator",
+          "x-ratelimit-limit-requests": "500",
+          "alt-svc": 'h3=":443"',
+          "x-goog-example": "value",
+          "set-cookie": "session=provider",
+          server: "provider-frontend",
+        },
+      });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(response.headers.get("retry-after")).toBe("2");
+    expect(response.headers.get("x-request-id")).toBe("req_example");
+    for (const name of [
+      "openai-organization",
+      "openai-project",
+      "x-ratelimit-limit-requests",
+      "alt-svc",
+      "x-goog-example",
+      "set-cookie",
+    ]) {
+      expect(response.headers.get(name)).toBeNull();
+    }
+    expect(response.headers.get("server")).not.toBe("provider-frontend");
+  });
+});
+
 describe("requests that would hide the usage or be billed apart", () => {
   const gemini =
     "/genai/v1beta/models/example-gemini-vision-model:generateContent";

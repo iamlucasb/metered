@@ -31,50 +31,43 @@ export type GatewayDependencies = {
   readonly upstream?: Upstream;
 };
 
-/** Headers the app sends that never reach the provider. */
-const DROPPED_REQUEST_HEADERS = new Set([
-  "host",
-  "authorization",
-  "x-goog-api-key",
-  "cookie",
-  "x-copy-ref",
-  "x-attempt-ref",
-  "content-length",
-  "accept-encoding",
-  "connection",
-  "keep-alive",
-  "proxy-authorization",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "forwarded",
-  "x-real-ip",
-]);
+/**
+ * The only headers of the app's request that reach the provider (ADR 0022):
+ * the content headers, and OpenAI's beta header on OpenAI. Anything else
+ * (another project, organisation or method, the app's user agent) stays at
+ * the gateway; the provider's credentials are the operator's.
+ */
+const FORWARDED_REQUEST_HEADERS: Readonly<Record<Provider, readonly string[]>> =
+  {
+    openai: ["content-type", "accept", "openai-beta"],
+    gemini: ["content-type", "accept"],
+    mistral: ["content-type", "accept"],
+  };
 
 /**
- * Headers of the provider's response that the app does not get: hop-by-hop
- * headers, cookies, and the encoding and length of a body the gateway
- * received decompressed.
+ * The only headers of the provider's response the app gets: the content
+ * type and cache policy, when to retry, and the provider's request id. The
+ * operator's organisation, project, rate limits and the provider's servers
+ * stay at the gateway.
  */
-const DROPPED_RESPONSE_HEADERS = new Set([
-  "content-encoding",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "transfer-encoding",
-  "trailer",
-  "upgrade",
-  "set-cookie",
-]);
+const RELAYED_RESPONSE_HEADERS = [
+  "content-type",
+  "cache-control",
+  "retry-after",
+  "retry-after-ms",
+  "x-should-retry",
+  "x-request-id",
+];
 
-function forwardedRequestHeaders(headers: Headers, token: string): Headers {
+function forwardedRequestHeaders(
+  provider: Provider,
+  headers: Headers,
+  token: string,
+): Headers {
   const forwarded = new Headers();
-  for (const [name, value] of headers) {
-    if (DROPPED_REQUEST_HEADERS.has(name)) continue;
-    if (name.startsWith("x-forwarded-")) continue;
-    forwarded.append(name, value);
+  for (const name of FORWARDED_REQUEST_HEADERS[provider]) {
+    const value = headers.get(name);
+    if (value !== null) forwarded.set(name, value);
   }
   forwarded.set("authorization", `Bearer ${token}`);
   return forwarded;
@@ -82,8 +75,9 @@ function forwardedRequestHeaders(headers: Headers, token: string): Headers {
 
 function relayedResponseHeaders(headers: Headers): Headers {
   const relayed = new Headers();
-  for (const [name, value] of headers) {
-    if (!DROPPED_RESPONSE_HEADERS.has(name)) relayed.append(name, value);
+  for (const name of RELAYED_RESPONSE_HEADERS) {
+    const value = headers.get(name);
+    if (value !== null) relayed.set(name, value);
   }
   return relayed;
 }
@@ -264,7 +258,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       const token = await upstream.credentials(call.provider);
       response = await fetch(call.url, {
         method: "POST",
-        headers: forwardedRequestHeaders(request.headers, token),
+        headers: forwardedRequestHeaders(call.provider, request.headers, token),
         body,
         signal: abort.signal,
         redirect: "manual",
