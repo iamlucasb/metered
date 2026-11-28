@@ -41,7 +41,7 @@ export type GatewayClient = {
 /** The gateway could not be reached, refused the admin, or answered oddly. */
 export class GatewayUnavailableError extends Error {
   constructor(reason: string) {
-    super(`Gateway unavailable: ${reason}`);
+    super(reason);
     this.name = "GatewayUnavailableError";
   }
 }

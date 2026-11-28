@@ -1,0 +1,675 @@
+/** @jsxImportSource hono/jsx */
+import { readFileSync } from "node:fs";
+import { appNameSchema, monthSchema, refSearchSchema } from "@metered/protocol";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { html } from "hono/html";
+import type { Child } from "hono/jsx";
+import { z } from "zod";
+import type { AuditLog } from "../audit-log";
+import type { Auth, Session } from "../auth";
+import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import {
+  ReauthView,
+  RecoveryCodesView,
+  SetupView,
+  SignInView,
+} from "./auth-views";
+import { monthOf } from "./format";
+import { BarePage, type Notice, Page, type PageSession } from "./layout";
+import {
+  AuditView,
+  KeysView,
+  NewKeyView,
+  PricesView,
+  SecurityView,
+} from "./operation-views";
+import { createRateLimiter } from "./rate-limit";
+import { OverviewView, UsageView } from "./usage-views";
+
+export type AdminAppDependencies = {
+  readonly auth: Auth;
+  readonly auditLog: AuditLog;
+  readonly gateway: GatewayClient;
+  /** The origin the operator opens; every change must come from it. */
+  readonly origin: string;
+  readonly now?: () => number;
+  /** Requests per minute and per address on the sign-in routes. */
+  readonly authRequestsPerMinute?: number;
+  /** Error lines: their kind and reason, never a token, a key or a body. */
+  readonly log?: (line: AdminLogLine) => void;
+};
+
+export type AdminLogLine = {
+  readonly level: "error";
+  readonly msg: "gateway unavailable" | "request failed";
+  readonly reason: string;
+};
+
+type AdminEnv = {
+  Variables: {
+    session: Session | null;
+    token: string | undefined;
+  };
+};
+
+const STATIC = {
+  "admin.css": {
+    body: readFileSync(new URL("./static/admin.css", import.meta.url)),
+    type: "text/css; charset=utf-8",
+  },
+  "admin.js": {
+    body: readFileSync(new URL("./static/admin.js", import.meta.url)),
+    type: "text/javascript; charset=utf-8",
+  },
+} as const;
+
+/**
+ * Scripts and styles from this origin only, no inline code, no frames, forms
+ * to this origin only.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self'",
+  "connect-src 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+].join("; ");
+
+const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+/** Where a passkey check may send the operator back to: a page of the admin. */
+const NEXT_PAGE = /^\/[a-z-]*(\/[a-z0-9-]+)*$/;
+
+const setupStartSchema = z.object({ setupToken: z.string().max(128) });
+const ceremonySchema = z.object({
+  ceremonyId: z.string().max(64),
+  response: z.unknown(),
+});
+const setupFinishSchema = ceremonySchema.extend({
+  passkeyName: z.string().max(64).default(""),
+});
+const passkeyFinishSchema = ceremonySchema.extend({
+  name: z.string().max(64).default(""),
+});
+
+/** A field of a posted form; Hono keeps the parsed body for the next reader. */
+async function formField(c: Context, name: string): Promise<unknown> {
+  const fields: Record<string, unknown> = await c.req.parseBody();
+  return fields[name];
+}
+
+function document(content: Child) {
+  return html`<!DOCTYPE html>${content}`;
+}
+
+/**
+ * The admin's web interface: server-rendered pages in French, a small script
+ * for the WebAuthn ceremonies, and the operations on the gateway through its
+ * internal API. Every response carries a strict CSP; every change must come
+ * from the admin's origin with the session's CSRF token; sensitive changes
+ * need a passkey check younger than 15 minutes (ADR 0016).
+ */
+export function createAdminApp(
+  dependencies: AdminAppDependencies,
+): Hono<AdminEnv> {
+  const { auth, auditLog, gateway, origin } = dependencies;
+  const now = dependencies.now ?? Date.now;
+  const secure = origin.startsWith("https:");
+  // Over https, `__Host-metered-session`: no Domain, path `/`, Secure.
+  // Plain http is only allowed on localhost, for development.
+  const cookieName = "metered-session";
+  const cookiePrefix = secure ? ({ prefix: "host" } as const) : {};
+  const limiter = createRateLimiter({
+    limit: dependencies.authRequestsPerMinute ?? 20,
+    windowMs: 60_000,
+    now,
+  });
+  const app = new Hono<AdminEnv>();
+
+  function setSessionCookie(c: Context<AdminEnv>, token: string) {
+    setCookie(c, cookieName, token, {
+      path: "/",
+      httpOnly: true,
+      secure,
+      sameSite: "Strict",
+      maxAge: SESSION_MAX_AGE_SECONDS,
+      ...cookiePrefix,
+    });
+  }
+
+  function clearSessionCookie(c: Context<AdminEnv>) {
+    deleteCookie(c, cookieName, { path: "/", secure, ...cookiePrefix });
+  }
+
+  function pageSession(session: Session): PageSession {
+    return { csrfToken: session.csrfToken, recent: auth.isRecent(session) };
+  }
+
+  function signedInSession(c: Context<AdminEnv>): Session {
+    const session = c.get("session");
+    if (session === null) throw new Error("route outside the signed-in area");
+    return session;
+  }
+
+  const wantsJson = (c: Context<AdminEnv>) =>
+    (c.req.header("content-type") ?? "").includes("application/json");
+
+  // Security headers on every response.
+  app.use(async (c, next) => {
+    await next();
+    const headers = c.res.headers;
+    headers.set("content-security-policy", CONTENT_SECURITY_POLICY);
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("x-frame-options", "DENY");
+    // `same-origin`, not `no-referrer`: with the latter, browsers send
+    // `Origin: null` on the admin's own form posts.
+    headers.set("referrer-policy", "same-origin");
+    headers.set("cross-origin-opener-policy", "same-origin");
+    headers.set("cross-origin-resource-policy", "same-origin");
+    headers.set(
+      "permissions-policy",
+      "camera=(), microphone=(), geolocation=(), payment=(), usb=(), publickey-credentials-create=(self), publickey-credentials-get=(self)",
+    );
+    if (secure) {
+      headers.set("strict-transport-security", "max-age=31536000");
+    }
+    if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
+  });
+
+  app.get("/healthz", (c) => c.text("ok"));
+  app.get("/static/:name", (c) => {
+    const asset = STATIC[c.req.param("name") as keyof typeof STATIC];
+    if (asset === undefined) return c.notFound();
+    return c.body(asset.body, 200, {
+      "content-type": asset.type,
+      "cache-control": "no-cache",
+    });
+  });
+
+  // Every change comes from the admin's own pages.
+  app.use(async (c, next) => {
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      const requestOrigin = c.req.header("origin");
+      const sameOrigin =
+        requestOrigin === undefined || requestOrigin === "null"
+          ? c.req.header("sec-fetch-site") === "same-origin"
+          : requestOrigin === origin;
+      if (!sameOrigin) return c.text("Requête refusée.", 403);
+    }
+    await next();
+  });
+
+  app.use(async (c, next) => {
+    const token = secure
+      ? getCookie(c, cookieName, "host")
+      : getCookie(c, cookieName);
+    c.set("token", token);
+    c.set("session", auth.session(token));
+    await next();
+  });
+
+  const rateLimited: MiddlewareHandler<AdminEnv> = async (c, next) => {
+    const server = c.env as
+      | { requestIP?: (request: Request) => { address: string } | null }
+      | undefined;
+    const address = server?.requestIP?.(c.req.raw)?.address ?? "local";
+    const decision = limiter.take(address);
+    if (!decision.allowed) {
+      if (decision.first) auditLog.append("anonymous", "auth.rate_limited", {});
+      return wantsJson(c)
+        ? c.json({ error: "rate_limited" }, 429)
+        : c.text("Trop de tentatives. Réessayez dans une minute.", 429);
+    }
+    await next();
+  };
+
+  /** A signed-in session, and the CSRF token on every change. */
+  const signedIn: MiddlewareHandler<AdminEnv> = async (c, next) => {
+    const session = c.get("session");
+    if (session === null) {
+      if (c.req.method === "GET") {
+        return c.redirect(auth.hasOperator() ? "/sign-in" : "/setup", 303);
+      }
+      return wantsJson(c)
+        ? c.json({ error: "signed_out" }, 401)
+        : c.redirect("/sign-in", 303);
+    }
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      const presented = wantsJson(c)
+        ? c.req.header("x-csrf-token")
+        : await formField(c, "csrf");
+      if (presented !== session.csrfToken) {
+        return c.text("Requête refusée.", 403);
+      }
+    }
+    await next();
+  };
+
+  /** A change that needs a recent passkey check; otherwise, go get one. */
+  function recentCheckRedirect(
+    c: Context<AdminEnv>,
+    session: Session,
+    next: string,
+  ): Response | null {
+    if (auth.isRecent(session)) return null;
+    return c.redirect(`/reauth?next=${encodeURIComponent(next)}`, 303);
+  }
+
+  // First run.
+  app.get("/setup", (c) => {
+    if (auth.hasOperator()) return c.redirect("/sign-in", 303);
+    return c.html(document(<SetupView />));
+  });
+  app.post("/setup/options", rateLimited, async (c) => {
+    const body = setupStartSchema.safeParse(
+      await c.req.json().catch(() => null),
+    );
+    const start = body.success
+      ? await auth.startSetup(body.data.setupToken)
+      : null;
+    if (start === null) return c.json({ error: "refused" }, 400);
+    return c.json(start);
+  });
+  app.post("/setup/verify", rateLimited, async (c) => {
+    const body = setupFinishSchema.safeParse(
+      await c.req.json().catch(() => null),
+    );
+    const done = body.success
+      ? await auth.finishSetup(
+          body.data.ceremonyId,
+          body.data.response,
+          body.data.passkeyName,
+        )
+      : null;
+    if (done === null) return c.json({ error: "refused" }, 400);
+    setSessionCookie(c, done.token);
+    return c.json({ recoveryCodes: done.recoveryCodes, redirect: "/" });
+  });
+
+  // Sign-in.
+  app.get("/sign-in", (c) => {
+    if (!auth.hasOperator()) return c.redirect("/setup", 303);
+    if (c.get("session") !== null) return c.redirect("/", 303);
+    return c.html(document(<SignInView />));
+  });
+  app.post("/sign-in/options", rateLimited, async (c) =>
+    c.json(await auth.startSignIn()),
+  );
+  app.post("/sign-in/verify", rateLimited, async (c) => {
+    const body = ceremonySchema.safeParse(await c.req.json().catch(() => null));
+    const signed = body.success
+      ? await auth.finishSignIn(
+          body.data.ceremonyId,
+          body.data.response,
+          c.get("token"),
+        )
+      : null;
+    if (signed === null) return c.json({ error: "refused" }, 400);
+    setSessionCookie(c, signed.token);
+    return c.json({ redirect: "/" });
+  });
+  app.post("/sign-in/recovery-code", rateLimited, async (c) => {
+    const code = await formField(c, "code");
+    const signed =
+      typeof code === "string" && code.length <= 64
+        ? auth.signInWithRecoveryCode(code)
+        : null;
+    if (signed === null) {
+      const notice: Notice = {
+        kind: "error",
+        text: "Ce code n'est pas valable.",
+      };
+      return c.html(document(<SignInView notice={notice} />), 400);
+    }
+    setSessionCookie(c, signed.token);
+    return c.redirect("/security?recovered=1", 303);
+  });
+
+  // Everything below needs a session.
+  for (const path of [
+    "/",
+    "/usage",
+    "/usage/*",
+    "/keys",
+    "/keys/*",
+    "/prices",
+    "/audit",
+    "/security",
+    "/security/*",
+    "/reauth",
+    "/reauth/*",
+    "/sign-out",
+  ]) {
+    app.use(path, signedIn);
+  }
+
+  app.post("/sign-out", (c) => {
+    auth.signOut(c.get("token"));
+    clearSessionCookie(c);
+    return c.redirect("/sign-in", 303);
+  });
+
+  app.get("/reauth", (c) => {
+    const next = c.req.query("next") ?? "/";
+    return c.html(
+      document(
+        <ReauthView
+          session={pageSession(signedInSession(c))}
+          next={NEXT_PAGE.test(next) ? next : "/"}
+        />,
+      ),
+    );
+  });
+  app.post("/reauth/options", rateLimited, async (c) =>
+    c.json(await auth.startReauth(signedInSession(c))),
+  );
+  app.post("/reauth/verify", rateLimited, async (c) => {
+    const body = ceremonySchema.safeParse(await c.req.json().catch(() => null));
+    const renewed = body.success
+      ? await auth.finishReauth(
+          signedInSession(c),
+          body.data.ceremonyId,
+          body.data.response,
+        )
+      : null;
+    if (renewed === null) return c.json({ error: "refused" }, 400);
+    setSessionCookie(c, renewed.token);
+    return c.json({ ok: true });
+  });
+
+  function monthParam(c: Context<AdminEnv>): string {
+    const parsed = monthSchema.safeParse(c.req.query("month"));
+    return parsed.success ? parsed.data : monthOf(now());
+  }
+
+  app.get("/", async (c) => {
+    const month = monthParam(c);
+    const [months, usage, priceList] = await Promise.all([
+      gateway.usageMonths(),
+      gateway.monthUsage(month),
+      gateway.priceList(),
+    ]);
+    return c.html(
+      document(
+        <OverviewView
+          session={pageSession(signedInSession(c))}
+          month={month}
+          months={months.map((m) => m.month)}
+          usage={usage}
+          priceList={priceList}
+        />,
+      ),
+    );
+  });
+
+  app.get("/usage", async (c) => {
+    const month = monthParam(c);
+    const refQuery = c.req.query("ref")?.trim();
+    const ref = refQuery === undefined || refQuery === "" ? null : refQuery;
+    const refValid = ref === null || refSearchSchema.safeParse(ref).success;
+    const [months, usage, copies] = await Promise.all([
+      gateway.usageMonths(),
+      gateway.monthUsage(month),
+      ref !== null && refValid
+        ? gateway.copyUsage({ ref })
+        : refValid
+          ? gateway.copyUsage({ month })
+          : Promise.resolve({ copies: [], truncated: false }),
+    ]);
+    return c.html(
+      document(
+        <UsageView
+          session={pageSession(signedInSession(c))}
+          month={month}
+          months={months}
+          usage={usage}
+          copies={copies}
+          ref={ref}
+          refError={!refValid}
+        />,
+      ),
+    );
+  });
+
+  app.get("/usage/export", async (c) => {
+    const month = monthParam(c);
+    const summary = await gateway.usageSummary(month);
+    auditLog.append("operator", "usage.exported", { month });
+    return c.body(summary, 200, {
+      "content-type": "text/tab-separated-values; charset=utf-8",
+      "content-disposition": `attachment; filename="usage-${month}.tsv"`,
+    });
+  });
+
+  function keysNotice(c: Context<AdminEnv>): Notice | null {
+    const revoked = c.req.query("revoked");
+    if (revoked !== undefined && /^\d+$/.test(revoked)) {
+      return { kind: "success", text: `Clé n° ${revoked} révoquée.` };
+    }
+    if (c.req.query("missing") !== undefined) {
+      return { kind: "error", text: "Aucune clé active ne porte ce numéro." };
+    }
+    return null;
+  }
+
+  app.get("/keys", async (c) => {
+    const keys = await gateway.appKeys();
+    return c.html(
+      document(
+        <KeysView
+          session={pageSession(signedInSession(c))}
+          keys={keys}
+          notice={keysNotice(c)}
+        />,
+      ),
+    );
+  });
+
+  app.post("/keys", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/keys");
+    if (redirect !== null) return redirect;
+    const app = appNameSchema.safeParse(await formField(c, "app"));
+    if (!app.success) {
+      const keys = await gateway.appKeys();
+      const notice: Notice = {
+        kind: "error",
+        text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
+      };
+      return c.html(
+        document(
+          <KeysView
+            session={pageSession(session)}
+            keys={keys}
+            notice={notice}
+          />,
+        ),
+        400,
+      );
+    }
+    const created = await gateway.createAppKey(app.data);
+    auditLog.append("operator", "app_key.created", {
+      keyId: created.id,
+      app: created.app,
+    });
+    return c.html(
+      document(<NewKeyView session={pageSession(session)} created={created} />),
+    );
+  });
+
+  app.post("/keys/:id/revoke", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/keys");
+    if (redirect !== null) return redirect;
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id) || !(await gateway.revokeAppKey(id))) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    auditLog.append("operator", "app_key.revoked", { keyId: id });
+    return c.redirect(`/keys?revoked=${id}`, 303);
+  });
+
+  app.get("/prices", async (c) =>
+    c.html(
+      document(
+        <PricesView
+          session={pageSession(signedInSession(c))}
+          priceList={await gateway.priceList()}
+        />,
+      ),
+    ),
+  );
+
+  app.get("/audit", (c) => {
+    const before = Number(c.req.query("before"));
+    return c.html(
+      document(
+        <AuditView
+          session={pageSession(signedInSession(c))}
+          entries={auditLog.entries({
+            limit: 100,
+            ...(Number.isSafeInteger(before) && before > 0 && { before }),
+          })}
+          chain={auditLog.verify()}
+          head={auditLog.head()}
+        />,
+      ),
+    );
+  });
+
+  function securityPage(c: Context<AdminEnv>, notice: Notice | null) {
+    return c.html(
+      document(
+        <SecurityView
+          session={pageSession(signedInSession(c))}
+          passkeys={auth.passkeys()}
+          recoveryCodesLeft={auth.recoveryCodesLeft()}
+          notice={notice}
+        />,
+      ),
+    );
+  }
+
+  app.get("/security", (c) => {
+    const notices: Record<string, Notice> = {
+      recovered: {
+        kind: "info",
+        text: "Connecté avec un code de secours : enregistrez une nouvelle passkey et retirez celle que vous avez perdue.",
+      },
+      added: { kind: "success", text: "Passkey ajoutée." },
+      removed: {
+        kind: "success",
+        text: "Passkey retirée ; les autres sessions sont fermées.",
+      },
+      "not-removed": {
+        kind: "error",
+        text: "Cette passkey n'a pas été retirée (la dernière ne peut pas l'être).",
+      },
+    };
+    const key = Object.keys(notices).find((name) => c.req.query(name));
+    return securityPage(c, key === undefined ? null : (notices[key] ?? null));
+  });
+
+  app.post("/security/passkeys/options", rateLimited, async (c) => {
+    const start = await auth.startAddPasskey(signedInSession(c));
+    if (start === null) return c.json({ error: "recent_check_required" }, 403);
+    return c.json(start);
+  });
+  app.post("/security/passkeys/verify", rateLimited, async (c) => {
+    const body = passkeyFinishSchema.safeParse(
+      await c.req.json().catch(() => null),
+    );
+    const added =
+      body.success &&
+      (await auth.finishAddPasskey(
+        signedInSession(c),
+        body.data.ceremonyId,
+        body.data.response,
+        body.data.name,
+      ));
+    if (!added) return c.json({ error: "refused" }, 400);
+    return c.json({ redirect: "/security?added=1" });
+  });
+
+  app.post("/security/passkeys/:id/remove", (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/security");
+    if (redirect !== null) return redirect;
+    const removed = auth.removePasskey(session, Number(c.req.param("id")));
+    return c.redirect(
+      removed ? "/security?removed=1" : "/security?not-removed=1",
+      303,
+    );
+  });
+
+  app.post("/security/recovery-codes", (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(c, session, "/security");
+    if (redirect !== null) return redirect;
+    const codes = auth.regenerateRecoveryCodes(session);
+    if (codes === null) return c.redirect("/reauth?next=/security", 303);
+    return c.html(
+      document(
+        <RecoveryCodesView session={pageSession(session)} codes={codes} />,
+      ),
+    );
+  });
+
+  app.notFound((c) => {
+    const session = c.get("session");
+    const content = <p>Cette page n'existe pas.</p>;
+    return c.html(
+      document(
+        session === null ? (
+          <BarePage title="Page introuvable">{content}</BarePage>
+        ) : (
+          <Page
+            title="Page introuvable"
+            screen={null}
+            session={pageSession(session)}
+          >
+            {content}
+          </Page>
+        ),
+      ),
+      404,
+    );
+  });
+
+  app.onError((error, c) => {
+    const unavailable = error instanceof GatewayUnavailableError;
+    dependencies.log?.(
+      unavailable
+        ? { level: "error", msg: "gateway unavailable", reason: error.message }
+        : { level: "error", msg: "request failed", reason: error.name },
+    );
+    const title = unavailable ? "Passerelle injoignable" : "Erreur";
+    const content = (
+      <p class="notice notice-error">
+        {unavailable
+          ? "L'admin n'a pas pu lire la passerelle. Vérifiez qu'elle tourne et que son API interne connaît la clé publique de l'admin, puis rechargez la page."
+          : "Une erreur est survenue. Rechargez la page."}
+      </p>
+    );
+    const session = c.get("session") ?? null;
+    if (wantsJson(c)) return c.json({ error: "unavailable" }, 503);
+    return c.html(
+      document(
+        session === null ? (
+          <BarePage title={title}>{content}</BarePage>
+        ) : (
+          <Page title={title} screen={null} session={pageSession(session)}>
+            {content}
+          </Page>
+        ),
+      ),
+      unavailable ? 503 : 500,
+    );
+  });
+
+  return app;
+}
