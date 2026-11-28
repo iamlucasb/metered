@@ -1,0 +1,17 @@
+# Recorded from models.dev (MIT License, Copyright (c) 2025 models.dev),
+# commit fabb3f5de3d6505ada8e3b0ca95e820aa8544201,
+# providers/mistral/models/mistral-embed.toml, trimmed to its cost.
+schema = 2
+type = "embedding"
+name = "Mistral Embed"
+description = "Embedding model for semantic search, retrieval, clustering, and ranking pipelines"
+family = "mistral-embed"
+open_weights = false
+release_date = "2023-12-11"
+
+[cost.text.input]
+price = 0.1
+cache = { read = 0.01 }
+
+[cost.text.output]
+price = 0

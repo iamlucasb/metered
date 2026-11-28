@@ -276,20 +276,77 @@ and follow [the gateway README](../apps/gateway/README.md#price-list):
    snapshots under `aliases`; the model of the path for Gemini).
 2. Copy each price by hand from the provider's official pricing page, in
    USD: per million tokens (`input`, `output`, `cachedInput` or
-   `cacheWrite`), or per page for OCR (`perUnit`). Never from a script or a
-   community list. Check the region and the tier the app really uses (for
-   Vertex AI: the location, and the price band of long prompts).
+   `cacheWrite`), or per page for OCR (`perUnit`); a higher price above a
+   prompt size goes in `tiers`. Check the region and the tier the app
+   really uses, and write the region in `region` (for Vertex AI: the
+   location, `VERTEX_LOCATION`). Later versions can be drafted from
+   models.dev in the admin ([Updating the price list](#updating-the-price-list-mettre-à-jour-la-grille)).
 3. Set `source` to the page and `checkedOn` to the day you read it. Keep
    `toConfirm: true` until an invoice confirms the price.
 4. Give the file a new `version`, write it to `/srv/metered/price-list.json`
-   and redeploy the gateway (the price list is read at start). The
-   `gateway started` line shows the new version.
+   and redeploy the gateway. The gateway keeps every list it receives and
+   prices with the latest: at start, the file's list when its version is
+   new (`price list activated`, `origin: file`), else the one last
+   approved in the admin. A file that reuses a version with other prices
+   stops the gateway. The `gateway started` line shows the version in
+   force.
 
 A call to a model missing from the list is still relayed and recorded
 without a cost, and logged as `price missing`. A call whose usage the
 gateway could not read in full (a success without usage, a call cut before
 its end) is also recorded without a cost, and logged as `usage unknown`
 (ADR 0022).
+
+## Updating the price list (« Mettre à jour la grille »)
+
+The operator's list stays the reference: models.dev only drafts and
+alerts, and nothing changes a price without your approval
+([ADR 0028](adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
+
+1. **Draft.** In « Grille de prix », « Importer un brouillon depuis
+   models.dev »: leave the commit empty for the latest, or paste a full
+   commit hash (40 characters) to pin an older one. Add models the list
+   does not hold yet, one per line, as `provider/model@region` (for example
+   `gemini/<model-id>@eu`). From the server instead:
+
+   ```sh
+   docker exec <admin-container> bun apps/admin/src/prices-cli.ts \
+     --commit <40-character commit> --add gemini/<model-id>@eu
+   ```
+
+   It prints the same differences and records the draft in the admin.
+2. **Read the draft.** Each model shows, field by field, the price in
+   force, models.dev's, yours and the one proposed, with the change in
+   percent: `nouveau`, `modifié`, `absent du catalogue` (the price in force
+   is kept). Notes name what models.dev could not resolve or the list
+   cannot hold (an unknown region, cache storage, web search); a dated
+   change it announces shows with its date.
+3. **Check on the official page.** For every changed price, open the
+   provider's official pricing page. A wrong or doubtful price: « Fixer ce
+   prix moi-même », with the official page, the day you read it and a note.
+   Your price wins over models.dev on this import and every later one; it
+   is listed under « Vos prix » until you remove it. A price per page (OCR)
+   is always yours: models.dev has none. A price taken from models.dev
+   stays « à confirmer » until you have set it yourself.
+4. **Approve.** « Approuver » asks for a passkey check if the last one is
+   older than 15 minutes. The draft becomes version `YYYY-MM-DD.N`, active
+   on the gateway at once (its log: `price list activated`,
+   `origin: internal-api`), and the audit log records it. A draft made
+   before another approval is « périmé »: import again. « Brouillon de mes
+   prix seuls » drafts your prices without reading models.dev.
+5. **The daily check.** Once a day the admin compares the version in force
+   with the latest models.dev commit. A price that differs, or a dated
+   change announced, appears in « À traiter » on the overview and under
+   « Contrôle models.dev », and is mailed to `OPERATOR_EMAIL` when mail is
+   set up and the differences changed. Your own prices are never raised.
+   « Contrôle de la grille impossible »: GitHub could not be read (its
+   limit for anonymous calls, the network); nothing changed, the next
+   check runs within the day, or « Contrôler maintenant ».
+
+The admin reaches `raw.githubusercontent.com` and `api.github.com` over
+https for this, and nothing else of GitHub. The official page, then the
+invoice ([Monthly check](#monthly-check-against-the-invoices)), settle any
+disagreement with models.dev.
 
 ## Switching a consuming app to the gateway
 
@@ -548,8 +605,10 @@ aside (keep it: it holds the audit log) and start over with
   check if the last one is older than 15 minutes.
 - « Consommation » exports the month as `usage:summary` prints it, for the
   monthly check against the invoices.
-- « Grille de prix » shows the price list in force; edit it in the host
-  file, as above.
+- « Grille de prix » shows the version in force on the gateway, the
+  drafts, your own prices and the last models.dev check; see
+  [Updating the price list](#updating-the-price-list-mettre-à-jour-la-grille).
+  Approving a draft asks for a recent passkey check too.
 - `gateway unavailable` in the admin's logs with `status 401`: the gateway
   does not know the admin's public key (`ADMIN_PUBLIC_KEY`), or the two
   halves are not from the same pair.

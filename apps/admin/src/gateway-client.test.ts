@@ -44,6 +44,18 @@ describe("gateway client", () => {
     expect(await client.priceList()).toEqual(FAKE_PRICE_LIST);
   });
 
+  it("activates an approved price list, and says when its version is taken", async () => {
+    const approved = { ...FAKE_PRICE_LIST, version: "example-2030-02" };
+    expect(await client.activatePriceList(approved)).toBe("activated");
+    expect((await client.priceList()).version).toBe("example-2030-02");
+    const other = {
+      ...approved,
+      models: approved.models.map((model) => ({ ...model, toConfirm: true })),
+    };
+    expect(await client.activatePriceList(other)).toBe("conflict");
+    expect(await client.priceList()).toEqual(approved);
+  });
+
   it("reads the monthly summary as text", async () => {
     expect(await client.usageSummary("2030-01")).toBe(FAKE_SUMMARY);
   });

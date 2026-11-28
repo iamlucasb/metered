@@ -16,6 +16,7 @@ import {
   newAppKeyRequestSchema,
   newAppSigningKeyRequestSchema,
   type PriceList,
+  priceListSchema,
   refSearchSchema,
   type SignedRequestVerifier,
   type UsageDay,
@@ -24,6 +25,7 @@ import {
 import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
 import { appKeyLimitsSetLine } from "./key-command";
+import type { PriceLists } from "./price-lists";
 import type { Store } from "./store";
 import { runUsageSummary } from "./usage-summary";
 
@@ -47,7 +49,8 @@ export type InternalApiDependencies = {
     | "recordConsumptionDebits"
     | "replaceCreditBalances"
   >;
-  readonly priceList: PriceList;
+  /** The price list in force; the admin activates the ones it approves. */
+  readonly priceLists: Pick<PriceLists, "active" | "activate">;
   /** Checks the admin's signature on each request (ADR 0015). */
   readonly verifier: SignedRequestVerifier;
   readonly log: (line: LogLine) => void;
@@ -101,7 +104,7 @@ function apiError(
 export function createInternalApi(
   dependencies: InternalApiDependencies,
 ): InternalApi {
-  const { store, priceList, verifier, log } = dependencies;
+  const { store, priceLists, verifier, log } = dependencies;
   const app: InternalApi = new Hono();
   const limit = dependencies.requestsPerMinute ?? 600;
   const now = dependencies.now ?? Date.now;
@@ -271,7 +274,36 @@ export function createInternalApi(
     return c.json<AppKeyLimits>(parsed.data);
   });
 
-  app.get(INTERNAL_API_PATHS.priceList, (c) => c.json<PriceList>(priceList));
+  app.get(INTERNAL_API_PATHS.priceList, (c) =>
+    c.json<PriceList>(priceLists.active()),
+  );
+
+  app.post(INTERNAL_API_PATHS.priceList, (c) => {
+    const parsed = priceListSchema.safeParse(jsonBody(c));
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_price_list",
+        "The price list does not follow the schema.",
+      );
+    }
+    if (priceLists.activate(parsed.data) === "conflict") {
+      return apiError(
+        409,
+        "price_list_version_taken",
+        "The gateway holds this version with other prices.",
+      );
+    }
+    log({
+      level: "info",
+      msg: "price list activated",
+      priceListVersion: parsed.data.version,
+      pricesToConfirm: parsed.data.models.filter((price) => price.toConfirm)
+        .length,
+      origin: "internal-api",
+    });
+    return c.json({ version: parsed.data.version });
+  });
 
   app.get(INTERNAL_API_PATHS.consumptionReports, (c) => {
     const after = Number(c.req.query("after") ?? "0");

@@ -9,6 +9,7 @@ import type {
 } from "@metered/protocol";
 import type { Invoice, WaitingReports } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
+import type { DriftCheck } from "../prices/price-book";
 import { ColumnChart } from "./charts";
 import {
   daysOfMonth,
@@ -135,6 +136,10 @@ function attentionItems(input: {
   toConfirm: number;
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
+  /** The last check of the price list against models.dev, or null. */
+  priceCheck: DriftCheck | null;
+  priceListVersion: string;
+  openDrafts: number;
   today: string;
 }): Attention[] {
   const items: Attention[] = [];
@@ -205,8 +210,65 @@ function attentionItems(input: {
       href: "/prices",
     });
   }
+  items.push(...priceAttention(input));
   const order = { urgent: 0, warn: 1, info: 2 };
   return items.sort((a, b) => order[a.level] - order[b.level]);
+}
+
+/** What the last check against models.dev and the open drafts call for. */
+function priceAttention(input: {
+  priceCheck: DriftCheck | null;
+  priceListVersion: string;
+  openDrafts: number;
+}): Attention[] {
+  const items: Attention[] = [];
+  const check = input.priceCheck;
+  if (check?.outcome === "failed") {
+    items.push({
+      level: "warn",
+      title: "Contrôle de la grille impossible",
+      detail: `models.dev n'a pas pu être lu (${check.reason ?? "inconnu"})`,
+      href: "/prices#check",
+    });
+  }
+  // Findings about another version than the active one are stale.
+  if (
+    check?.outcome === "ok" &&
+    check.activeVersion === input.priceListVersion
+  ) {
+    const differs = check.findings.filter((f) => f.kind === "differs");
+    if (differs.length > 0) {
+      items.push({
+        level: "warn",
+        title: `${formatCount(differs.length)} prix diffèrent de models.dev`,
+        detail: `${new Set(differs.map((f) => f.model)).size} modèle(s) de la grille en service`,
+        href: "/prices#check",
+      });
+    }
+    const announced = new Map<string, { model: string; effectiveOn: string }>();
+    for (const { kind, model, effectiveOn } of check.findings) {
+      if (kind === "upcoming" && effectiveOn !== null) {
+        announced.set(`${model} ${effectiveOn}`, { model, effectiveOn });
+      }
+    }
+    for (const { model, effectiveOn } of announced.values()) {
+      items.push({
+        level: "info",
+        title: `Prix annoncé au ${formatDay(effectiveOn)}`,
+        detail: `${model}, d'après models.dev`,
+        href: "/prices#check",
+      });
+    }
+  }
+  if (input.openDrafts > 0) {
+    items.push({
+      level: "info",
+      title: `${formatCount(input.openDrafts)} brouillon(s) de grille à approuver`,
+      detail: "rien ne change avant votre approbation",
+      href: "/prices#drafts",
+    });
+  }
+  return items;
 }
 
 /** A month of the overview's chart: the operator's margin that month. */
@@ -225,6 +287,8 @@ export function OverviewView(props: {
   trend: readonly MarginMonth[];
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
+  priceCheck: DriftCheck | null;
+  openDrafts: number;
   today: string;
 }) {
   const total = totalOf(props.usage.rows);
@@ -245,6 +309,9 @@ export function OverviewView(props: {
     toConfirm,
     unpaid: props.unpaid,
     waiting: props.waiting,
+    priceCheck: props.priceCheck,
+    priceListVersion: props.priceList.version,
+    openDrafts: props.openDrafts,
     today: props.today,
   });
   const urgent = attention.filter((a) => a.level === "urgent").length;

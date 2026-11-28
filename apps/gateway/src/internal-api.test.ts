@@ -21,6 +21,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LogLine } from "./gateway";
 import { createInternalApi, type InternalApi } from "./internal-api";
+import { openPriceLists, type PriceLists } from "./price-lists";
 import { NO_USAGE, type Usage } from "./pricing";
 import { openStore, type Store, type UsageRecord } from "./store";
 import { TEST_PRICE_LIST } from "./testing/harness";
@@ -37,6 +38,7 @@ let dir: string;
 let store: Store;
 let api: InternalApi;
 let logs: LogLine[];
+let priceLists: PriceLists;
 
 function record(
   at: string,
@@ -65,10 +67,14 @@ function record(
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "metered-internal-"));
   store = openStore(join(dir, "gateway.sqlite"));
+  priceLists = openPriceLists(
+    join(dir, "gateway.sqlite"),
+    TEST_PRICE_LIST,
+  ).priceLists;
   logs = [];
   api = createInternalApi({
     store,
-    priceList: TEST_PRICE_LIST,
+    priceLists,
     verifier: createSignedRequestVerifier(keys.publicKey),
     log: (line) => logs.push(line),
   });
@@ -115,6 +121,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  priceLists.close();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -180,7 +187,7 @@ describe("internal API: rate limit", () => {
     let now = Date.UTC(2030, 0, 15, 12, 0, 0);
     api = createInternalApi({
       store,
-      priceList: TEST_PRICE_LIST,
+      priceLists,
       verifier: createSignedRequestVerifier(keys.publicKey),
       log: (line) => logs.push(line),
       requestsPerMinute: 3,
@@ -547,6 +554,57 @@ describe("internal API: price list", () => {
     expect(priceListSchema.parse(await response.json())).toEqual(
       TEST_PRICE_LIST,
     );
+  });
+
+  const approved = { ...TEST_PRICE_LIST, version: "approved-2" };
+
+  it("activates a list the admin approved, prices with it at once, and logs it", async () => {
+    const response = await call(INTERNAL_API_PATHS.priceList, {
+      method: "POST",
+      body: approved,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ version: "approved-2" });
+    expect(priceLists.pricer.version).toBe("approved-2");
+    const served = await call(INTERNAL_API_PATHS.priceList);
+    expect(priceListSchema.parse(await served.json()).version).toBe(
+      "approved-2",
+    );
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "price list activated",
+        priceListVersion: "approved-2",
+        pricesToConfirm: 5,
+        origin: "internal-api",
+      },
+    ]);
+  });
+
+  it("refuses other prices under a version the gateway holds", async () => {
+    await call(INTERNAL_API_PATHS.priceList, {
+      method: "POST",
+      body: approved,
+    });
+    const changed = {
+      ...approved,
+      models: approved.models.map((model) => ({ ...model, toConfirm: false })),
+    };
+    const response = await call(INTERNAL_API_PATHS.priceList, {
+      method: "POST",
+      body: changed,
+    });
+    expect(response.status).toBe(409);
+    expect(priceLists.active()).toEqual(approved);
+  });
+
+  it("refuses a list that does not follow the schema", async () => {
+    const response = await call(INTERNAL_API_PATHS.priceList, {
+      method: "POST",
+      body: { ...approved, currency: "EUR" },
+    });
+    expect(response.status).toBe(400);
+    expect(priceLists.pricer.version).toBe(TEST_PRICE_LIST.version);
   });
 });
 

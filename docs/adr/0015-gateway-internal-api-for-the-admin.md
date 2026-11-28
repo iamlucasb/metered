@@ -72,3 +72,5 @@ cannot be replayed.
 - Since ADR 0019, the admin also reads the consumption reports, sends back
   their debits and the apps' balances, and registers the apps' signing
   keys through this API.
+- Since ADR 0028, the admin also activates the price list versions the
+  operator approves through this API; the gateway keeps them.

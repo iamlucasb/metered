@@ -1,6 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import {
+  DEV_CATALOG_COMMIT,
+  DEV_CATALOG_FILES,
+} from "../apps/admin/src/testing/dev-catalog";
+import { createFakeModelsDev } from "../apps/admin/src/testing/fake-models-dev";
 import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 
 // `bun run dev`: a local gateway in front of a fake upstream, and the admin
@@ -19,6 +24,7 @@ const ports = {
   internal: port("DEV_INTERNAL_PORT", 4312),
   upstream: port("DEV_UPSTREAM_PORT", 4313),
   smtp: port("DEV_SMTP_PORT", 4314),
+  modelsDev: port("DEV_MODELS_DEV_PORT", 4315),
 };
 const gatewayData = join(root, ".dev/gateway");
 const adminData = join(root, ".dev/admin");
@@ -79,6 +85,13 @@ smtp.onMail = (mail) => {
   );
 };
 
+// The price list's imports and daily check read this, never GitHub.
+const modelsDev = Bun.serve({
+  port: Number(ports.modelsDev),
+  hostname: "127.0.0.1",
+  fetch: createFakeModelsDev(DEV_CATALOG_FILES, DEV_CATALOG_COMMIT).fetch,
+});
+
 const adminEnv = {
   DATA_DIR: adminData,
   PORT: ports.admin,
@@ -91,6 +104,7 @@ const adminEnv = {
   SMTP_SECURITY: "none",
   MAIL_FROM: "metered (dev) <billing@operator.example>",
   OPERATOR_EMAIL: "operator@operator.example",
+  MODELS_DEV_MIRROR_URL: `http://127.0.0.1:${ports.modelsDev}`,
 };
 
 const services = [
@@ -148,6 +162,7 @@ function stop() {
   stopping = true;
   for (const child of children) child.kill("SIGTERM");
   smtp.stop();
+  void modelsDev.stop();
   setTimeout(() => process.exit(0), 500);
 }
 process.on("SIGINT", stop);

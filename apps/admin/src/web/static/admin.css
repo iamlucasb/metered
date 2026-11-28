@@ -538,7 +538,8 @@ label {
 }
 
 input,
-select {
+select,
+textarea {
   font: inherit;
   font-size: 12.5px;
   color: var(--bright);
@@ -552,6 +553,12 @@ select {
 
 input[type="date"] {
   min-width: 0;
+}
+
+textarea {
+  height: auto;
+  min-height: 28px;
+  resize: vertical;
 }
 
 input::placeholder {
@@ -958,6 +965,53 @@ tr[aria-current="true"] td {
 
 tr:target td {
   background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+/* Price list: entries to confirm, the operator's own prices, drafts. */
+
+tr.to-confirm td {
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+
+tr.to-confirm td:first-child {
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+
+.own-mark {
+  margin-left: 4px;
+  font-size: 9px;
+  vertical-align: 1px;
+  color: var(--accent);
+}
+
+tr.group-start td {
+  border-top: 1px solid var(--line-2);
+}
+
+table.diff tr.entry td {
+  background: var(--panel-2);
+  color: var(--bright);
+  border-top: 1px solid var(--line-2);
+}
+
+table.diff td.indent {
+  padding-left: 24px;
+}
+
+table.diff td.strong {
+  color: var(--bright);
+  font-weight: 600;
+}
+
+.actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.panel-body > .notice + .actions-row {
+  margin-top: 8px;
 }
 
 tr.muted td {

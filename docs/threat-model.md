@@ -17,8 +17,9 @@ lists those accepted for a single operator).
   users' work, often personal data. The gateway keeps none of it (ADR 0005).
 - **Usage records**: the basis of what clients are billed. Tampering means
   wrong invoices; their refs are pseudonymous data.
-- **The price list**: the operator's file that turns counters into costs.
-  Tampering means wrong costs on every record priced with it.
+- **The price list**: the operator's file, and the versions the operator
+  approves in the admin, that turn counters into costs. Tampering means
+  wrong costs on every record priced with it.
 - **App keys**: whoever holds one spends through the gateway.
 - **The admin's signing key**: whoever holds it reads usage and creates app
   keys through the gateway's internal API.
@@ -48,6 +49,7 @@ consuming app ──(same network, app key + app's Ed25519 signature)──► g
                                                         ▲
 operator ──(command in the gateway container)──► key:add / key:list / key:revoke / key:limits
 operator's price list file ──(read-only mount)──► gateway, at start
+price list versions (gateway's SQLite, data volume) ◄──(signed internal API, approved draft)── admin
 operator's secret files (host, read-only mount) ──► gateway's provider credentials, at start
 operator's env file (host, root only) ──► gateway's other settings, at start
 usage store ──(backup.sh on the host, age)──► encrypted backups ──► off-host copy
@@ -58,6 +60,7 @@ operator's browser ──(private network, passkey session)──► admin ─�
                  passkeys, sessions, recovery codes, audit log, clients, credit ledger (SQLite, admin data volume)
 admin ──(admin pulls reports, pushes debits and balances: signed internal API)──► gateway
 admin ──(SMTP, STARTTLS or TLS, from its own network)──► mail server ──► clients' billing addresses, operator
+admin ──(https, no redirect, capped)──► raw.githubusercontent.com (models.dev at a pinned commit), api.github.com (its latest commit)
 operator ──(command in the admin container)──► admin:setup (one-time setup token)
 
 CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signed image on GHCR, version tags only ──(pinned digest)──► host
@@ -79,7 +82,7 @@ CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signe
 | **Tampering**              | A compromised app inflates or hides the cost of a copy.            | The cost comes from the provider's own usage counters, priced by the gateway; the app can only say which attempt is billable (ADR 0004). A call whose usage cannot be read in full is recorded at an unknown cost, never 0; queries, headers and options that hide the usage or add an unpriced cost are refused before sending (ADR 0022). |
 | **Tampering**              | A request is altered on its way to the provider.                   | Pass-through without rewriting (ADR 0003); TLS to the providers.                                                                                                                                                                                                                                                                            |
 | **Tampering**              | A crafted Gemini model name redirects the Vertex AI call.          | The model of the path must match a strict pattern; the project, location and host come from the operator's settings only (ADR 0013).                                                                                                                                                                                                        |
-| **Tampering**              | The price list is edited to change costs.                          | Read-only mount, read at start, schema-checked; every record keeps the version it was priced with, so costs can be recomputed (ADR 0011).                                                                                                                                                                                                   |
+| **Tampering**              | The price list is edited to change costs.                          | Read-only mount, read at start, schema-checked; other versions only from the admin's signed requests; a version never takes other prices (409); every record keeps the version it was priced with, so costs can be recomputed (ADR 0011, ADR 0028).                                                                                         |
 | **Repudiation**            | An app disputes a call.                                            | One usage record per call, with app, refs, price list version and status.                                                                                                                                                                                                                                                                   |
 | **Information disclosure** | Prompts or outputs end up in logs, records or error reports.       | No content kept, by construction and by test (ADR 0005). Keys are never logged or echoed. An unexpected error is logged by its kind only. No core dump (compose).                                                                                                                                                                           |
 | **Information disclosure** | Provider credentials leak from the container.                      | Secrets read from files (`*_FILE`, a read-only secrets directory readable by the container's group only), out of `docker inspect` and the process environment (ADR 0025); never in the repository; gitleaks in CI; read-only, non-root container. Startup errors name variables, never values or paths. Rotation every 90 days (runbook).   |
@@ -138,6 +141,17 @@ CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signe
 | **Information disclosure** | The admin is reached from the Internet.                                  | Published on the host's loopback only and served to the tailnet with `tailscale serve`, never a public route (runbook); plain http refused except on localhost.                                                                                       |
 | **Denial of service**      | The admin is down or broken.                                             | The gateway never depends on it (ADR 0001); the key command stays on the gateway's console.                                                                                                                                                           |
 | **Denial of service**      | Large request bodies before sign-in.                                     | Request bodies of 64 KiB at most; memory and process limits (compose).                                                                                                                                                                                |
+
+## Price list from models.dev
+
+| Threat                     | Example                                                           | Controls                                                                                                                                                                                                                                                                                                                        |
+| -------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tampering**              | A wrong or malicious price is merged into models.dev, unreviewed. | Never applied by itself: an import reads one pinned commit and makes a draft, shown field by field; only the operator's approval, after a passkey check younger than 15 minutes, makes a new version; the operator's own prices win; imported prices stay "to confirm"; the official page, then the invoice, settle (ADR 0028). |
+| **Tampering**              | A file is altered on the way, or the admin is sent elsewhere.     | https to two fixed hosts, redirects refused; a mirror only on localhost (`MODELS_DEV_MIRROR_URL`), for development.                                                                                                                                                                                                             |
+| **Elevation of privilege** | A crafted catalog file runs code in the admin.                    | Parsed as TOML data (Bun's parser runs nothing), checked with Zod; a cost the admin does not understand fails the import.                                                                                                                                                                                                       |
+| **Denial of service**      | A huge or endless answer, or GitHub's limit for anonymous calls.  | 256 KiB per file, 10-second timeout; a refused or failed check is an alert ("À traiter"), never a change of prices; the gateway never calls GitHub.                                                                                                                                                                             |
+| **Information disclosure** | What the admin tells GitHub.                                      | The ids of the models in the active list, and the admin's address; no key, no usage, no client.                                                                                                                                                                                                                                 |
+| **Repudiation**            | A price change denied.                                            | Drafts, approvals, discarded drafts and own prices in the hash-chained audit log; the gateway logs each activation with its version and origin (`file` or `internal-api`).                                                                                                                                                      |
 
 ## Consumption and credits
 

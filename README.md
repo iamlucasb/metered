@@ -25,8 +25,12 @@ upgrade it. Each app key carries safety caps and the operations and
 models it may use (ADR 0024).
 
 Phase 2: the admin signs in with passkeys and shows usage, app keys, the
-price list (read-only) and the audit log, reading the gateway through its
-signed internal API. It holds the clients and their credit ledger: a
+price list and the audit log, reading the gateway through its signed
+internal API. The operator's price list stays the reference: the admin
+drafts new versions from [models.dev](https://models.dev) at a pinned
+commit, the operator's own prices win, only the operator's approval
+activates a version, and a daily check alerts on a drift
+([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)). It holds the clients and their credit ledger: a
 consuming app reports each finished copy to the gateway, the admin debits
 it at the client's price and sends the balance back for the app to read.
 See [`apps/admin/README.md`](apps/admin/README.md), and
@@ -147,4 +151,6 @@ its last attempt
 credit ledger in the admin, invoices as references only
 ([ADR 0020](docs/adr/0020-the-admin-holds-the-credit-ledger.md)); reminders
 of unpaid invoices and balance alerts by mail, never a cut-off
-([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md)).
+([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md));
+models.dev as an aid to the price list, never its reference
+([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)).

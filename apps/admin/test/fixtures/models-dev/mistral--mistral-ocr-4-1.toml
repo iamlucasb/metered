@@ -1,0 +1,6 @@
+# Recorded from models.dev (MIT License, Copyright (c) 2025 models.dev),
+# commit fabb3f5de3d6505ada8e3b0ca95e820aa8544201,
+# providers/mistral/models/mistral-ocr-4-1.toml, trimmed to its cost.
+schema = 2
+v2_only = true
+base_model = "mistral/mistral-ocr-4-1"

@@ -187,6 +187,8 @@ export type FakeGateway = {
   reportPageSize: number;
   /** Answers every request with this status instead, while set. */
   failWith: number | null;
+  /** Every price list received, the active one last. */
+  readonly priceLists: PriceList[];
 };
 
 export function createFakeGateway(publicKey: string): FakeGateway {
@@ -208,6 +210,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     balances: null,
     reportPageSize: 500,
     failWith: null,
+    priceLists: [FAKE_PRICE_LIST],
     fetch: async (request) => {
       if (fake.failWith !== null) {
         return new Response("down", { status: fake.failWith });
@@ -276,7 +279,30 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     keys[keys.indexOf(key)] = { ...key, revokedAt: "2030-01-15T10:00:00.000Z" };
     return c.json({ id: key.id, revoked: true });
   });
-  app.get(INTERNAL_API_PATHS.priceList, (c) => c.json(FAKE_PRICE_LIST));
+  app.get(INTERNAL_API_PATHS.priceList, (c) => c.json(fake.priceLists.at(-1)));
+  app.post(INTERNAL_API_PATHS.priceList, async (c) => {
+    const parsed = priceListSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json(
+        { error: { type: "invalid_price_list", message: "" } },
+        400,
+      );
+    }
+    const held = fake.priceLists.find(
+      (list) => list.version === parsed.data.version,
+    );
+    if (
+      held !== undefined &&
+      JSON.stringify(held) !== JSON.stringify(parsed.data)
+    ) {
+      return c.json(
+        { error: { type: "price_list_version_taken", message: "" } },
+        409,
+      );
+    }
+    fake.priceLists.push(parsed.data);
+    return c.json({ version: parsed.data.version });
+  });
   app.get(INTERNAL_API_PATHS.consumptionReports, (c) => {
     const after = Number(c.req.query("after") ?? "0");
     const limit = fake.reportPageSize;

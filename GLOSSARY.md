@@ -138,6 +138,31 @@ The versioned prices per token and per unit for each provider model, used to
 turn a usage record's counters into a cost.
 _Avoid_: Rate card, pricing table
 
+**Price list version**:
+One immutable state of the price list, the one active on the gateway or an
+older one; any change of a price makes a new version.
+_Avoid_: Revision, release
+
+**Price list draft**:
+A proposed next version of the price list, compared with the active one
+field by field, that only the operator's approval activates.
+_Avoid_: Pending list, candidate
+
+**Own price**:
+A price the operator set himself for a model's field, with its official
+page: it wins over models.dev on every import.
+_Avoid_: Override (in the interface), manual price
+
+**models.dev**:
+An open catalog of model prices, read at a pinned commit as an aid to
+drafting the price list and to spot a drift, never as the reference.
+_Avoid_: Price source, reference prices
+
+**Price drift**:
+A price of the active list that differs from models.dev's latest commit,
+or a dated change it announces; an alert, never a change.
+_Avoid_: Price update, sync
+
 **Cost**:
 What a call costs the operator at the provider, computed from the price list,
 in integer micro-units of the price list currency.

@@ -45,7 +45,13 @@ export type GatewayClient = {
   createAppKey(app: string): Promise<NewAppKey>;
   /** False when no active key has this id. */
   revokeAppKey(id: number): Promise<boolean>;
+  /** The price list the gateway prices calls with now. */
   priceList(): Promise<PriceList>;
+  /**
+   * Activates an approved price list on the gateway; `conflict`: the gateway
+   * holds its version with other prices, and kept its list.
+   */
+  activatePriceList(list: PriceList): Promise<"activated" | "conflict">;
   /** The consumption reports after the id `after`, oldest first. */
   consumptionReports(after: number): Promise<ConsumptionReportPage>;
   /** `refused`: debits the gateway already held with another amount. */
@@ -208,6 +214,14 @@ export function createGatewayClient(options: {
         await call("GET", INTERNAL_API_PATHS.priceList),
         priceListSchema,
       );
+    },
+    async activatePriceList(list) {
+      const response = await call("POST", INTERNAL_API_PATHS.priceList, list);
+      if (response.status === 409) return "conflict";
+      if (!response.ok) {
+        throw new GatewayUnavailableError(`status ${response.status}`);
+      }
+      return "activated";
     },
     async consumptionReports(after) {
       return read(

@@ -96,4 +96,66 @@ describe("priceListSchema", () => {
       expect(priceListSchema.safeParse(priceList([wrong])).success).toBe(false);
     },
   );
+
+  it("accepts a list of the first schema unchanged", () => {
+    const parsed = priceListSchema.parse(priceList([textModel, ocrModel]));
+    expect(parsed.models[0]).toEqual(textModel);
+  });
+
+  it("accepts prices above an input size, the region they hold for and batch prices", () => {
+    const tiered = {
+      ...textModel,
+      region: "eu",
+      tiers: [
+        {
+          aboveInputTokens: 200_000,
+          perMillionTokens: { input: 3, cachedInput: 0.3, output: 9 },
+        },
+      ],
+      batch: { perMillionTokens: { input: 0.75, output: 3 } },
+    };
+    expect(priceListSchema.safeParse(priceList([tiered])).success).toBe(true);
+  });
+
+  it("refuses a tier without a token price to start from", () => {
+    const tierOnly = {
+      ...ocrModel,
+      tiers: [
+        { aboveInputTokens: 1000, perMillionTokens: { input: 1, output: 1 } },
+      ],
+    };
+    expect(priceListSchema.safeParse(priceList([tierOnly])).success).toBe(
+      false,
+    );
+  });
+
+  it("refuses two tiers at the same input size", () => {
+    const tier = {
+      aboveInputTokens: 200_000,
+      perMillionTokens: { input: 3, output: 9 },
+    };
+    const twice = { ...textModel, tiers: [tier, tier] };
+    expect(priceListSchema.safeParse(priceList([twice])).success).toBe(false);
+  });
+
+  it.each(["EU", "", "europe west"])("refuses the region %j", (region) => {
+    const wrong = { ...textModel, region };
+    expect(priceListSchema.safeParse(priceList([wrong])).success).toBe(false);
+  });
+
+  it("names the catalog commit a list was imported from", () => {
+    const imported = {
+      ...priceList([textModel]),
+      importedFrom: {
+        catalog: "models.dev",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+      },
+    };
+    expect(priceListSchema.safeParse(imported).success).toBe(true);
+    const shortCommit = {
+      ...imported,
+      importedFrom: { catalog: "models.dev", commit: "0123456" },
+    };
+    expect(priceListSchema.safeParse(shortCommit).success).toBe(false);
+  });
 });

@@ -25,7 +25,11 @@ export const INTERNAL_API_PATHS = {
   revokeAppKey: (id: number) => `/v1/app-keys/${id}/revoke`,
   /** GET: the key's {@link AppKeyLimits}; PUT: new ones, all fields. */
   appKeyLimits: (id: number) => `/v1/app-keys/${id}/limits`,
-  /** GET: the price list the gateway prices calls with. */
+  /**
+   * GET: the price list the gateway prices calls with; POST a
+   * price list: activates it (409 when its version is held with other
+   * prices).
+   */
   priceList: "/v1/price-list",
   /** GET `?after=<id>`: the consumption reports after that id, oldest first. */
   consumptionReports: "/v1/consumption-reports",
