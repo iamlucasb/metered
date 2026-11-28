@@ -169,6 +169,35 @@ describe("internal API: signatures", () => {
   });
 });
 
+describe("internal API: rate limit", () => {
+  it("refuses requests over the limit of the minute, and logs the first refusal only", async () => {
+    let now = Date.UTC(2030, 0, 15, 12, 0, 0);
+    api = createInternalApi({
+      store,
+      priceList: TEST_PRICE_LIST,
+      verifier: createSignedRequestVerifier(keys.publicKey),
+      log: (line) => logs.push(line),
+      requestsPerMinute: 3,
+      now: () => now,
+    });
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      statuses.push((await call(INTERNAL_API_PATHS.priceList)).status);
+    }
+    expect(statuses).toEqual([200, 200, 200, 429, 429]);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "internal request refused",
+        status: 429,
+        reason: "rate limited",
+      },
+    ]);
+    now += 60_000;
+    expect((await call(INTERNAL_API_PATHS.priceList)).status).toBe(200);
+  });
+});
+
 describe("internal API: usage", () => {
   it("lists the months with calls, newest first, with their totals", async () => {
     const response = await call(INTERNAL_API_PATHS.usageMonths);

@@ -107,7 +107,7 @@ describe("loadConfig", () => {
     const { publicKey } = generateRequestSigningKeys();
     expect(
       loadConfig({ ...minimal, ADMIN_PUBLIC_KEY: publicKey }).internalApi,
-    ).toEqual({ port: 8081, adminPublicKey: publicKey });
+    ).toEqual({ port: 8081, host: null, adminPublicKey: publicKey });
     expect(
       loadConfig({
         ...minimal,
@@ -115,6 +115,17 @@ describe("loadConfig", () => {
         INTERNAL_PORT: "9001",
       }).internalApi?.port,
     ).toBe(9001);
+  });
+
+  it("binds the internal API to the address of a host name when asked", () => {
+    const { publicKey } = generateRequestSigningKeys();
+    expect(
+      loadConfig({
+        ...minimal,
+        ADMIN_PUBLIC_KEY: publicKey,
+        INTERNAL_HOST: "metered-gateway-internal",
+      }).internalApi?.host,
+    ).toBe("metered-gateway-internal");
   });
 
   it("refuses an admin public key that is not one, without echoing it", () => {

@@ -32,6 +32,9 @@ export type InternalApiDependencies = {
   /** Checks the admin's signature on each request (ADR 0015). */
   readonly verifier: SignedRequestVerifier;
   readonly log: (line: LogLine) => void;
+  /** Requests a minute, all callers together; default 600. */
+  readonly requestsPerMinute?: number;
+  readonly now?: () => number;
 };
 
 export type InternalApi = Hono<{ Variables: { body: Uint8Array } }>;
@@ -39,7 +42,11 @@ export type InternalApi = Hono<{ Variables: { body: Uint8Array } }>;
 /** The most copies one list returns. */
 const COPY_LIST_LIMIT = 200;
 
-function apiError(status: 400 | 401 | 404, type: string, message: string) {
+function apiError(
+  status: 400 | 401 | 404 | 429,
+  type: string,
+  message: string,
+) {
   return Response.json({ error: { type, message } }, { status });
 }
 
@@ -54,6 +61,28 @@ export function createInternalApi(
 ): InternalApi {
   const { store, priceList, verifier, log } = dependencies;
   const app: InternalApi = new Hono();
+  const limit = dependencies.requestsPerMinute ?? 600;
+  const now = dependencies.now ?? Date.now;
+  // One fixed window of a minute for every caller: the admin is the only
+  // legitimate one, and its pages make a few requests each.
+  let window = { start: now(), count: 0 };
+
+  app.use(async (_c, next) => {
+    if (now() - window.start >= 60_000) window = { start: now(), count: 0 };
+    window.count += 1;
+    if (window.count > limit) {
+      if (window.count === limit + 1) {
+        log({
+          level: "warn",
+          msg: "internal request refused",
+          status: 429,
+          reason: "rate limited",
+        });
+      }
+      return apiError(429, "rate_limited", "Too many requests.");
+    }
+    await next();
+  });
 
   app.use(async (c, next) => {
     const check = await verifier.verify(c.req.raw);

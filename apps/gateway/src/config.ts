@@ -51,6 +51,11 @@ const envSchema = z.object({
   VERTEX_BASE_URL: optional(z.url({ protocol: /^https?$/ })),
   /** The internal API's port, for the admin alone (ADR 0015). */
   INTERNAL_PORT: positiveInt(8081),
+  /**
+   * The internal API's address, or a host name resolved at start (the
+   * gateway's alias on the admin's network); absent: every address.
+   */
+  INTERNAL_HOST: optional(z.string().regex(/^[A-Za-z0-9.:_-]{1,253}$/)),
   /** The admin's Ed25519 public key; absent: no internal API. */
   ADMIN_PUBLIC_KEY: optional(z.string()),
 });
@@ -77,6 +82,7 @@ export type Config = {
   /** Served only when the admin's public key is set (ADR 0015). */
   readonly internalApi: {
     readonly port: number;
+    readonly host: string | null;
     readonly adminPublicKey: string;
   } | null;
 };
@@ -176,7 +182,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     internalApi:
       e.ADMIN_PUBLIC_KEY === undefined
         ? null
-        : { port: e.INTERNAL_PORT, adminPublicKey: e.ADMIN_PUBLIC_KEY },
+        : {
+            port: e.INTERNAL_PORT,
+            host: e.INTERNAL_HOST ?? null,
+            adminPublicKey: e.ADMIN_PUBLIC_KEY,
+          },
   };
   if (
     config.openai === null &&

@@ -45,21 +45,36 @@ const server = Bun.serve({
   maxRequestBodySize: config.maxBodyBytes + 1024 * 1024,
 });
 
-// The admin's API, on a port of its own (ADR 0015).
-const internalServer =
-  config.internalApi === null
-    ? null
-    : Bun.serve({
-        port: config.internalApi.port,
-        fetch: createInternalApi({
-          store,
-          priceList,
-          verifier: createSignedRequestVerifier(
-            config.internalApi.adminPublicKey,
-          ),
-          log,
-        }).fetch,
-      });
+// The admin's API, on a port of its own (ADR 0015). If it cannot start
+// (an address that does not resolve, a port taken), the gateway logs it and
+// relays anyway: the admin never stops the calls (ADR 0001).
+function serveInternalApi() {
+  if (config.internalApi === null) return null;
+  try {
+    return Bun.serve({
+      port: config.internalApi.port,
+      ...(config.internalApi.host !== null && {
+        hostname: config.internalApi.host,
+      }),
+      fetch: createInternalApi({
+        store,
+        priceList,
+        verifier: createSignedRequestVerifier(
+          config.internalApi.adminPublicKey,
+        ),
+        log,
+      }).fetch,
+    });
+  } catch (error) {
+    log({
+      level: "error",
+      msg: "internal API not started",
+      reason: error instanceof Error ? error.message : "unknown",
+    });
+    return null;
+  }
+}
+const internalServer = serveInternalApi();
 
 log({
   level: "info",

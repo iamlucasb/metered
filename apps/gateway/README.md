@@ -62,6 +62,7 @@ or invalid setting, naming the variable, never its value.
 | `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                        |
 | `ADMIN_PUBLIC_KEY`             |                             | The admin's Ed25519 public key; enables the internal API.         |
 | `INTERNAL_PORT`                | `8081`                      | The internal API's port, for the admin alone.                     |
+| `INTERNAL_HOST`                | every address               | The internal API's address, or a host name resolved at start.     |
 
 At least one provider must be configured. The service account needs the
 Vertex AI User role (`aiplatform.endpoints.predict`) on the project.
@@ -114,8 +115,11 @@ API the gateway serves on `INTERNAL_PORT`, only when `ADMIN_PUBLIC_KEY` is
 set ([ADR 0015](../../docs/adr/0015-gateway-internal-api-for-the-admin.md)).
 Every request must carry the admin's Ed25519 signature (HTTP Message
 Signatures, valid 60 seconds, each nonce once); anything else gets `401`.
-Reach that port only from a network shared with the admin; never publish
-it.
+It answers at most 600 requests a minute, all callers together (`429`
+beyond). Reach that port only from a network shared with the admin; never
+publish it. `INTERNAL_HOST` set to the gateway's alias on that network
+binds the port to that network alone. If the internal API cannot start,
+the gateway logs `internal API not started` and relays anyway.
 
 | Path                               | What                                                        |
 | ---------------------------------- | ----------------------------------------------------------- |
@@ -164,7 +168,8 @@ published port.
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
 of its usage record), `call refused` lines (status and reason), and
 `price missing`, `provider unreachable`, `provider stream cut`,
-`usage record not written` and `internal request refused` lines. They
+`usage record not written`, `internal request refused` and
+`internal API not started` lines. They
 never hold a body, a prompt, an output or a key.
 
 ## If the gateway is down
