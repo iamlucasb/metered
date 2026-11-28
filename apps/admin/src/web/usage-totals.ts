@@ -4,6 +4,7 @@ import type { AppModelUsage, Provider } from "@metered/protocol";
 export type UsageTotals = {
   readonly calls: number;
   readonly callsWithoutPrice: number;
+  readonly callsWithUnknownUsage: number;
   readonly failedCalls: number;
   readonly costMicroUsd: number;
   readonly inputTokens: number;
@@ -14,6 +15,7 @@ export type UsageTotals = {
 const EMPTY: UsageTotals = {
   calls: 0,
   callsWithoutPrice: 0,
+  callsWithUnknownUsage: 0,
   failedCalls: 0,
   costMicroUsd: 0,
   inputTokens: 0,
@@ -25,6 +27,8 @@ function add(total: UsageTotals, row: AppModelUsage): UsageTotals {
   return {
     calls: total.calls + row.calls,
     callsWithoutPrice: total.callsWithoutPrice + row.callsWithoutPrice,
+    callsWithUnknownUsage:
+      total.callsWithUnknownUsage + row.callsWithUnknownUsage,
     failedCalls: total.failedCalls + row.failedCalls,
     costMicroUsd: total.costMicroUsd + row.costMicroUsd,
     inputTokens: total.inputTokens + row.usage.inputTokens,

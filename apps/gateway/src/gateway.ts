@@ -4,7 +4,11 @@ import type { Config } from "./config";
 import { NO_USAGE, type Pricer } from "./pricing";
 import type { CallOutcome, Store, UsageRecord } from "./store";
 import { createUpstream, type Upstream, type UpstreamCall } from "./upstream";
-import { createUsageReader, type UsageReader } from "./usage-reader";
+import {
+  createUsageReader,
+  type UsageReader,
+  type UsageReading,
+} from "./usage-reader";
 
 /**
  * One log line: metadata only (ADR 0005). Never a body, a prompt, an
@@ -116,6 +120,23 @@ async function readBody(
     }
     chunks.push(value);
   }
+}
+
+/**
+ * Whether the provider may have billed a call whose usage the gateway did
+ * not read in full: a success without usage, or a call cut before its end
+ * (by the app, the timeout or the provider) once the provider had it. An
+ * error response without usage cost nothing; a call the provider never
+ * received either.
+ */
+function isUsageUnknown(
+  status: number,
+  outcome: CallOutcome,
+  reading: UsageReading,
+): boolean {
+  const succeeded = status >= 200 && status < 300;
+  if (outcome === "completed") return succeeded && !reading.found;
+  return succeeded || outcome === "aborted" || outcome === "timeout";
 }
 
 /** Errors carry no content; only their kind and code are logged. */
@@ -334,7 +355,10 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       found: false,
     };
     const provider: Provider = ended.call.provider;
-    const costMicroUsd = pricer.costOf(provider, reading.model, reading.usage);
+    const usageUnknown = isUsageUnknown(ended.status, ended.outcome, reading);
+    const costMicroUsd = usageUnknown
+      ? null
+      : pricer.costOf(provider, reading.model, reading.usage);
     const record: UsageRecord = {
       at: new Date().toISOString(),
       app: ended.app,
@@ -348,6 +372,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       outcome: ended.outcome,
       durationMs: ended.durationMs,
       usage: reading.usage,
+      usageUnknown,
       costMicroUsd,
       priceListVersion: pricer.version,
     };
@@ -369,6 +394,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       cacheWriteTokens: record.usage.cacheWriteTokens,
       outputTokens: record.usage.outputTokens,
       units: record.usage.units,
+      usageUnknown,
       costMicroUsd: record.costMicroUsd,
       priceListVersion: record.priceListVersion,
     };
@@ -385,7 +411,17 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       });
     }
     log({ level: "info", msg: "call", ...fields, recorded: written });
-    if (costMicroUsd === null) {
+    if (usageUnknown) {
+      log({
+        level: "warn",
+        msg: "usage unknown",
+        provider,
+        operation: record.operation,
+        model: record.model,
+        status: record.status,
+        outcome: record.outcome,
+      });
+    } else if (costMicroUsd === null) {
       log({
         level: "warn",
         msg: "price missing",

@@ -58,8 +58,13 @@ const callTotalsShape = {
   calls: count,
   /** Calls recorded without a cost: their model had no price. */
   callsWithoutPrice: count,
+  /**
+   * Calls recorded without a cost: the provider may have billed them, but
+   * their usage could not be read (none in a success, or a response cut).
+   */
+  callsWithUnknownUsage: count,
   failedCalls: count,
-  /** The cost of the priced calls. */
+  /** The cost of the priced calls with known usage. */
   costMicroUsd: microUsd,
 };
 

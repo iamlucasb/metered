@@ -44,6 +44,12 @@ export type UsageRecord = {
   readonly outcome: CallOutcome;
   readonly durationMs: number;
   readonly usage: Usage;
+  /**
+   * The provider may have billed the call, but the gateway could not read
+   * all of its usage: a success without usage, or a response cut before its
+   * end. Its cost is unknown (null), never 0; its counters are what was read.
+   */
+  readonly usageUnknown: boolean;
   readonly costMicroUsd: number | null;
   readonly priceListVersion: string;
 };
@@ -55,6 +61,8 @@ export type ModelUsageTotal = {
   readonly calls: number;
   /** Calls recorded without a cost: their model had no price. */
   readonly callsWithoutPrice: number;
+  /** Calls recorded without a cost: their usage could not be read. */
+  readonly callsWithUnknownUsage: number;
   readonly usage: Usage;
   /** The cost of the priced calls, in integer micro-dollars. */
   readonly costMicroUsd: number;
@@ -133,7 +141,8 @@ CREATE TABLE IF NOT EXISTS usage_records (
   output_tokens INTEGER NOT NULL,
   units INTEGER NOT NULL,
   cost_micro_usd INTEGER,
-  price_list_version TEXT NOT NULL
+  price_list_version TEXT NOT NULL,
+  usage_unknown INTEGER NOT NULL DEFAULT 0 CHECK (usage_unknown IN (0, 1))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS usage_records_by_attempt
   ON usage_records (copy_ref, attempt_ref);
@@ -142,13 +151,15 @@ CREATE INDEX IF NOT EXISTS usage_records_by_time ON usage_records (at);
 
 /** The totals every usage view shows; a failed call is not a completed 2xx or 3xx. */
 const CALL_TOTALS = `COUNT(*) AS calls,
-  SUM(cost_micro_usd IS NULL) AS calls_without_price,
+  SUM(cost_micro_usd IS NULL AND usage_unknown = 0) AS calls_without_price,
+  SUM(usage_unknown) AS calls_with_unknown_usage,
   SUM(outcome <> 'completed' OR status >= 400) AS failed_calls,
   COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd`;
 
 type CallTotalsRow = {
   calls: number;
   calls_without_price: number;
+  calls_with_unknown_usage: number;
   failed_calls: number;
   cost_micro_usd: number;
 };
@@ -157,6 +168,7 @@ function callTotals(row: CallTotalsRow) {
   return {
     calls: row.calls,
     callsWithoutPrice: row.calls_without_price,
+    callsWithUnknownUsage: row.calls_with_unknown_usage,
     failedCalls: row.failed_calls,
     costMicroUsd: row.cost_micro_usd,
   };
@@ -181,7 +193,21 @@ type UsageRow = {
   units: number;
   cost_micro_usd: number | null;
   price_list_version: string;
+  usage_unknown: number;
 };
+
+/** A file written before `usage_unknown` existed gets the column, at 0. */
+function addUsageUnknownColumn(db: Database): void {
+  db.transaction(() => {
+    const columns = db
+      .query<{ name: string }, []>("PRAGMA table_info(usage_records)")
+      .all();
+    if (columns.some((column) => column.name === "usage_unknown")) return;
+    db.run(
+      "ALTER TABLE usage_records ADD COLUMN usage_unknown INTEGER NOT NULL DEFAULT 0 CHECK (usage_unknown IN (0, 1))",
+    );
+  }).immediate();
+}
 
 export function openStore(path: string): Store {
   const db = new Database(path, { create: true, strict: true });
@@ -189,6 +215,7 @@ export function openStore(path: string): Store {
   db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA busy_timeout = 5000");
   db.run(SCHEMA);
+  addUsageUnknownColumn(db);
 
   const insertKey = db.query<{ id: number }, [string, Uint8Array, string]>(
     "INSERT INTO app_keys (app, key_hash, created_at) VALUES (?, ?, ?) RETURNING id",
@@ -201,11 +228,11 @@ export function openStore(path: string): Store {
     `INSERT INTO usage_records (at, app, key_id, copy_ref, attempt_ref, provider,
        operation, model, status, outcome, duration_ms, input_tokens,
        cached_input_tokens, cache_write_tokens, output_tokens, units,
-       cost_micro_usd, price_list_version)
+       usage_unknown, cost_micro_usd, price_list_version)
      VALUES ($at, $app, $key_id, $copy_ref, $attempt_ref, $provider,
        $operation, $model, $status, $outcome, $duration_ms, $input_tokens,
        $cached_input_tokens, $cache_write_tokens, $output_tokens, $units,
-       $cost_micro_usd, $price_list_version)`,
+       $usage_unknown, $cost_micro_usd, $price_list_version)`,
   );
 
   return {
@@ -271,6 +298,7 @@ export function openStore(path: string): Store {
         cache_write_tokens: record.usage.cacheWriteTokens,
         output_tokens: record.usage.outputTokens,
         units: record.usage.units,
+        usage_unknown: record.usageUnknown ? 1 : 0,
         cost_micro_usd: record.costMicroUsd,
         price_list_version: record.priceListVersion,
       });
@@ -298,6 +326,7 @@ export function openStore(path: string): Store {
             outputTokens: row.output_tokens,
             units: row.units,
           },
+          usageUnknown: row.usage_unknown === 1,
           costMicroUsd: row.cost_micro_usd,
           priceListVersion: row.price_list_version,
         }));
@@ -310,6 +339,7 @@ export function openStore(path: string): Store {
             model: string | null;
             calls: number;
             calls_without_price: number;
+            calls_with_unknown_usage: number;
             input_tokens: number;
             cached_input_tokens: number;
             cache_write_tokens: number;
@@ -320,7 +350,9 @@ export function openStore(path: string): Store {
           [string]
         >(
           `SELECT provider, model, COUNT(*) AS calls,
-             SUM(cost_micro_usd IS NULL) AS calls_without_price,
+             SUM(cost_micro_usd IS NULL AND usage_unknown = 0)
+               AS calls_without_price,
+             SUM(usage_unknown) AS calls_with_unknown_usage,
              SUM(input_tokens) AS input_tokens,
              SUM(cached_input_tokens) AS cached_input_tokens,
              SUM(cache_write_tokens) AS cache_write_tokens,
@@ -336,6 +368,7 @@ export function openStore(path: string): Store {
           model: row.model,
           calls: row.calls,
           callsWithoutPrice: row.calls_without_price,
+          callsWithUnknownUsage: row.calls_with_unknown_usage,
           usage: {
             inputTokens: row.input_tokens,
             cachedInputTokens: row.cached_input_tokens,

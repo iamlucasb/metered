@@ -605,6 +605,89 @@ describe("limits", () => {
   });
 });
 
+describe("unknown usage", () => {
+  const sse = { "content-type": "text/event-stream" };
+
+  it("records a success without readable usage at an unknown cost, never 0, and says so", async () => {
+    gateway.provider.respond = () =>
+      new Response(JSON.stringify({ model: "example-openai-text-model" }), {
+        headers: { "content-type": "application/json" },
+      });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      status: 200,
+      outcome: "completed",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "usage unknown",
+      provider: "openai",
+      operation: "responses",
+      model: "example-openai-text-model",
+      status: 200,
+      outcome: "completed",
+    });
+  });
+
+  it("records a stream the app cut before its usage at an unknown cost", async () => {
+    const stream = fixture("openai-responses-stream.sse");
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, { size: 40, delayMs: 50, headers: sse });
+    const app = new AbortController();
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      signal: app.signal,
+    });
+    await response.body?.getReader().read();
+    app.abort();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      outcome: "aborted",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+  });
+
+  it("records a Gemini stream cut after a partial usage at an unknown cost", async () => {
+    const stream = fixture("gemini-stream.sse");
+    gateway.stop();
+    gateway = startGateway({ env: { UPSTREAM_TIMEOUT_MS: "300" } });
+    gateway.provider.respond = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            controller.enqueue(stream.subarray(0, stream.byteLength - 20));
+            // Never ends: the gateway's timeout cuts it.
+            await new Promise(() => {});
+          },
+        }),
+        { headers: sse },
+      );
+    const response = await gateway.post(
+      "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent?alt=sse",
+      { auth: "goog", headers: REFS },
+    );
+    await expect(response.text()).rejects.toThrow();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      outcome: "timeout",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+  });
+
+  it("keeps an error response without usage at no cost", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("openai-error-rate-limit.json", 429);
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ usageUnknown: false, costMicroUsd: 0 });
+  });
+});
+
 describe("usage records and logs", () => {
   it("records a model missing from the price list without a cost, and says so", async () => {
     gateway.provider.respond = () =>

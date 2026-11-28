@@ -309,7 +309,7 @@ describe("admin: signing in", () => {
 });
 
 describe("admin: overview and usage", () => {
-  it("shows this month's calls, cost per provider, calls without price and failed calls", async () => {
+  it("shows this month's calls, cost per provider, calls without price, with unknown usage and failed calls", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain("Vue d&#39;ensemble");
@@ -318,6 +318,9 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("12,3457");
     expect(page).toContain("Gemini (Vertex AI)");
     expect(page).toMatch(/Appels sans prix<\/span><span class="stat-value">3</);
+    expect(page).toMatch(
+      /Appels à usage inconnu<\/span><span class="stat-value">2</,
+    );
     expect(page).toMatch(/Appels en échec<\/span><span class="stat-value">3</);
   });
 

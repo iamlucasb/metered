@@ -91,6 +91,11 @@ export function OverviewView(props: {
           flag={total.callsWithoutPrice > 0}
         />
         <Stat
+          label="Appels à usage inconnu"
+          value={formatCount(total.callsWithUnknownUsage)}
+          flag={total.callsWithUnknownUsage > 0}
+        />
+        <Stat
           label="Appels en échec"
           value={formatCount(total.failedCalls)}
           flag={total.failedCalls > 0}
@@ -146,6 +151,8 @@ export function OverviewView(props: {
         {props.usage.priceListVersions.length > 0 &&
           `Versions utilisées ce mois-ci : ${props.usage.priceListVersions.join(", ")}.`}{" "}
         Un appel sans prix est compté sans coût : son modèle manque à la grille.
+        Un appel à usage inconnu aussi : le fournisseur a pu le facturer, mais
+        sa réponse ne disait pas son usage ou a été coupée avant la fin.
       </p>
       <p>
         <a href={`/usage?month=${props.month}`}>Détail de la consommation</a>
