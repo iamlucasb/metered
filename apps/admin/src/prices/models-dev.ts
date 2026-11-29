@@ -152,7 +152,8 @@ const modelFileSchema = z.looseObject({ cost: costSchema.optional() });
 const NOTES = {
   noPrice: "Le catalogue ne donne aucun prix.",
   notTokens: "Le catalogue ne donne pas de prix par token pour le texte.",
-  region: "La région change le prix : précisez celle de la route.",
+  region:
+    "Le prix varie selon la région d'appel, que la grille n'indique pas pour ce modèle : le prix hors région est retenu. Pour celui de votre région, importez le modèle sous la forme fournisseur/modèle@région, par exemple @eu.",
   condition:
     "Une règle de prix dépend d'un critère que la passerelle ignore : non appliquée.",
   storage:

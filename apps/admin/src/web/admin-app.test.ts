@@ -878,8 +878,7 @@ describe("admin: price list from models.dev", () => {
   const OWN_PRICE = {
     provider: "mistral",
     model: "mistral-ocr-4-1",
-    field: "page",
-    price: "0,005",
+    "price.page": "0,005",
     aboveInputTokens: "",
     source: "https://provider.example/mistral-pricing",
     checkedOn: "2030-01-14",
@@ -1025,15 +1024,59 @@ describe("admin: price list from models.dev", () => {
     await browser.page("/prices/own");
     await browser.form("/prices/own", {
       ...OWN_PRICE,
+      "price.page": "",
       provider: "openai",
       model: "gpt-6-luna",
-      field: "input",
       aboveInputTokens: "272000",
-      price: "0.2",
+      "tier.input": "0.2",
     });
     expect(prices.ownPrices()).toMatchObject([
       { field: "tiers.272000.input", microUsd: 200_000 },
     ]);
+  });
+
+  it("fixes several prices of a model at once", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices/own");
+    const response = await browser.form("/prices/own", {
+      ...OWN_PRICE,
+      "price.page": "",
+      provider: "openai",
+      model: "gpt-6-luna",
+      "price.input": "1,25",
+      "price.cachedInput": "",
+      "price.output": "10",
+    });
+    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(
+      prices.ownPrices().map(({ field, microUsd }) => [field, microUsd]),
+    ).toEqual([
+      ["input", 1_250_000],
+      ["output", 10_000_000],
+    ]);
+  });
+
+  it("says an open draft lacks the prices fixed since, and imports it again with them", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    await browser.form("/prices/import", {
+      commit: RECORDED_COMMIT,
+      added: "",
+    });
+    await browser.page("/prices/own");
+    await browser.form("/prices/own", OWN_PRICE);
+    const notice = await browser.page("/prices?ok=own-price");
+    expect(notice).toContain("Le brouillon n° 1 ne contient pas ce prix");
+    expect(notice).toContain('action="/prices/drafts/1/reimport"');
+    expect(await browser.page("/prices/drafts/1")).toContain(
+      "ne contient pas vos derniers prix",
+    );
+    const again = await browser.form("/prices/drafts/1/reimport");
+    expect(again.headers.get("location")).toBe("/prices/drafts/2");
+    expect(prices.draft(1)?.status).toBe("discarded");
+    const draft = prices.draft(2);
+    expect(draft?.commit).toBe(RECORDED_COMMIT);
+    expect(draft !== null && prices.lacksOwnPrices(draft)).toBe(false);
   });
 
   it("refuses an own price that is not one, and keeps nothing", async () => {

@@ -19,6 +19,7 @@ import {
   type ModelsDevSource,
 } from "./models-dev";
 import {
+  missingPrices,
   PRICE_FIELD,
   type PriceField,
   type PriceFields,
@@ -81,7 +82,12 @@ export type DraftEntry = {
   }[];
   /** Its prices do not make an entry (no input or output): left out. */
   readonly incomplete: boolean;
+  /** What an incomplete entry lacks, in French; empty otherwise. */
+  readonly missing: readonly string[];
 };
+
+/** An entry as the draft keeps it: what it lacks is derived when read. */
+type StoredDraftEntry = Omit<DraftEntry, "missing">;
 
 export type DraftStatus = "draft" | "approved" | "discarded";
 
@@ -155,6 +161,11 @@ export type PriceBook = {
   ): Promise<PriceDraft>;
   /** Drafts the active list with the operator's prices only. */
   draftFromOwnPrices(actor?: AuditActor): Promise<PriceDraft>;
+  /**
+   * The draft does not hold the operator's own prices as they are now: one
+   * was set, changed or removed since it was made.
+   */
+  lacksOwnPrices(draft: PriceDraft): boolean;
   /** Newest first. */
   drafts(): PriceDraft[];
   draft(id: number): PriceDraft | null;
@@ -301,7 +312,18 @@ const draftOf = (row: DraftRow): PriceDraft => ({
   baseVersion: row.base_version,
   status: row.status,
   approvedVersion: row.approved_version,
-  entries: JSON.parse(row.entries),
+  entries: (JSON.parse(row.entries) as StoredDraftEntry[]).map((entry) => ({
+    ...entry,
+    missing: entry.incomplete
+      ? missingPrices(
+          new Map(
+            entry.fields.flatMap((field) =>
+              field.proposed === null ? [] : [[field.field, field.proposed]],
+            ),
+          ),
+        )
+      : [],
+  })),
   list: JSON.parse(row.list),
 });
 
@@ -399,7 +421,7 @@ export function createPriceBook(dependencies: {
     active: ModelPrice | null;
     catalog: CatalogPrice | null | "not_read";
     ownPrices: readonly OwnPrice[];
-  }): { entry: DraftEntry; price: ModelPrice | null } {
+  }): { entry: StoredDraftEntry; price: ModelPrice | null } {
     const { active, ownPrices } = input;
     const activeFields: PriceFields =
       active === null ? new Map() : priceFieldsOf(active);
@@ -547,7 +569,7 @@ export function createPriceBook(dependencies: {
       }
     }
 
-    const entries: DraftEntry[] = [];
+    const entries: StoredDraftEntry[] = [];
     const models: ModelPrice[] = [];
     const day = today();
     for (const target of targets.values()) {
@@ -712,6 +734,29 @@ export function createPriceBook(dependencies: {
         checkedOn: parsed.checkedOn,
       });
       return ownPriceOf(row);
+    },
+
+    lacksOwnPrices(draft) {
+      const held = new Map<string, number>();
+      for (const entry of draft.entries) {
+        for (const field of entry.fields) {
+          if (field.own !== null) {
+            held.set(
+              `${keyOf(entry.provider, entry.model)}\n${field.field}`,
+              field.own,
+            );
+          }
+        }
+      }
+      const current = listOwnPrices.all().map(ownPriceOf);
+      return (
+        current.length !== held.size ||
+        current.some(
+          (own) =>
+            held.get(`${keyOf(own.provider, own.model)}\n${own.field}`) !==
+            own.microUsd,
+        )
+      );
     },
 
     removeOwnPrice(id, actor = "operator") {

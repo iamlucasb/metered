@@ -117,6 +117,36 @@ export function pricePartsOf(fields: PriceFields): PriceParts | null {
   };
 }
 
+/**
+ * What a model's prices lack to make an entry, in French, such as
+ * `le prix de sortie`; empty when they make one.
+ */
+export function missingPrices(fields: PriceFields): string[] {
+  if (pricePartsOf(fields) !== null) return [];
+  if (fields.size === 0) {
+    return ["tout prix : entrée et sortie par token, ou un prix par page"];
+  }
+  const missing: string[] = [];
+  const lacks = (prefix: string, after: string) => {
+    if (!fields.has(`${prefix}input`)) missing.push(`le prix d'entrée${after}`);
+    if (!fields.has(`${prefix}output`))
+      missing.push(`le prix de sortie${after}`);
+  };
+  lacks("", "");
+  const sizes = new Set(
+    [...fields.keys()]
+      .map((field) => /^tiers\.(\d+)\./.exec(field)?.[1])
+      .filter((size) => size !== undefined),
+  );
+  for (const size of sizes) {
+    lacks(
+      `tiers.${size}.`,
+      ` au-delà de ${Number(size).toLocaleString("fr-FR")} tokens`,
+    );
+  }
+  return missing;
+}
+
 const TOKEN_LABELS: Record<TokenField, string> = {
   input: "entrée",
   cachedInput: "entrée en cache",

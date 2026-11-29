@@ -219,9 +219,36 @@ describe("price book: drafts from models.dev", () => {
     });
     const draft = await book.draftFromOwnPrices();
     expect(entryOf(draft.entries, "half-priced-model").incomplete).toBe(true);
+    expect(entryOf(draft.entries, "half-priced-model").missing).toEqual([
+      "le prix de sortie",
+    ]);
     expect(draft.list.models.some((m) => m.model === "half-priced-model")).toBe(
       false,
     );
+  });
+
+  it("tells a draft made before the operator's latest prices, which it lacks", async () => {
+    book.setOwnPrice({
+      provider: "mistral",
+      model: "mistral-ocr-5",
+      field: "page",
+      microUsd: 5_000,
+      ...OPERATOR_PRICE,
+    });
+    const draft = await book.draftFromOwnPrices();
+    expect(book.lacksOwnPrices(draft)).toBe(false);
+    book.setOwnPrice({
+      provider: "mistral",
+      model: "mistral-ocr-5",
+      field: "page",
+      microUsd: 6_000,
+      ...OPERATOR_PRICE,
+    });
+    expect(book.lacksOwnPrices(draft)).toBe(true);
+    const [own] = book.ownPrices();
+    book.removeOwnPrice(own?.id ?? 0);
+    expect(book.lacksOwnPrices(draft)).toBe(true);
+    expect(book.lacksOwnPrices(await book.draftFromOwnPrices())).toBe(false);
   });
 
   it("fails whole when the catalog cannot be read, and drafts nothing", async () => {

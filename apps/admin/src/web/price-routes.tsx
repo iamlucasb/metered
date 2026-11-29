@@ -12,6 +12,8 @@ import { parseDecimal } from "./format";
 import type { Notice } from "./layout";
 import {
   DraftView,
+  OWN_PRICE_FIELDS,
+  OWN_TIER_FIELDS,
   type OwnPriceForm,
   OwnPriceView,
   PricesView,
@@ -27,7 +29,7 @@ export type PriceRouteTools = Pick<
 const NOTICES: Record<string, Notice> = {
   "own-price": {
     kind: "success",
-    text: "Prix fixé : il entrera dans la grille au prochain brouillon approuvé.",
+    text: "Prix fixé. Il entre dans la grille par un nouveau brouillon, une fois approuvé.",
   },
   "own-price-removed": {
     kind: "success",
@@ -76,8 +78,6 @@ function noticeOf(c: Context<AdminEnv>): Notice | null {
   return key === undefined ? null : (NOTICES[key] ?? null);
 }
 
-const TOKEN_FIELD = /^(?:input|cachedInput|cacheWrite|output)$/;
-
 /** The form as typed, every field a string. */
 function ownPriceForm(fields: Record<string, unknown>): OwnPriceForm {
   const text = (name: string) => {
@@ -87,13 +87,30 @@ function ownPriceForm(fields: Record<string, unknown>): OwnPriceForm {
   return {
     provider: text("provider"),
     model: text("model"),
-    field: text("field"),
+    prices: Object.fromEntries(
+      OWN_PRICE_FIELDS.map(([field]) => [field, text(`price.${field}`)]),
+    ),
     aboveInputTokens: text("aboveInputTokens"),
-    price: text("price"),
+    tier: Object.fromEntries(
+      OWN_TIER_FIELDS.map(([field]) => [field, text(`tier.${field}`)]),
+    ),
     source: text("source"),
     checkedOn: text("checkedOn"),
     note: text("note"),
+    focus: "",
   };
+}
+
+/** The prices typed, as fields and USD text: the base ones, then the tier's. */
+function typedPrices(form: OwnPriceForm): [string, string][] {
+  const base = Object.entries(form.prices).filter(([, price]) => price !== "");
+  const tier = Object.entries(form.tier)
+    .filter(([, price]) => price !== "")
+    .map(([field, price]): [string, string] => [
+      `tiers.${form.aboveInputTokens}.${field}`,
+      price,
+    ]);
+  return [...base, ...tier];
 }
 
 /** The price list screen: the active version, drafts, own prices, checks. */
@@ -108,19 +125,37 @@ export function addPriceRoutes(
   const { prices, gateway } = dependencies;
   const today = () => new Date(tools.now()).toISOString().slice(0, 10);
 
-  app.get("/prices", async (c) =>
-    tools.render(
+  app.get("/prices", async (c) => {
+    const priceList = await gateway.priceList();
+    const open = prices
+      .drafts()
+      .filter(
+        (draft) =>
+          draft.status === "draft" && draft.baseVersion === priceList.version,
+      );
+    const lacking = new Set(
+      open.filter((draft) => prices.lacksOwnPrices(draft)).map((d) => d.id),
+    );
+    let notice = noticeOf(c);
+    if (c.req.query("ok") === "own-price" && lacking.size > 0) {
+      notice = {
+        kind: "success",
+        text: `Prix fixé. ${[...lacking].map((id) => `Le brouillon n° ${id} ne contient pas ce prix`).join(" ; ")} : réimportez-le dans « Brouillons », puis approuvez le nouveau.`,
+      };
+    }
+    return tools.render(
       c,
       <PricesView
         session={tools.pageSession(c)}
-        priceList={await gateway.priceList()}
+        priceList={priceList}
         ownPrices={prices.ownPrices()}
         drafts={prices.drafts()}
+        lackingOwnPrices={lacking}
         check={prices.lastCheck()}
-        notice={noticeOf(c)}
+        notice={notice}
       />,
-    ),
-  );
+    );
+  });
 
   app.post("/prices/import", async (c) => {
     const { commit: commitField, added: addedField } = await c.req.parseBody();
@@ -167,6 +202,7 @@ export function addPriceRoutes(
         session={tools.pageSession(c)}
         draft={draft}
         activeVersion={active.version}
+        lacksOwnPrices={prices.lacksOwnPrices(draft)}
         notice={noticeOf(c)}
       />,
     );
@@ -204,13 +240,14 @@ export function addPriceRoutes(
             ? provider
             : "openai",
           model: (c.req.query("model") ?? "").slice(0, 128),
-          field: (c.req.query("field") ?? "input").replace(/^tiers\.\d+\./, ""),
+          prices: {},
           aboveInputTokens:
             /^tiers\.(\d+)\./.exec(c.req.query("field") ?? "")?.[1] ?? "",
-          price: "",
+          tier: {},
           source: "",
           checkedOn: today(),
           note: "",
+          focus: (c.req.query("field") ?? "input").slice(0, 40),
         }}
         error={null}
       />,
@@ -219,36 +256,72 @@ export function addPriceRoutes(
 
   app.post("/prices/own", async (c) => {
     const form = ownPriceForm(await c.req.parseBody());
-    const above = form.aboveInputTokens;
-    const tierOk = above === "" || /^[1-9]\d{0,9}$/.test(above);
-    const field = above === "" ? form.field : `tiers.${above}.${form.field}`;
-    const microUsd = parseDecimal(form.price, 6);
-    const parsed = ownPriceInputSchema.safeParse({
-      provider: form.provider,
-      model: form.model,
-      field,
-      microUsd,
-      source: form.source,
-      checkedOn: form.checkedOn,
-      note: form.note,
-    });
-    if (
-      !parsed.success ||
-      !tierOk ||
-      (above !== "" && !TOKEN_FIELD.test(form.field))
-    ) {
+    const typed = typedPrices(form);
+    const tierOk =
+      Object.values(form.tier).every((price) => price === "") ||
+      /^[1-9]\d{0,9}$/.test(form.aboveInputTokens);
+    const parsed = typed.map(([field, price]) =>
+      ownPriceInputSchema.safeParse({
+        provider: form.provider,
+        model: form.model,
+        field,
+        microUsd: parseDecimal(price, 6),
+        source: form.source,
+        checkedOn: form.checkedOn,
+        note: form.note,
+      }),
+    );
+    const valid = parsed.flatMap((result) =>
+      result.success ? [result.data] : [],
+    );
+    if (typed.length === 0 || !tierOk || valid.length !== typed.length) {
       return tools.render(
         c,
         <OwnPriceView
           session={tools.pageSession(c)}
           form={form}
-          error="Vérifiez le modèle, le prix (USD, six décimales au plus), la page officielle (https), la date, et qu'un palier ne porte que sur un prix par token."
+          error={
+            typed.length === 0
+              ? "Indiquez au moins un prix."
+              : "Vérifiez le modèle, les prix (USD, six décimales au plus), la taille d'entrée du palier, la page officielle (https) et la date."
+          }
         />,
         400,
       );
     }
-    prices.setOwnPrice(parsed.data);
+    for (const price of valid) prices.setOwnPrice(price);
     return c.redirect("/prices?ok=own-price", 303);
+  });
+
+  app.post("/prices/drafts/:id/reimport", async (c) => {
+    const draft = prices.draft(Number(c.req.param("id")));
+    if (draft === null || draft.status !== "draft") {
+      return c.redirect("/prices?error=not-open", 303);
+    }
+    const active = await gateway.priceList();
+    // The models the draft added to the active list, with their region.
+    const added = draft.entries
+      .filter(
+        (entry) =>
+          !active.models.some(
+            (model) =>
+              model.provider === entry.provider && model.model === entry.model,
+          ),
+      )
+      .map(({ provider, model, region }) => ({ provider, model, region }));
+    try {
+      const fresh =
+        draft.commit === null
+          ? await prices.draftFromOwnPrices()
+          : await prices.importDraft({ commit: draft.commit, added });
+      prices.discard(draft.id);
+      return c.redirect(`/prices/drafts/${fresh.id}`, 303);
+    } catch (error) {
+      if (error instanceof CatalogUnavailableError) {
+        return c.redirect("/prices?error=catalog", 303);
+      }
+      throw error;
+    }
   });
 
   app.post("/prices/own/:id/remove", (c) => {
