@@ -13,6 +13,8 @@ import { migrate } from "../admin-database";
 import type { AuditActor, AuditLog } from "../audit-log";
 import type { Mailer } from "../billing/mailer";
 import type { GatewayClient } from "../gateway-client";
+import { formatCountOf, formatDay } from "../web/format";
+import { PROVIDER_LABELS } from "../web/usage-totals";
 import {
   type CatalogPrice,
   CatalogUnavailableError,
@@ -683,18 +685,27 @@ export function createPriceBook(dependencies: {
       return;
     }
     const differs = check.findings.filter((f) => f.kind === "differs");
-    const lines = check.findings.map(
-      (f) =>
-        `- ${f.provider} ${f.model}, ${priceFieldLabel(f.field)} : ${usd(f.active)} dans la grille, ${usd(f.catalog)} dans models.dev${f.effectiveOn === null ? "" : ` à partir du ${f.effectiveOn}`}`,
-    );
+    const upcoming = check.findings.filter((f) => f.kind === "upcoming");
+    const line = (f: DriftFinding) =>
+      `- ${PROVIDER_LABELS[f.provider]} ${f.model}, ${priceFieldLabel(f.field)} : ${usd(f.active)} dans la grille, ${usd(f.catalog)} dans models.dev${f.effectiveOn === null ? "" : ` à partir du ${formatDay(f.effectiveOn)}`}`;
+    const counts = [
+      differs.length > 0 &&
+        `${formatCountOf(differs.length, "écart", "écarts")} avec models.dev`,
+      upcoming.length > 0 &&
+        `${formatCountOf(upcoming.length, "prix annoncé", "prix annoncés")}`,
+    ].filter((count) => count !== false);
     try {
       await mailer.send({
         to: mailer.operatorEmail,
-        subject: `Grille de prix : ${differs.length} écart(s) avec models.dev`,
+        subject: `Grille de prix : ${counts.join(", ")}`,
         text: [
           `Le contrôle quotidien a comparé la grille en service (${check.activeVersion}) avec models.dev au commit ${check.commit}.`,
-          "",
-          ...lines,
+          ...(differs.length > 0
+            ? ["", "Prix qui diffèrent aujourd'hui :", ...differs.map(line)]
+            : []),
+          ...(upcoming.length > 0
+            ? ["", "Prix annoncés par models.dev :", ...upcoming.map(line)]
+            : []),
           "",
           "Rien n'a changé : la grille en service reste la référence. Vérifiez chaque prix sur la page officielle du fournisseur, puis importez un brouillon ou fixez le prix vous-même dans « Grille de prix ».",
         ].join("\n"),

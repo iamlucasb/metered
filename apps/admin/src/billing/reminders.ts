@@ -90,7 +90,16 @@ type QueuedRow = {
   cancelled_cents: number;
 };
 
-function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
+/** The end of every mail to a client: the operator's name, when it is set. */
+function closing(signature: string | null): string[] {
+  return signature === null ? ["Cordialement,"] : ["Cordialement,", signature];
+}
+
+function mailOf(
+  row: QueuedRow,
+  nowMs: number,
+  signature: string | null,
+): Omit<OutgoingMail, "cc"> {
   const to = row.billing_email;
   if (row.kind === "low_balance" || row.kind === "zero_balance") {
     const balance = row.balance_hundredths ?? 0;
@@ -111,7 +120,7 @@ function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
         "",
         "Pour le recharger, répondez à ce message : une nouvelle facture de crédits vous sera adressée.",
         "",
-        "Cordialement,",
+        ...closing(signature),
       ].join("\n"),
     };
   }
@@ -132,7 +141,7 @@ function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
       "",
       "Si le paiement est en cours, merci de ne pas tenir compte de ce message.",
       "",
-      "Cordialement,",
+      ...closing(signature),
     ].join("\n"),
   };
 }
@@ -144,6 +153,8 @@ export function createReminders(dependencies: {
   /** Null: no SMTP server set; reminders wait in the queue. */
   readonly mailer: Mailer | null;
   readonly log: (line: ReminderLogLine) => void;
+  /** The operator's name that signs the mails; none when it returns null. */
+  readonly signature?: () => string | null;
   readonly now?: () => number;
 }): Reminders {
   const { db, auditLog, mailer, log } = dependencies;
@@ -229,7 +240,7 @@ export function createReminders(dependencies: {
       for (const row of queued.all()) {
         try {
           await mailer.send({
-            ...mailOf(row, now()),
+            ...mailOf(row, now(), dependencies.signature?.() ?? null),
             cc: mailer.operatorEmail,
           });
         } catch (error) {

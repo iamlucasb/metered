@@ -500,6 +500,7 @@ const ACTION_LABELS: Record<string, string> = {
   "reminder.sent": "Relance envoyée",
   "reminder.withdrawn": "Relance retirée (facture payée ou annulée)",
   "mail.test_sent": "Mail de test envoyé",
+  "settings.operator_name_set": "Nom de l'opérateur réglé",
   "statement.exported": "Export d'un relevé client",
   "price_list.drafted": "Brouillon de grille de prix créé",
   "price_list.approved": "Grille de prix approuvée (nouvelle version active)",

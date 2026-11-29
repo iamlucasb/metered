@@ -1482,6 +1482,8 @@ export function SettingsView(props: {
   rates: readonly ExchangeRate[];
   mailer: string | null;
   operatorEmail: string | null;
+  /** The name that signs the mails to clients; null when not set. */
+  operatorName: string | null;
   notice?: Notice | null;
 }) {
   const { session } = props;
@@ -1546,6 +1548,35 @@ export function SettingsView(props: {
               />
             </label>
             <button type="submit">Nouveau taux</button>
+          </ActionForm>
+        </Panel>
+
+        <Panel title="Opérateur">
+          <p class="panel-note hint">
+            Votre nom ou celui de votre structure signe les relances et les
+            alertes envoyées aux clients, après « Cordialement, ».
+          </p>
+          {props.operatorName === null && (
+            <p class="notice notice-warn">
+              Aucun nom : les mails aux clients finissent sans signature.
+            </p>
+          )}
+          <ActionForm
+            action="/settings/operator"
+            csrfToken={session.csrfToken}
+            needsRecentCheck
+            class="inline panel-body"
+          >
+            <label class="wide">
+              Nom qui signe les mails
+              <input
+                name="operatorName"
+                maxlength={120}
+                value={props.operatorName ?? ""}
+                placeholder="Exemple Conseil"
+              />
+            </label>
+            <button type="submit">Enregistrer</button>
           </ActionForm>
         </Panel>
 

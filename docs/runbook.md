@@ -634,8 +634,8 @@ references.
 1. **Mail.** Put the SMTP settings in `admin.env` (`SMTP_HOST`,
    `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
    `OPERATOR_EMAIL`; see `apps/admin/.env.example`) and redeploy. In
-   « Réglages », send a test mail. Without them, reminders wait in the
-   queue.
+   « Réglages », set the name that signs the mails to clients, and send a
+   test mail. Without them, reminders wait in the queue.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
    copies reported from then on; change it when you decide to, the history
    stays.

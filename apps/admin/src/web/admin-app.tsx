@@ -15,6 +15,7 @@ import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { OperatorSettings } from "../operator-settings";
 import type { PriceBook } from "../prices/price-book";
 import type { AdminEnv } from "./admin-env";
 import {
@@ -57,6 +58,8 @@ export type AdminAppDependencies = {
   readonly prices: PriceBook;
   /** What the operator marked seen under « À traiter ». */
   readonly acknowledgements: Acknowledgements;
+  /** The operator's name that signs the mails. */
+  readonly operatorSettings: OperatorSettings;
   /** The origin the operator opens; every change must come from it. */
   readonly origin: string;
   readonly now?: () => number;
@@ -897,7 +900,12 @@ export function createAdminApp(
   };
   addBillingRoutes(
     app,
-    { billing: dependencies.billing, gateway, auditLog },
+    {
+      billing: dependencies.billing,
+      gateway,
+      auditLog,
+      operatorSettings: dependencies.operatorSettings,
+    },
     routeTools,
   );
   addPriceRoutes(app, { prices: dependencies.prices, gateway }, routeTools);

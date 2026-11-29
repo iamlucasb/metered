@@ -444,8 +444,12 @@ describe("price book: drift check", () => {
     expect(mails).toHaveLength(1);
     expect(mails[0]?.to).toBe("operator@operator.example");
     expect(mails[0]?.subject).toBe(
-      "Grille de prix : 8 écart(s) avec models.dev",
+      "Grille de prix : 8 écarts avec models.dev, 3 prix annoncés",
     );
+    const text = mails[0]?.text ?? "";
+    expect(text).toContain("Gemini (Vertex AI) gemini-3.8-flash");
+    expect(text).toContain("à partir du 01/01/2027");
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/);
     now += DAY;
     await book.checkDrift();
     expect(mails).toHaveLength(1);

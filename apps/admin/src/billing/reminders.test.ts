@@ -43,6 +43,7 @@ function setUp(mailer: "smtp" | "none" = "smtp") {
             operatorEmail: "operator@operator.example",
           }),
     log: (line) => logs.push(line),
+    signature: () => "Exemple Conseil",
     now: () => now,
   });
   ledger = createLedger({
@@ -106,6 +107,7 @@ describe("invoice reminders", () => {
     ]);
     expect(mail?.data).toMatch(/^Cc: operator@operator\.example$/m);
     const text = textOf(mail?.data ?? "");
+    expect(text.trimEnd()).toMatch(/Cordialement,\r?\nExemple Conseil$/);
     expect(text).toContain("INV-2030-0001");
     expect(text).toContain("10/01/2030");
     expect(text).toContain("12,00\u00a0€");

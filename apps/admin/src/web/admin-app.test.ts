@@ -15,6 +15,10 @@ import { type Clients, createClients } from "../billing/clients";
 import { createLedger, type Ledger } from "../billing/ledger";
 import { createReminders, type Reminders } from "../billing/reminders";
 import { createGatewayClient } from "../gateway-client";
+import {
+  createOperatorSettings,
+  type OperatorSettings,
+} from "../operator-settings";
 import { createModelsDevSource } from "../prices/models-dev";
 import { createPriceBook, type PriceBook } from "../prices/price-book";
 import {
@@ -55,6 +59,7 @@ let reminders: Reminders;
 let syncs: number;
 let catalog: FakeModelsDev;
 let prices: PriceBook;
+let operatorSettings: OperatorSettings;
 
 beforeEach(() => {
   logs = [];
@@ -95,8 +100,10 @@ beforeEach(() => {
     mailer: null,
     now: () => now,
   });
+  operatorSettings = createOperatorSettings({ db, auditLog, now: () => now });
   app = createAdminApp({
     auth,
+    operatorSettings,
     auditLog,
     prices,
     acknowledgements: createAcknowledgements({ db, auditLog, now: () => now }),
@@ -1576,6 +1583,26 @@ describe("admin: settings", () => {
     expect(invalid.headers.get("location")).toBe(
       "/settings?error=invalid-rate",
     );
+  });
+
+  it("sets the operator's name that signs the mails to clients, journaled", async () => {
+    const browser = await signedInBrowser();
+    expect(await browser.page("/settings")).toContain(
+      "les mails aux clients finissent sans signature",
+    );
+    const response = await browser.form("/settings/operator", {
+      operatorName: "  Exemple Conseil ",
+    });
+    expect(response.headers.get("location")).toBe("/settings?ok=operator-set");
+    expect(operatorSettings.operatorName()).toBe("Exemple Conseil");
+    expect(await browser.page("/settings")).toContain(
+      'value="Exemple Conseil"',
+    );
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "settings.operator_name_set",
+      details: { name: "Exemple Conseil" },
+    });
   });
 
   it("says when no SMTP server is set", async () => {

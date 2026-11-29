@@ -11,6 +11,7 @@ import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
 import type { Reminders } from "../billing/reminders";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { OperatorSettings } from "../operator-settings";
 import type { AdminEnv } from "./admin-env";
 import {
   ClientsView,
@@ -148,6 +149,14 @@ const NOTICES: Record<string, Notice> = {
     text: "Le taux doit être positif, six décimales au plus.",
   },
   "mail-sent": { kind: "success", text: "Mail de test envoyé." },
+  "operator-set": {
+    kind: "success",
+    text: "Nom de l'opérateur enregistré : il signe les prochains mails.",
+  },
+  "invalid-operator": {
+    kind: "error",
+    text: "Le nom tient en 120 caractères au plus.",
+  },
   "mail-failed": {
     kind: "error",
     text: "Le mail de test n'est pas parti : voir les journaux de l'admin.",
@@ -223,10 +232,11 @@ export function addBillingRoutes(
     readonly billing: Billing;
     readonly gateway: GatewayClient;
     readonly auditLog: AuditLog;
+    readonly operatorSettings: OperatorSettings;
   },
   tools: BillingRouteTools,
 ): void {
-  const { billing, gateway, auditLog } = dependencies;
+  const { billing, gateway, auditLog, operatorSettings } = dependencies;
   const { clients, ledger, reminders } = billing;
 
   /** The month of the query, or this month. */
@@ -757,6 +767,7 @@ export function addBillingRoutes(
         rates={clients.exchangeRates()}
         mailer={mailer?.description ?? null}
         operatorEmail={mailer?.operatorEmail ?? null}
+        operatorName={operatorSettings.operatorName()}
         notice={noticeOf(c)}
       />,
     );
@@ -774,6 +785,19 @@ export function addBillingRoutes(
     clients.setExchangeRate(parsed.data.rate);
     billing.syncSoon();
     return c.redirect("/settings?ok=rate-set", 303);
+  });
+
+  routes.post("/settings/operator", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({ operatorName: text(120) })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/settings?error=invalid-operator", 303);
+    }
+    operatorSettings.setOperatorName(parsed.data.operatorName);
+    return c.redirect("/settings?ok=operator-set", 303);
   });
 
   routes.post("/settings/test-mail", async (c) => {
