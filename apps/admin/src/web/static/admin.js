@@ -6,6 +6,13 @@
 
 const ERROR_TEXT = "La vérification a échoué ou a été annulée. Réessayez.";
 
+/** What went wrong, in words, by the error each step throws. */
+const ERROR_TEXTS = {
+  rate_limited: "Trop de tentatives. Réessayez dans une minute.",
+  setup_token:
+    "Ce jeton de mise en service n'est pas valable, ou il a expiré : relancez la commande pour en obtenir un nouveau.",
+};
+
 function bytesOf(base64url) {
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
@@ -116,13 +123,14 @@ async function recentCheck() {
   document.body.dataset.recent = "yes";
 }
 
+function errorBox(container) {
+  return container.querySelector('[data-role="error"]');
+}
+
 function showError(container, error) {
-  const box = container.querySelector('[data-role="error"]');
+  const box = errorBox(container);
   if (!box) return;
-  box.textContent =
-    error && error.message === "rate_limited"
-      ? "Trop de tentatives. Réessayez dans une minute."
-      : ERROR_TEXT;
+  box.textContent = (error && ERROR_TEXTS[error.message]) || ERROR_TEXT;
   box.hidden = false;
 }
 
@@ -133,6 +141,8 @@ function busy(container, on) {
 }
 
 async function run(container, task) {
+  const box = errorBox(container);
+  if (box) box.hidden = true;
   busy(container, true);
   try {
     await task();
@@ -146,8 +156,11 @@ async function run(container, task) {
 const handlers = {
   async setup(form) {
     const data = new FormData(form);
+    // The first step only checks the token: its refusal is the token's.
     const start = await postJSON("/setup/options", {
       setupToken: String(data.get("setupToken") || "").trim(),
+    }).catch((error) => {
+      throw error.message === "refused" ? new Error("setup_token") : error;
     });
     const response = await createPasskey(start.options);
     const done = await postJSON("/setup/verify", {

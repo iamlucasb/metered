@@ -905,14 +905,41 @@ async function operatorSetup(files: Files, browser: Browser): Promise<Admin> {
     "a new admin sends the operator to « Première mise en service »",
     (await browser.evaluate<string>("location.pathname")) === "/setup",
   );
-  await browser.evaluate(`(() => {
+  const shown = (selector: string) =>
+    browser.evaluate<boolean>(
+      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); return element !== null && getComputedStyle(element).display !== "none"; })()`,
+    );
+  check(
+    "the recovery codes are not shown before the passkey is enrolled",
+    !(await shown('[data-role="recovery-codes"]')),
+  );
+  const submitSetup = (setupToken: string) =>
+    browser.evaluate(`(() => {
     const form = document.querySelector('form[data-action="setup"]');
-    form.querySelector('[name="setupToken"]').value = ${JSON.stringify(token)};
+    form.querySelector('[name="setupToken"]').value = ${JSON.stringify(setupToken)};
     form.querySelector('[name="passkeyName"]').value = "Virtual authenticator";
     form.requestSubmit();
   })()`);
+  await submitSetup("A".repeat(43));
+  await browser.waitFor(
+    `!document.querySelector('form[data-action="setup"] [data-role="error"]').hidden`,
+  );
+  check(
+    "a wrong setup token is named as the token, not the passkey",
+    (
+      await browser.evaluate<string>(
+        `document.querySelector('form[data-action="setup"] [data-role="error"]').textContent`,
+      )
+    ).includes("jeton"),
+  );
+  await submitSetup(token);
   await browser.waitFor(
     `document.querySelectorAll('[data-role="codes"] li').length > 0`,
+  );
+  check(
+    "once the passkey is enrolled, the codes show and the earlier error is gone",
+    (await shown('[data-role="recovery-codes"]')) &&
+      !(await shown('form[data-action="setup"] [data-role="error"]')),
   );
   const codes = await browser.evaluate<string[]>(
     `[...document.querySelectorAll('[data-role="codes"] li')].map((li) => li.textContent.trim())`,

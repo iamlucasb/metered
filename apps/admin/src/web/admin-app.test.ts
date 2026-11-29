@@ -361,6 +361,18 @@ describe("admin: signing in", () => {
     ).toBe("/sign-in");
   });
 
+  it("shows the recovery codes only once the passkey is enrolled, and says where the setup token comes from", async () => {
+    const page = await new Browser().page("/setup");
+    expect(page).toMatch(/<section data-role="recovery-codes" hidden=""/);
+    expect(page).toContain("docker exec");
+    expect(page).toContain("bun run dev");
+    const css = await (await new Browser().request("/static/admin.css")).text();
+    // Whatever display a class gives it, an element the page hides stays hidden.
+    expect(css).toMatch(
+      /\[hidden\]\s*\{(\s*\/\*[^*]*\*\/)?\s*display:\s*none\s*!important;?\s*\}/,
+    );
+  });
+
   it("refuses a wrong setup token with the same answer as any refusal", async () => {
     auth.issueSetupToken();
     const response = await new Browser().request("/setup/options", {
