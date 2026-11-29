@@ -28,7 +28,7 @@ import {
   shortMonthLabel,
 } from "./format";
 import { ActionForm, Page, type PageSession, Panel } from "./layout";
-import { capReached } from "./operation-views";
+import { capReached, spentUsd } from "./operation-views";
 import { PROVIDER_LABELS, totalOf, totalsBy } from "./usage-totals";
 
 function Usd(props: { microUsd: number }) {
@@ -219,7 +219,7 @@ function attentionItems(input: {
     items.push({
       level: "urgent",
       title: `${key.app} : plafond de ${day ? "24 h" : "30 jours"} atteint`,
-      detail: `clé n° ${key.id}, ses appels sont refusés (429) : ${formatUsdShort(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
+      detail: `clé n° ${key.id}, ses appels sont refusés (429) : ${spentUsd(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
       href: `/keys/${key.id}/limits`,
     });
   }

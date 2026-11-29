@@ -243,6 +243,10 @@ export function capReached(listing: AppKeyListing): "24h" | "30d" | null {
   return null;
 }
 
+/** A spend in dollars, to the cent, without trailing zeros: `2,18`, `20`. */
+export const spentUsd = (microUsd: number) =>
+  formatUsdShort(Math.round(microUsd / 10_000) * 10_000);
+
 /** A key's caps and spend, its reserved cost and what it may call. */
 function KeyLimitsSummary(props: { listing: AppKeyListing }) {
   const { limits, spend } = props.listing;
@@ -251,11 +255,11 @@ function KeyLimitsSummary(props: { listing: AppKeyListing }) {
   return (
     <>
       <span class="detail">
-        24 h : {formatUsdShort(spend.lastDayMicroUsd)} USD sur{" "}
+        24 h : {spentUsd(spend.lastDayMicroUsd)} USD sur{" "}
         {formatUsdShort(limits.safetyCapPerDayMicroUsd)} USD
       </span>
       <span class="detail">
-        30 jours : {formatUsdShort(spend.last30DaysMicroUsd)} USD sur{" "}
+        30 jours : {spentUsd(spend.last30DaysMicroUsd)} USD sur{" "}
         {formatUsdShort(limits.safetyCapPer30DaysMicroUsd)} USD
       </span>
       {reached !== null && (

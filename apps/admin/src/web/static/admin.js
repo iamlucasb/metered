@@ -274,6 +274,20 @@ document.addEventListener("change", (event) => {
   }
 });
 
+// On a phone, the sidebar folds into a menu that this button opens.
+
+document.addEventListener("click", (event) => {
+  const toggle =
+    event.target instanceof Element
+      ? event.target.closest("[data-menu-toggle]")
+      : null;
+  if (!toggle) return;
+  const open = toggle.getAttribute("aria-expanded") !== "true";
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  toggle.textContent = open ? "Fermer" : "Menu";
+  document.body.dataset.menu = open ? "open" : "closed";
+});
+
 // Theme: Auto follows the system; Clair and Sombre are kept in localStorage.
 
 const THEME_KEY = "metered-theme";

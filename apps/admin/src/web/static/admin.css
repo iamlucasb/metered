@@ -649,7 +649,12 @@ label.checkbox {
 
 label.checkbox input {
   min-width: 0;
+  width: auto;
   height: auto;
+}
+
+label.checkbox.wide {
+  flex-basis: 100%;
 }
 
 /* Chips and notices. */
@@ -1104,7 +1109,7 @@ td.hash-cell {
 
 .alerts li {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) auto;
+  grid-template-columns: 66px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: baseline;
   padding: 6px 12px;
@@ -1662,5 +1667,160 @@ details.card[open] {
   th,
   td {
     padding: 4px 7px;
+  }
+}
+
+/* The brand and, on a phone, the button that opens the menu. */
+
+.side-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.side-menu {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+button.menu-toggle {
+  display: none;
+}
+
+/* A phone: the sidebar folds into a menu at the top, tables scroll sideways. */
+
+@media (max-width: 720px) {
+  body.console {
+    display: block;
+    background: var(--bg);
+  }
+
+  .side {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: auto;
+    max-height: 100vh;
+    padding: 6px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .side-top .brand {
+    padding: 4px 4px;
+  }
+
+  button.menu-toggle {
+    display: inline-flex;
+  }
+
+  .side-menu {
+    display: none;
+    padding: 6px 0 4px;
+  }
+
+  body[data-menu="open"] .side-menu {
+    display: flex;
+  }
+
+  .side nav a kbd,
+  .search kbd {
+    display: none;
+  }
+
+  .side-foot {
+    margin-top: 10px;
+  }
+
+  .bar {
+    position: static;
+    padding: 6px 12px;
+  }
+
+  .path {
+    flex-wrap: wrap;
+  }
+
+  .path h1 {
+    white-space: normal;
+  }
+
+  .kpi-label,
+  .kpi .kpi-sub {
+    white-space: normal;
+  }
+
+  /* A column of text keeps a readable width: the table scrolls instead. */
+  td.wrap {
+    min-width: 20rem;
+  }
+
+  .bar-right,
+  .tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .content {
+    padding: 12px 10px;
+  }
+
+  .kpis,
+  .kpis-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi,
+  .kpi:nth-child(4) {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .kpi:nth-child(odd) {
+    border-right: 1px solid var(--line);
+  }
+
+  .kpi .kpi-value {
+    font-size: 17px;
+  }
+
+  .panel > header {
+    flex-wrap: wrap;
+  }
+
+  .alerts li {
+    grid-template-columns: 66px minmax(0, 1fr);
+  }
+
+  .codes {
+    grid-template-columns: max-content;
+    grid-template-rows: none;
+    grid-auto-flow: row;
+  }
+
+  .alerts li .alert-seen {
+    grid-column: 2;
+  }
+
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  label.wide {
+    min-width: 0;
+  }
+
+  form.inline > label {
+    flex: 1 1 100%;
+  }
+
+  .bare-box {
+    padding: 18px 16px;
   }
 }

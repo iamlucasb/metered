@@ -258,6 +258,17 @@ describe("admin: security of every response", () => {
     }
   });
 
+  it("folds the sidebar into a menu on a phone: a button opens it", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/");
+    expect(page).toMatch(
+      /<button type="button" class="menu-toggle" aria-expanded="false" aria-controls="side-menu" data-menu-toggle="true">Menu<\/button>/,
+    );
+    expect(page).toContain('<div class="side-menu" id="side-menu">');
+    const css = await (await browser.request("/static/admin.css")).text();
+    expect(css).toMatch(/@media \(max-width: 720px\)/);
+  });
+
   it("sends the session cookie HttpOnly, Secure, SameSite=Strict, host-only", async () => {
     const browser = new Browser();
     const token = auth.issueSetupToken();

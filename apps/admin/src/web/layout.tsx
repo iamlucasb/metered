@@ -181,91 +181,112 @@ function Sidebar(props: {
   const groups = [...new Set(SCREENS.map((screen) => screen.group))];
   return (
     <aside class="side">
-      <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">
-          ▍
-        </span>
-        metered <span class="env">admin</span>
-      </a>
-      <button type="button" class="search" data-palette-open>
-        Rechercher… <kbd>⌘K</kbd>
-      </button>
-      <nav aria-label="Écrans">
-        {groups.map((group) => (
-          <>
-            <p class="side-group">{group}</p>
-            {SCREENS.filter((screen) => screen.group === group).map(
-              (screen) => (
-                <>
-                  <a
-                    href={screen.href}
-                    data-go={screen.go}
-                    aria-current={
-                      screen.key === props.screen && props.clientId === null
-                        ? "page"
-                        : undefined
-                    }
-                  >
-                    {screen.label} <kbd>g {screen.go}</kbd>
-                  </a>
-                  {screen.key === "clients" &&
-                    props.session.clients.map((client) => (
-                      <a
-                        class="side-client"
-                        href={`/clients/${client.id}`}
-                        aria-current={
-                          client.id === props.clientId ? "page" : undefined
-                        }
-                      >
-                        <StateDot state={client.state} />
-                        <span class="side-client-name">{client.name}</span>
-                        <span
-                          class={
-                            client.balanceHundredths < 0 ? "num neg" : "num"
+      <div class="side-top">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            ▍
+          </span>
+          metered <span class="env">admin</span>
+        </a>
+        <button
+          type="button"
+          class="menu-toggle"
+          aria-expanded="false"
+          aria-controls="side-menu"
+          data-menu-toggle
+        >
+          Menu
+        </button>
+      </div>
+      <div class="side-menu" id="side-menu">
+        <button type="button" class="search" data-palette-open>
+          Rechercher… <kbd>⌘K</kbd>
+        </button>
+        <nav aria-label="Écrans">
+          {groups.map((group) => (
+            <>
+              <p class="side-group">{group}</p>
+              {SCREENS.filter((screen) => screen.group === group).map(
+                (screen) => (
+                  <>
+                    <a
+                      href={screen.href}
+                      data-go={screen.go}
+                      aria-current={
+                        screen.key === props.screen && props.clientId === null
+                          ? "page"
+                          : undefined
+                      }
+                    >
+                      {screen.label} <kbd>g {screen.go}</kbd>
+                    </a>
+                    {screen.key === "clients" &&
+                      props.session.clients.map((client) => (
+                        <a
+                          class="side-client"
+                          href={`/clients/${client.id}`}
+                          aria-current={
+                            client.id === props.clientId ? "page" : undefined
                           }
                         >
-                          {formatCount(
-                            Math.round(client.balanceHundredths / 100),
-                          )}
-                        </span>
-                      </a>
-                    ))}
-                </>
-              ),
-            )}
-          </>
-        ))}
-      </nav>
-      <div class="side-foot">
-        <fieldset class="theme">
-          <legend class="visually-hidden">Thème</legend>
-          <button type="button" data-theme-choice="auto" aria-pressed="true">
-            Auto
-          </button>
-          <button type="button" data-theme-choice="light" aria-pressed="false">
-            Clair
-          </button>
-          <button type="button" data-theme-choice="dark" aria-pressed="false">
-            Sombre
-          </button>
-        </fieldset>
-        <p>
-          {props.session.recent ? (
-            <span class="badge badge-ok">passkey vérifiée</span>
-          ) : (
-            <span class="badge badge-muted">passkey à revérifier</span>
-          )}
-        </p>
-        <div class="side-foot-links">
-          <button type="button" class="link" data-help-open>
-            Raccourcis <kbd>?</kbd>
-          </button>
-          <form method="post" action="/sign-out" class="sign-out">
-            <input type="hidden" name="csrf" value={props.session.csrfToken} />
-            <button type="submit" class="link">
-              Se déconnecter
+                          <StateDot state={client.state} />
+                          <span class="side-client-name">{client.name}</span>
+                          <span
+                            class={
+                              client.balanceHundredths < 0 ? "num neg" : "num"
+                            }
+                          >
+                            {formatCount(
+                              Math.round(client.balanceHundredths / 100),
+                            )}
+                          </span>
+                        </a>
+                      ))}
+                  </>
+                ),
+              )}
+            </>
+          ))}
+        </nav>
+        <div class="side-foot">
+          <fieldset class="theme">
+            <legend class="visually-hidden">Thème</legend>
+            <button type="button" data-theme-choice="auto" aria-pressed="true">
+              Auto
             </button>
-          </form>
+            <button
+              type="button"
+              data-theme-choice="light"
+              aria-pressed="false"
+            >
+              Clair
+            </button>
+            <button type="button" data-theme-choice="dark" aria-pressed="false">
+              Sombre
+            </button>
+          </fieldset>
+          <p>
+            {props.session.recent ? (
+              <span class="badge badge-ok">passkey vérifiée</span>
+            ) : (
+              <span class="badge badge-muted">passkey à revérifier</span>
+            )}
+          </p>
+          <div class="side-foot-links">
+            <button type="button" class="link" data-help-open>
+              Raccourcis <kbd>?</kbd>
+            </button>
+            <form method="post" action="/sign-out" class="sign-out">
+              <input
+                type="hidden"
+                name="csrf"
+                value={props.session.csrfToken}
+              />
+              <button type="submit" class="link">
+                Se déconnecter
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </aside>
