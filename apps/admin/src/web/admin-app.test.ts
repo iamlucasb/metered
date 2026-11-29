@@ -1520,23 +1520,49 @@ describe("admin: clients", () => {
     const exported = await browser.request(
       `${base}/statement/export?month=2030-01`,
     );
-    const lines = (await exported.text()).trim().split("\n");
-    expect(lines[0]?.split("\t")).toContain("credits");
-    expect(lines[1]?.split("\t")).toEqual([
-      "2030-01-15T08:00:01.000Z",
+    // For a French spreadsheet: a BOM, `;` between fields, decimal commas.
+    expect(exported.headers.get("content-type")).toBe(
+      "text/csv; charset=utf-8",
+    );
+    expect(exported.headers.get("content-disposition")).toBe(
+      'attachment; filename="releve-1-2030-01.csv"',
+    );
+    const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+      await exported.arrayBuffer(),
+    );
+    expect(text.startsWith("\uFEFF")).toBe(true);
+    const lines = text.slice(1).trimEnd().split("\r\n");
+    expect(lines[0]?.split(";")).toEqual([
+      "Signalée le",
+      "App",
+      "Référence de copie",
+      "Référence de tentative",
+      "Appels",
+      "Appels sans coût connu",
+      "Coût (USD)",
+      "1 USD en €",
+      "Coût (€)",
+      "Multiple du coût",
+      "Prix du crédit (€)",
+      "Crédits débités",
+      "Valeur des crédits (€)",
+      "Remboursée",
+    ]);
+    expect(lines[1]?.split(";")).toEqual([
+      "15/01/2030 09:00",
       "sample-app-preprod",
       FAKE_COPY_REF,
       "attempt-ref-000000002",
       "3",
       "0",
-      "1.250000",
-      "0.800000",
-      "1.000000",
-      "2.500",
-      "0.500000",
-      "5.00",
-      "2.500000",
-      "yes",
+      "1,250000",
+      "0,800000",
+      "1,000000",
+      "2,500",
+      "0,500000",
+      "5,00",
+      "2,500000",
+      "oui",
     ]);
     expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
       action: "statement.exported",

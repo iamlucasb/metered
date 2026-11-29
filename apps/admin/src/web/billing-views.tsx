@@ -1371,7 +1371,7 @@ export function StatementView(props: {
           value={formatCredits(props.margin?.debitedHundredths ?? 0)}
         />
         <Kpi
-          label="Crédits débités (€)"
+          label="Valeur des crédits débités (€)"
           value={formatEuros(props.margin?.valueMicroEur ?? 0)}
         />
         <Kpi
@@ -1397,7 +1397,7 @@ export function StatementView(props: {
               class="button secondary small"
               href={`/clients/${client.id}/statement/export?month=${props.month}`}
             >
-              Exporter (TSV)
+              Exporter (CSV pour tableur)
             </a>
           </>
         }

@@ -17,7 +17,7 @@ never sees a prompt, a document or an output: usage records hold none
 | Vue d'ensemble | The month's key figures (billed, provider cost, margin, calls, failed, without price, unknown usage), a six-month chart of billed vs cost and margin, what needs a look.   |
 | Consommation   | Cost per day and calls to watch per day (charts), the month per app, per provider and model, every month, the copies searchable by ref. Monthly export.                    |
 | Clients        | Each client's state, balance, the month's consumption in credits and euros, its real cost and margin; a new client.                                                        |
-| Client         | Balance over 90 days with its zero at the last 30 days' pace (chart), invoices, apps, price, adjustments, credit notes, reminders; its ledger and monthly statement (TSV). |
+| Client         | Balance over 90 days with its zero at the last 30 days' pace (chart), invoices, apps, price, adjustments, credit notes, reminders; its ledger and monthly statement (CSV). |
 | Clés d'app     | The app keys; create one (shown once) or revoke one. The apps' public signing keys.                                                                                        |
 | Grille de prix | The version active on the gateway, prices to confirm highlighted; drafts from models.dev and their diff, approval; your own prices; the daily models.dev check (ADR 0028). |
 | Réglages       | The USD → EUR rate and its history; the SMTP server and a test mail.                                                                                                       |

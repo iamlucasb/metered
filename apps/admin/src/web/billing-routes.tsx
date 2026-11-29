@@ -24,6 +24,7 @@ import {
 import {
   dayIn,
   formatCreditsOf,
+  formatDateTime,
   formatEuros,
   formatShare,
   monthOf,
@@ -713,31 +714,33 @@ export function addBillingRoutes(
       month,
       lines: lines.length,
     });
+    // For a French spreadsheet: a BOM, `;` between fields, decimal commas,
+    // days and times as the admin shows them.
     const decimals = (value: number, places: number) => {
       const sign = value < 0 ? "-" : "";
       const magnitude = Math.abs(value);
       const scale = 10 ** places;
-      return `${sign}${Math.floor(magnitude / scale)}.${String(magnitude % scale).padStart(places, "0")}`;
+      return `${sign}${Math.floor(magnitude / scale)},${String(magnitude % scale).padStart(places, "0")}`;
     };
     const header = [
-      "reported at",
-      "app",
-      "copy ref",
-      "attempt ref",
-      "calls",
-      "calls of unknown cost",
-      "cost USD",
-      "EUR per USD",
-      "cost EUR",
-      "cost multiple",
-      "credit price EUR",
-      "credits",
-      "credits EUR",
-      "refunded",
-    ].join("\t");
+      "Signalée le",
+      "App",
+      "Référence de copie",
+      "Référence de tentative",
+      "Appels",
+      "Appels sans coût connu",
+      "Coût (USD)",
+      "1 USD en €",
+      "Coût (€)",
+      "Multiple du coût",
+      "Prix du crédit (€)",
+      "Crédits débités",
+      "Valeur des crédits (€)",
+      "Remboursée",
+    ].join(";");
     const rows = lines.map((line) =>
       [
-        line.at,
+        formatDateTime(line.at),
         line.app,
         line.copyRef,
         line.attemptRef,
@@ -750,12 +753,12 @@ export function addBillingRoutes(
         decimals(line.creditPriceMicroEur, 6),
         decimals(line.debitedHundredths, 2),
         decimals(line.valueMicroEur, 6),
-        line.refunded ? "yes" : "no",
-      ].join("\t"),
+        line.refunded ? "oui" : "non",
+      ].join(";"),
     );
-    return c.body(`${[header, ...rows].join("\n")}\n`, 200, {
-      "content-type": "text/tab-separated-values; charset=utf-8",
-      "content-disposition": `attachment; filename="statement-${client.id}-${month}.tsv"`,
+    return c.body(`\uFEFF${[header, ...rows].join("\r\n")}\r\n`, 200, {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="releve-${client.id}-${month}.csv"`,
     });
   });
 

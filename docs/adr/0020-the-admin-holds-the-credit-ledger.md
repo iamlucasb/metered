@@ -59,6 +59,7 @@ ADR 0019).
 
 - The audit log grows by one entry per debited copy.
 - A client's statement for a month lists its debited copies, the real cost
-  in euros, the credits and their value, and exports as TSV.
+  in euros, the credits and their value, and exports as CSV for a French
+  spreadsheet (a BOM, `;` between fields, decimal commas).
 - Refunds of money, payment links and syncing invoices from the platform's
   API are not built; the operator records each invoice reference by hand.

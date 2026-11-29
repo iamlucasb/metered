@@ -661,7 +661,7 @@ references.
    invoice, in full or in part: it is no longer due nor reminded, and its
    credits leave the balance (ADR 0029).
 7. **Each month.** « Relevé mensuel » of each client: the copies, their
-   real cost in euros and credits, exportable as TSV; « Clients » shows the
+   real cost in euros and credits, exportable as CSV; « Clients » shows the
    margin of the month.
 
 Copies « au coût incomplet » on a client's page: some of their calls used
