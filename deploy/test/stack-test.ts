@@ -2468,8 +2468,11 @@ const EXPECTED_PROBLEMS = new Set([
   // The admin's sync while the gateway restarts.
   "ledger sync failed",
   // The admin's check at start, when due, may run before the fake
-  // models.dev beside it listens: a connection refused.
+  // models.dev beside it listens: a connection refused. Or before the
+  // gateway's internal port listens: compose starts both at once. A failed
+  // check is tried again at the next tick.
   "price check failed (TypeError)",
+  "price check failed (GatewayUnavailableError)",
 ]);
 
 function logReview() {
