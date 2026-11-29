@@ -3,6 +3,7 @@ import {
   daysOfMonth,
   formatCents,
   formatCount,
+  formatCountOf,
   formatCredits,
   formatDateTime,
   formatDay,
@@ -57,6 +58,15 @@ describe("formatPrice", () => {
     [12.5, "12,5"],
   ])("shows the price list amount %d as %s", (amount, text) => {
     expect(formatPrice(amount)).toBe(text);
+  });
+});
+
+describe("formatCountOf", () => {
+  it("puts the noun in the singular under 2, as French has it", () => {
+    expect(formatCountOf(0, "appel", "appels")).toBe("0 appel");
+    expect(formatCountOf(1, "appel", "appels")).toBe("1 appel");
+    expect(formatCountOf(2, "appel", "appels")).toBe("2 appels");
+    expect(formatCountOf(1_500, "copie", "copies")).toBe("1\u202f500 copies");
   });
 });
 

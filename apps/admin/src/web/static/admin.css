@@ -1065,7 +1065,7 @@ td.actions details[open] form {
 
 .alerts li {
   display: grid;
-  grid-template-columns: 62px auto minmax(0, 1fr);
+  grid-template-columns: 62px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: baseline;
   padding: 6px 12px;
@@ -1078,13 +1078,18 @@ td.actions details[open] form {
 
 .alerts li a {
   color: var(--bright);
-  white-space: nowrap;
 }
 
-.alerts .dim {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* The title, then its detail in full: never cut. */
+.alert-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  min-width: 0;
+}
+
+.alert-seen {
+  margin: 0;
 }
 
 /* A client's page: the card on the left, the panels on the right. */

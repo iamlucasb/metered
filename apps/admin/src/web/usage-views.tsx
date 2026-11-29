@@ -15,6 +15,7 @@ import { ColumnChart } from "./charts";
 import {
   daysOfMonth,
   formatCount,
+  formatCountOf,
   formatCredits,
   formatDateTime,
   formatDay,
@@ -26,7 +27,7 @@ import {
   monthLabel,
   shortMonthLabel,
 } from "./format";
-import { Page, type PageSession, Panel } from "./layout";
+import { ActionForm, Page, type PageSession, Panel } from "./layout";
 import { capReached } from "./operation-views";
 import { PROVIDER_LABELS, totalOf, totalsBy } from "./usage-totals";
 
@@ -114,6 +115,8 @@ type Attention = {
   readonly title: string;
   readonly detail: string;
   readonly href: string;
+  /** It can be marked seen: it shows again once it counts more calls. */
+  readonly acknowledge?: { readonly topic: string; readonly calls: number };
 };
 
 const LEVEL_BADGES: Record<Attention["level"], [string, string]> = {
@@ -136,6 +139,11 @@ function attentionItems(input: {
   month: string;
   margin: MonthMargin;
   usageTotal: ReturnType<typeof totalOf>;
+  usageRows: MonthUsage["rows"];
+  priceList: PriceList;
+  /** The apps a client has. */
+  attachedApps: ReadonlySet<string>;
+  acknowledgedCalls: (topic: string) => number;
   toConfirm: number;
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
@@ -215,20 +223,51 @@ function attentionItems(input: {
       href: `/keys/${key.id}/limits`,
     });
   }
-  if (input.usageTotal.callsWithoutPrice > 0) {
+  const waitingWithoutClient = new Set(
+    input.waiting.filter((w) => w.clientId === null).map((w) => w.app),
+  );
+  for (const { key: app, totals } of totalsBy(input.usageRows, (r) => r.app)) {
+    if (input.attachedApps.has(app) || waitingWithoutClient.has(app)) continue;
     items.push({
       level: "warn",
-      title: `${formatCount(input.usageTotal.callsWithoutPrice)} appel(s) sans prix`,
-      detail: "un modèle manque à la grille de prix",
-      href: `/usage?month=${input.month}`,
+      title: `${app} : app sans client`,
+      detail: `${formatCountOf(totals.calls, "appel", "appels")} ce mois-ci ; ses copies ne seront débitées qu'une fois l'app rattachée à un client`,
+      href: "/clients",
     });
   }
-  if (input.usageTotal.callsWithUnknownUsage > 0) {
+  const priced = (provider: Provider, model: string | null) =>
+    input.priceList.models.some(
+      (entry) =>
+        entry.provider === provider &&
+        (entry.model === model || (entry.aliases ?? []).includes(model ?? "")),
+    );
+  for (const { key, totals } of totalsBy(
+    input.usageRows.filter((row) => row.callsWithoutPrice > 0),
+    (row) => `${row.provider}/${row.model ?? "unknown-model"}`,
+  )) {
+    const [provider, model] = key.split("/") as [Provider, string];
+    if (priced(provider, model)) continue;
+    const topic = `no-price:${key}:${input.month}`;
+    const calls = totals.callsWithoutPrice;
+    if (calls <= input.acknowledgedCalls(topic)) continue;
     items.push({
       level: "warn",
-      title: `${formatCount(input.usageTotal.callsWithUnknownUsage)} appel(s) à usage inconnu`,
-      detail: "réponse sans usage lisible, ou coupée",
+      title: `${key} : ${formatCountOf(calls, "appel", "appels")} sans prix`,
+      detail: "modèle absent de la grille de prix : fixez son prix",
+      href: `/prices/own?provider=${provider}&model=${encodeURIComponent(model)}`,
+      acknowledge: { topic, calls },
+    });
+  }
+  const unknownTopic = `unknown-usage:${input.month}`;
+  const unknownCalls = input.usageTotal.callsWithUnknownUsage;
+  if (unknownCalls > input.acknowledgedCalls(unknownTopic)) {
+    items.push({
+      level: "warn",
+      title: `${formatCountOf(unknownCalls, "appel", "appels")} à usage inconnu`,
+      detail:
+        "réponse sans usage lisible, ou coupée : le fournisseur a pu les facturer",
       href: `/usage?month=${input.month}`,
+      acknowledge: { topic: unknownTopic, calls: unknownCalls },
     });
   }
   if (input.toConfirm > 0) {
@@ -318,6 +357,10 @@ export function OverviewView(props: {
   waiting: readonly WaitingReports[];
   reportConflicts: number;
   keys: readonly AppKeyListing[];
+  /** The apps a client has. */
+  attachedApps: ReadonlySet<string>;
+  /** The calls of a topic of « À traiter » when it was marked seen. */
+  acknowledgedCalls: (topic: string) => number;
   priceCheck: DriftCheck | null;
   openDrafts: number;
   today: string;
@@ -337,6 +380,10 @@ export function OverviewView(props: {
     month: props.month,
     margin,
     usageTotal: total,
+    usageRows: props.usage.rows,
+    priceList: props.priceList,
+    attachedApps: props.attachedApps,
+    acknowledgedCalls: props.acknowledgedCalls,
     toConfirm,
     unpaid: props.unpaid,
     waiting: props.waiting,
@@ -468,8 +515,35 @@ export function OverviewView(props: {
                 return (
                   <li>
                     <span class={`badge ${badge}`}>{label}</span>
-                    <a href={item.href}>{item.title}</a>
-                    <span class="dim">{item.detail}</span>
+                    <span class="alert-text">
+                      <a href={item.href}>{item.title}</a>
+                      <span class="dim">{item.detail}</span>
+                    </span>
+                    {item.acknowledge !== undefined && (
+                      <ActionForm
+                        action="/attention/acknowledge"
+                        csrfToken={props.session.csrfToken}
+                        class="alert-seen"
+                      >
+                        <input
+                          type="hidden"
+                          name="topic"
+                          value={item.acknowledge.topic}
+                        />
+                        <input
+                          type="hidden"
+                          name="calls"
+                          value={String(item.acknowledge.calls)}
+                        />
+                        <button
+                          type="submit"
+                          class="link small"
+                          title="Ne plus l'afficher, jusqu'à de nouveaux appels"
+                        >
+                          Vu
+                        </button>
+                      </ActionForm>
+                    )}
                   </li>
                 );
               })}

@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { readRequestSigner } from "@metered/protocol";
+import { createAcknowledgements } from "./acknowledgements";
 import { openAdminDatabase } from "./admin-database";
 import { createAuditLog } from "./audit-log";
 import { createAuth } from "./auth";
@@ -145,6 +146,7 @@ const app = createAdminApp({
   auth,
   auditLog,
   prices,
+  acknowledgements: createAcknowledgements({ db, auditLog }),
   gateway,
   billing: {
     clients,

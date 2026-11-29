@@ -7,6 +7,10 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { html } from "hono/html";
 import type { Child } from "hono/jsx";
 import { z } from "zod";
+import {
+  ACKNOWLEDGEMENT_TOPIC,
+  type Acknowledgements,
+} from "../acknowledgements";
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
@@ -51,6 +55,8 @@ export type AdminAppDependencies = {
   readonly billing: Billing;
   /** Drafts, own prices and checks of the gateway's price list (ADR 0028). */
   readonly prices: PriceBook;
+  /** What the operator marked seen under « À traiter ». */
+  readonly acknowledgements: Acknowledgements;
   /** The origin the operator opens; every change must come from it. */
   readonly origin: string;
   readonly now?: () => number;
@@ -400,6 +406,7 @@ export function createAdminApp(
     "/prices",
     "/prices/*",
     "/audit",
+    "/attention/*",
     "/palette",
     "/security",
     "/security/*",
@@ -481,6 +488,12 @@ export function createAdminApp(
           waiting={ledger.waitingReports()}
           reportConflicts={ledger.reportConflicts().length}
           keys={keys}
+          attachedApps={
+            new Set(clients.list().flatMap((client) => client.apps))
+          }
+          acknowledgedCalls={(topic) =>
+            dependencies.acknowledgements.acknowledgedCalls(topic)
+          }
           priceCheck={dependencies.prices.lastCheck()}
           openDrafts={
             dependencies.prices
@@ -495,6 +508,21 @@ export function createAdminApp(
         />,
       ),
     );
+  });
+
+  app.post("/attention/acknowledge", async (c) => {
+    const parsed = z
+      .object({
+        topic: z.string().regex(ACKNOWLEDGEMENT_TOPIC),
+        calls: z.coerce.number().int().nonnegative().max(1_000_000_000),
+      })
+      .safeParse(await c.req.parseBody());
+    if (!parsed.success) return c.redirect("/", 303);
+    dependencies.acknowledgements.acknowledge(
+      parsed.data.topic,
+      parsed.data.calls,
+    );
+    return c.redirect(`/?month=${parsed.data.topic.slice(-7)}`, 303);
   });
 
   app.get("/usage", async (c) => {

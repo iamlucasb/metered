@@ -478,6 +478,7 @@ const ACTION_LABELS: Record<string, string> = {
   "app_key.created": "Clé d'app créée",
   "app_key.revoked": "Clé d'app révoquée",
   "app_key.limits_set": "Limites d'une clé d'app réglées",
+  "attention.acknowledged": "Point « À traiter » marqué vu",
   "usage.exported": "Export mensuel",
   "app_signing_key.added": "Clé de signature d'app ajoutée",
   "app_signing_key.revoked": "Clé de signature d'app révoquée",

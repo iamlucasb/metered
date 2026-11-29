@@ -12,6 +12,18 @@ export function formatCount(value: number): string {
   );
 }
 
+/**
+ * A count and its noun, singular under 2 as French has it: `0 appel`,
+ * `1 appel`, `2 appels`.
+ */
+export function formatCountOf(
+  count: number,
+  singular: string,
+  plural: string,
+): string {
+  return `${formatCount(count)} ${Math.abs(count) < 2 ? singular : plural}`;
+}
+
 function dollars(units: number, decimals: number): string {
   const scale = 10 ** decimals;
   const whole = Math.floor(units / scale);

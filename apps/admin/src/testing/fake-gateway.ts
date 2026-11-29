@@ -191,6 +191,8 @@ export type FakeGateway = {
   failWith: number | null;
   /** Every price list received, the active one last. */
   readonly priceLists: PriceList[];
+  /** The rows every month's usage answers with. */
+  monthUsageRows: MonthUsage["rows"];
 };
 
 export function createFakeGateway(publicKey: string): FakeGateway {
@@ -215,6 +217,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     reportPageSize: 500,
     failWith: null,
     priceLists: [FAKE_PRICE_LIST],
+    monthUsageRows: FAKE_MONTH_USAGE.rows,
     fetch: async (request) => {
       if (fake.failWith !== null) {
         return new Response("down", { status: fake.failWith });
@@ -238,7 +241,11 @@ export function createFakeGateway(publicKey: string): FakeGateway {
   };
   app.get(INTERNAL_API_PATHS.usageMonths, (c) => c.json(FAKE_USAGE_MONTHS));
   app.get(INTERNAL_API_PATHS.monthUsage, (c) =>
-    c.json({ ...FAKE_MONTH_USAGE, month: c.req.query("month") ?? "2030-01" }),
+    c.json({
+      ...FAKE_MONTH_USAGE,
+      month: c.req.query("month") ?? "2030-01",
+      rows: fake.monthUsageRows,
+    }),
   );
   app.get(INTERNAL_API_PATHS.usageDays, (c) =>
     c.json(c.req.query("month") === "2030-01" ? FAKE_USAGE_DAYS : []),

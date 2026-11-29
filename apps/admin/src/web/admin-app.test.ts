@@ -7,6 +7,7 @@ import {
   readRequestSigner,
 } from "@metered/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createAcknowledgements } from "../acknowledgements";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";
 import { type Auth, createAuth } from "../auth";
@@ -19,6 +20,7 @@ import { createPriceBook, type PriceBook } from "../prices/price-book";
 import {
   createFakeGateway,
   FAKE_COPY_REF,
+  FAKE_PRICE_LIST,
   FAKE_SUMMARY,
   type FakeGateway,
 } from "../testing/fake-gateway";
@@ -97,6 +99,7 @@ beforeEach(() => {
     auth,
     auditLog,
     prices,
+    acknowledgements: createAcknowledgements({ db, auditLog, now: () => now }),
     billing: {
       clients,
       ledger,
@@ -469,8 +472,82 @@ describe("admin: overview and usage", () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain("Aucun taux USD → EUR");
-    expect(page).toContain("3 appel(s) sans prix");
+    expect(page).toContain("3 appels sans prix");
     expect(page).toContain("1 prix à confirmer");
+  });
+
+  it("lists an app that calls the gateway without a client, until it is attached to one", async () => {
+    const browser = await signedInBrowser();
+    expect(await browser.page("/?month=2030-01")).toContain(
+      "sample-app-prod : app sans client",
+    );
+    clients.create({
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      active: true,
+    });
+    clients.attachApp(1, "sample-app-prod");
+    expect(await browser.page("/?month=2030-01")).not.toContain(
+      "sample-app-prod : app sans client",
+    );
+  });
+
+  it("sends calls without a price to the price list, model by model, until the model has one", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toMatch(
+      /<a href="\/prices\/own\?provider=gemini&amp;model=example-gemini-unpriced-model">gemini\/example-gemini-unpriced-model : 3 appels sans prix<\/a>/,
+    );
+    const priced = structuredClone(FAKE_PRICE_LIST);
+    priced.version = "example-2030-02";
+    priced.models.push({
+      provider: "gemini",
+      model: "example-gemini-unpriced-model",
+      toConfirm: false,
+      source: "https://provider.example/pricing",
+      checkedOn: "2030-01-10",
+      perMillionTokens: { input: 1, output: 2 },
+    });
+    gateway.priceLists.push(priced);
+    expect(await browser.page("/?month=2030-01")).not.toContain(
+      "appels sans prix",
+    );
+  });
+
+  it("lets the operator mark calls of unknown usage or without a price as seen, until more come", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("2 appels à usage inconnu");
+    const seen = await browser.form("/attention/acknowledge", {
+      topic: "unknown-usage:2030-01",
+      calls: "2",
+    });
+    expect(seen.headers.get("location")).toBe("/?month=2030-01");
+    await browser.form("/attention/acknowledge", {
+      topic: "no-price:gemini/example-gemini-unpriced-model:2030-01",
+      calls: "3",
+    });
+    const after = await browser.page("/?month=2030-01");
+    expect(after).not.toContain("2 appels à usage inconnu");
+    expect(after).not.toContain("sans prix</a>");
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "attention.acknowledged",
+      details: {
+        topic: "no-price:gemini/example-gemini-unpriced-model:2030-01",
+        calls: 3,
+      },
+    });
+    gateway.monthUsageRows = gateway.monthUsageRows.map((row) =>
+      row.callsWithUnknownUsage > 0
+        ? { ...row, calls: row.calls + 1, callsWithUnknownUsage: 3 }
+        : row,
+    );
+    expect(await browser.page("/?month=2030-01")).toContain(
+      "3 appels à usage inconnu",
+    );
   });
 
   it("lists the gateway's reports in conflict with the ledger on the overview", async () => {
