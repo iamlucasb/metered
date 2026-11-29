@@ -176,7 +176,11 @@ export type PriceBook = {
   discard(id: number): boolean;
   /** Compares the active list with the catalog's latest commit: alerts only. */
   checkDrift(): Promise<DriftCheck>;
-  /** Checks when the last check is a day old or more; null otherwise. */
+  /**
+   * Checks when the last check failed or is a day old or more; null
+   * otherwise. Called at each tick: a failed check is tried again at the
+   * next one.
+   */
   checkDriftIfDue(): Promise<DriftCheck | null>;
   lastCheck(): DriftCheck | null;
 };
@@ -875,7 +879,11 @@ export function createPriceBook(dependencies: {
 
     async checkDriftIfDue() {
       const last = latestCheck.get();
-      if (last !== null && now() - Date.parse(last.checked_at) < DAY_MS) {
+      if (
+        last !== null &&
+        last.outcome === "ok" &&
+        now() - Date.parse(last.checked_at) < DAY_MS
+      ) {
         return null;
       }
       return book.checkDrift();

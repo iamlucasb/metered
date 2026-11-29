@@ -34,6 +34,8 @@ let book: PriceBook;
 let now: number;
 let catalog: FakeModelsDev;
 let mails: OutgoingMail[];
+/** False: the gateway's internal port refuses connections, as before it listens. */
+let gatewayListening: boolean;
 
 function setUp(options: { mailer: boolean } = { mailer: true }) {
   const keys = generateRequestSigningKeys();
@@ -52,7 +54,10 @@ function setUp(options: { mailer: boolean } = { mailer: true }) {
     gateway: createGatewayClient({
       baseUrl: "http://gateway.example:8081",
       signer: readRequestSigner(keys.privateKey),
-      fetch: gateway.fetch,
+      fetch: (request) =>
+        gatewayListening
+          ? gateway.fetch(request)
+          : Promise.reject(new TypeError("fetch failed")),
     }),
     catalog: createModelsDevSource({ fetch: catalog.fetch }),
     mailer: options.mailer ? mailer : null,
@@ -66,6 +71,7 @@ beforeEach(() => {
   auditLog = createAuditLog(db, () => now);
   catalog = createFakeModelsDev(recordedCatalogFiles());
   mails = [];
+  gatewayListening = true;
   setUp();
 });
 
@@ -467,5 +473,18 @@ describe("price book: drift check", () => {
     expect(await book.checkDriftIfDue()).toBeNull();
     now += 60_000;
     expect(await book.checkDriftIfDue()).not.toBeNull();
+  });
+
+  it("tries a failed check again at the next tick, such as one made before the gateway listens", async () => {
+    gatewayListening = false;
+    expect(await book.checkDriftIfDue()).toMatchObject({
+      outcome: "failed",
+      reason: "GatewayUnavailableError",
+    });
+    gatewayListening = true;
+    now += 60 * 60 * 1000;
+    expect(await book.checkDriftIfDue()).toMatchObject({ outcome: "ok" });
+    now += 60 * 60 * 1000;
+    expect(await book.checkDriftIfDue()).toBeNull();
   });
 });

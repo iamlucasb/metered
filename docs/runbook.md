@@ -343,8 +343,9 @@ alerts, and nothing changes a price without your approval
    « Contrôle models.dev », and is mailed to `OPERATOR_EMAIL` when mail is
    set up and the differences changed. Your own prices are never raised.
    « Contrôle de la grille impossible »: GitHub could not be read (its
-   limit for anonymous calls, the network); nothing changed, the next
-   check runs within the day, or « Contrôler maintenant ».
+   limit for anonymous calls, the network), or the gateway did not answer
+   (an admin started before it, as a deployment may do); nothing changed,
+   the check is tried again within the hour, or « Contrôler maintenant ».
 
 The admin reaches `raw.githubusercontent.com` and `api.github.com` over
 https for this, and nothing else of GitHub. The official page, then the
