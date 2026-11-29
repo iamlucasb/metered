@@ -1,5 +1,7 @@
 // How the admin shows and reads numbers, amounts and dates: French
-// conventions, amounts computed in integers (ADR 0004), times in UTC.
+// conventions, amounts computed in integers (ADR 0004), days as
+// `31/01/2030` and times in the operator's time zone (`OPERATOR_TIME_ZONE`).
+// Months of usage and statements stay UTC months.
 
 const NARROW_SPACE = "\u202f";
 const NO_BREAK_SPACE = "\u00a0";
@@ -54,9 +56,48 @@ export function formatPrice(usd: number): string {
   return formatUsdExact(Math.round(usd * 1_000_000)).replace(/,?0+$/, "");
 }
 
-/** An ISO time as `YYYY-MM-DD HH:MM UTC`. */
+let displayTimeZone = "Europe/Paris";
+
+/** Sets the operator's time zone, set once at start: every time shows in it. */
+export function setDisplayTimeZone(timeZone: string): void {
+  displayTimeZone = timeZone;
+}
+
+/** The operator's time zone, as `Europe/Paris`. */
+export function displayTimeZoneName(): string {
+  return displayTimeZone;
+}
+
+/** The parts of a time in the operator's time zone. */
+function zonedParts(timeMs: number) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: displayTimeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(timeMs)
+      .map((part) => [part.type, part.value]),
+  );
+  return {
+    day: `${parts["year"]}-${parts["month"]}-${parts["day"]}`,
+    time: `${parts["hour"]}:${parts["minute"]}`,
+  };
+}
+
+/** An ISO time as `31/01/2030 09:05`, in the operator's time zone. */
 export function formatDateTime(iso: string): string {
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  const { day, time } = zonedParts(Date.parse(iso));
+  return `${formatDay(day)} ${time}`;
+}
+
+/** The operator's day of a time, `YYYY-MM-DD`: today, for a form. */
+export function dayIn(timeMs: number): string {
+  return zonedParts(timeMs).day;
 }
 
 const MONTHS = [

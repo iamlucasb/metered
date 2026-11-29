@@ -22,6 +22,7 @@ import {
   StatementView,
 } from "./billing-views";
 import {
+  dayIn,
   formatCreditsOf,
   formatEuros,
   formatShare,
@@ -413,7 +414,7 @@ export function addBillingRoutes(
       freeApps = null;
       usage = null;
     }
-    const today = new Date(tools.now()).toISOString().slice(0, 10);
+    const today = dayIn(tools.now());
     const history = ledger.dailyBalances(client.id);
     return tools.render(
       c,

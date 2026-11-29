@@ -216,7 +216,7 @@ function ActiveListPanel(props: {
                   >
                     {new URL(price.source).hostname}
                   </a>{" "}
-                  <span class="mono dim">{price.checkedOn}</span>
+                  <span class="mono dim">{formatDay(price.checkedOn)}</span>
                 </td>
                 <td class="actions">
                   <a
@@ -553,7 +553,7 @@ function OwnPricesPanel(props: {
                   >
                     {new URL(own.source).hostname}
                   </a>{" "}
-                  <span class="mono dim">{own.checkedOn}</span>
+                  <span class="mono dim">{formatDay(own.checkedOn)}</span>
                 </td>
                 <td class="wrap">{own.note}</td>
                 <td class="actions">

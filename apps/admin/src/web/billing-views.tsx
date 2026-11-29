@@ -19,6 +19,7 @@ import type { MonthMargin } from "../billing/margin";
 import type { ReminderKind, ReminderListing } from "../billing/reminders";
 import { TrendChart } from "./charts";
 import {
+  displayTimeZoneName,
   formatCents,
   formatCredits,
   formatDateTime,
@@ -1495,7 +1496,11 @@ export function SettingsView(props: {
       session={session}
       notice={props.notice}
     >
-      <p class="hint">{RECENT_HINT}</p>
+      <p class="hint">
+        {RECENT_HINT} Heures affichées dans le fuseau{" "}
+        <code>{displayTimeZoneName()}</code> (<code>OPERATOR_TIME_ZONE</code>) ;
+        les mois de consommation et des relevés restent des mois UTC.
+      </p>
       <div class="cols">
         <Panel title="Taux USD → EUR">
           <p class="panel-note hint">

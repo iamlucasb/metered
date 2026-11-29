@@ -25,7 +25,7 @@ import {
   SignInView,
 } from "./auth-views";
 import { addBillingRoutes, type Billing } from "./billing-routes";
-import { monthOf, monthsUpTo } from "./format";
+import { dayIn, monthOf, monthsUpTo } from "./format";
 import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
 import {
   BarePage,
@@ -507,7 +507,7 @@ export function createAdminApp(
                   draft.baseVersion === priceList.version,
               ).length
           }
-          today={new Date(now()).toISOString().slice(0, 10)}
+          today={dayIn(now())}
         />,
       ),
     );

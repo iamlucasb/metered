@@ -842,7 +842,7 @@ describe("admin: price list, audit log, security", () => {
     expect(page).toContain("example-2030-01");
     expect(page).toContain("example-openai-text-model");
     expect(page).toContain('href="https://provider.example/ocr-pricing"');
-    expect(page).toContain("2030-01-02");
+    expect(page).toContain("02/01/2030");
     expect(page).toContain("à confirmer");
     expect(page).toContain("0,001");
   });

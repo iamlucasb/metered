@@ -15,6 +15,7 @@ import { createOperatorSettings } from "./operator-settings";
 import { createModelsDevSource } from "./prices/models-dev";
 import { createPriceBook } from "./prices/price-book";
 import { createAdminApp, MAX_REQUEST_BODY_BYTES } from "./web/admin-app";
+import { setDisplayTimeZone } from "./web/format";
 
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
@@ -47,6 +48,7 @@ function setUp() {
 }
 
 const { config, db } = setUp();
+setDisplayTimeZone(config.timeZone);
 const auditLog = createAuditLog(db);
 const auth = createAuth({ db, origin: config.origin, auditLog });
 const gateway = createGatewayClient({

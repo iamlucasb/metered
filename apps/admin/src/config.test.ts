@@ -26,7 +26,18 @@ describe("loadConfig", () => {
         rawBaseUrl: "https://raw.githubusercontent.com",
         apiBaseUrl: "https://api.github.com",
       },
+      timeZone: "Europe/Paris",
     });
+  });
+
+  it("reads the operator's time zone, and refuses one that is not", () => {
+    expect(
+      loadConfig({ ...minimal, OPERATOR_TIME_ZONE: "America/Montreal" })
+        .timeZone,
+    ).toBe("America/Montreal");
+    expect(() =>
+      loadConfig({ ...minimal, OPERATOR_TIME_ZONE: "Mars/Olympus" }),
+    ).toThrow("OPERATOR_TIME_ZONE");
   });
 
   it("reads models.dev from a local mirror only on this machine, for development", () => {

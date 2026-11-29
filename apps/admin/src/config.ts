@@ -70,6 +70,17 @@ const envSchema = z.object({
   MAX_MOVEMENT_CREDITS: optional(
     z.coerce.number().int().positive().max(1_000_000_000),
   ).transform((value) => value ?? 10_000),
+  /** The time zone the admin shows times in, such as `Europe/Paris`. */
+  OPERATOR_TIME_ZONE: optional(
+    z.string().refine((zone) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: zone });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "not a time zone"),
+  ).transform((value) => value ?? "Europe/Paris"),
 });
 
 export type Config = {
@@ -88,6 +99,8 @@ export type Config = {
     readonly rawBaseUrl: string;
     readonly apiBaseUrl: string;
   };
+  /** The time zone times are shown in. */
+  readonly timeZone: string;
 };
 
 /** Errors name the variable, never its value. */
@@ -159,5 +172,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
             rawBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/raw`,
             apiBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/api`,
           },
+    timeZone: e.OPERATOR_TIME_ZONE,
   };
 }

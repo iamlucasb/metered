@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  dayIn,
   daysOfMonth,
   formatCents,
   formatCount,
@@ -20,6 +21,7 @@ import {
   monthOf,
   monthsUpTo,
   parseDecimal,
+  setDisplayTimeZone,
   shortMonthLabel,
 } from "./format";
 
@@ -87,10 +89,21 @@ describe("formatCount", () => {
 });
 
 describe("dates and months", () => {
-  it("shows a time in UTC, to the minute", () => {
-    expect(formatDateTime("2030-01-03T10:04:59.999Z")).toBe(
-      "2030-01-03 10:04 UTC",
-    );
+  it("shows a time in the operator's time zone, to the minute, as days are shown", () => {
+    expect(formatDateTime("2030-01-03T10:04:59.999Z")).toBe("03/01/2030 11:04");
+    expect(formatDateTime("2030-07-03T22:30:00.000Z")).toBe("04/07/2030 00:30");
+    setDisplayTimeZone("UTC");
+    try {
+      expect(formatDateTime("2030-07-03T22:30:00.000Z")).toBe(
+        "03/07/2030 22:30",
+      );
+    } finally {
+      setDisplayTimeZone("Europe/Paris");
+    }
+  });
+
+  it("gives the operator's day of a time", () => {
+    expect(dayIn(Date.UTC(2030, 6, 3, 22, 30))).toBe("2030-07-04");
   });
 
   it("names a month in French", () => {

@@ -8,7 +8,7 @@ import { ownPriceInputSchema } from "../prices/price-book";
 import { parseAddedModel } from "../prices/prices-command";
 import type { AdminEnv } from "./admin-env";
 import type { BillingRouteTools } from "./billing-routes";
-import { parseDecimal } from "./format";
+import { dayIn, parseDecimal } from "./format";
 import type { Notice } from "./layout";
 import {
   DraftView,
@@ -123,7 +123,7 @@ export function addPriceRoutes(
   tools: PriceRouteTools,
 ) {
   const { prices, gateway } = dependencies;
-  const today = () => new Date(tools.now()).toISOString().slice(0, 10);
+  const today = () => dayIn(tools.now());
 
   app.get("/prices", async (c) => {
     const priceList = await gateway.priceList();

@@ -100,23 +100,24 @@ days, and balances falling under their threshold or to zero
 All settings come from the environment, checked at start: see
 [`.env.example`](.env.example).
 
-| Variable                | Default    | What                                                                         |
-| ----------------------- | ---------- | ---------------------------------------------------------------------------- |
-| `DATA_DIR`              | required   | The data volume; the SQLite file is `admin.sqlite` there.                    |
-| `ADMIN_ORIGIN`          | required   | The address the operator opens, `https://…`; passkeys are bound to its host. |
-| `GATEWAY_INTERNAL_URL`  | required   | The gateway's internal API, such as `http://gateway:8081`.                   |
-| `ADMIN_SIGNING_KEY`     | required   | The admin's Ed25519 private key; the gateway gets the public half.           |
-| `PORT`                  | `8090`     |                                                                              |
-| `HOST`                  | `0.0.0.0`  | The address to listen on.                                                    |
-| `SMTP_HOST`             |            | The SMTP server of reminders; absent: they wait in the queue.                |
-| `SMTP_PORT`             | `587`      | `465` with `SMTP_SECURITY=tls`.                                              |
-| `SMTP_SECURITY`         | `starttls` | `starttls`, `tls`, or `none` for a server on this machine only.              |
-| `SMTP_USER`             |            |                                                                              |
-| `SMTP_PASSWORD`         |            | Secret.                                                                      |
-| `MAIL_FROM`             |            | The sender of reminders; needed with `SMTP_HOST`.                            |
-| `OPERATOR_EMAIL`        |            | Every reminder is copied there; needed with `SMTP_HOST`.                     |
-| `MAX_MOVEMENT_CREDITS`  | `10000`    | The most credits one invoice, adjustment or credit note may move.            |
-| `MODELS_DEV_MIRROR_URL` |            | Development only: read models.dev from a local copy, on localhost.           |
+| Variable                | Default        | What                                                                         |
+| ----------------------- | -------------- | ---------------------------------------------------------------------------- |
+| `DATA_DIR`              | required       | The data volume; the SQLite file is `admin.sqlite` there.                    |
+| `ADMIN_ORIGIN`          | required       | The address the operator opens, `https://…`; passkeys are bound to its host. |
+| `GATEWAY_INTERNAL_URL`  | required       | The gateway's internal API, such as `http://gateway:8081`.                   |
+| `ADMIN_SIGNING_KEY`     | required       | The admin's Ed25519 private key; the gateway gets the public half.           |
+| `PORT`                  | `8090`         |                                                                              |
+| `HOST`                  | `0.0.0.0`      | The address to listen on.                                                    |
+| `SMTP_HOST`             |                | The SMTP server of reminders; absent: they wait in the queue.                |
+| `SMTP_PORT`             | `587`          | `465` with `SMTP_SECURITY=tls`.                                              |
+| `SMTP_SECURITY`         | `starttls`     | `starttls`, `tls`, or `none` for a server on this machine only.              |
+| `SMTP_USER`             |                |                                                                              |
+| `SMTP_PASSWORD`         |                | Secret.                                                                      |
+| `MAIL_FROM`             |                | The sender of reminders; needed with `SMTP_HOST`.                            |
+| `OPERATOR_EMAIL`        |                | Every reminder is copied there; needed with `SMTP_HOST`.                     |
+| `MAX_MOVEMENT_CREDITS`  | `10000`        | The most credits one invoice, adjustment or credit note may move.            |
+| `OPERATOR_TIME_ZONE`    | `Europe/Paris` | The time zone the admin shows times in; months stay UTC months.              |
+| `MODELS_DEV_MIRROR_URL` |                | Development only: read models.dev from a local copy, on localhost.           |
 
 `bun run admin:signing-key` prints a new key pair: `ADMIN_SIGNING_KEY` for
 the admin, `ADMIN_PUBLIC_KEY` for the gateway. Changing `ADMIN_ORIGIN`
