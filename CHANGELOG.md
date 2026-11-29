@@ -54,6 +54,13 @@ with [`deploy/compose.yaml`](deploy/compose.yaml) next to a consuming app
   request signing and the consumption contract, for the services and the
   consuming apps (Apache-2.0).
 
+### Images
+
+While GitHub Actions cannot run, the images of this version are published
+from a clean clone of the tag after the same checks, without a cosign
+signature ([ADR 0027](docs/adr/0027-images-published-from-checked-version-tags.md),
+"Exception"). Pin them by the digests given in the release notes.
+
 ### Known limits
 
 See the README's "Open questions": no mail on an expensive copy or a

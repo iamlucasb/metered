@@ -67,7 +67,10 @@ cosign verify ghcr.io/<owner>/metered-gateway@sha256:<digest> \
 ```
 
 It succeeds only for an image signed by this repository's workflow on a
-version tag. An image signed from a branch (older releases published
+version tag. A version published while the workflows could not run
+([ADR 0027](adr/0027-images-published-from-checked-version-tags.md),
+"Exception") has no signature: check instead that the digest you pin is
+the one its release notes give. An image signed from a branch (older releases published
 `main`) fails it: never deploy one. Do the same for `metered-admin`. The provenance and the SBOM:
 `docker buildx imagetools inspect ghcr.io/<owner>/metered-gateway@sha256:<digest> --format '{{ json .Provenance }}'`
 (or `.SBOM`).
@@ -558,7 +561,10 @@ git push origin vX.Y.Z
 ```
 
 The images workflow runs the CI checks and the image scan again on that
-commit, then publishes and signs the images. A failed check or a
+commit, then publishes and signs the images. While the workflows cannot
+run, the maintainer publishes from a clean clone of the tag instead, after
+the same checks, without a signature, and gives the digests in the release
+notes (ADR 0027, "Exception"). A failed check or a
 vulnerability with a fix stops it: fix it on `main` and tag a new
 version. The version's section of `CHANGELOG.md` is its release notes.
 
