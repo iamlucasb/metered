@@ -6,6 +6,15 @@
 
 const ERROR_TEXT = "La vérification a échoué ou a été annulée. Réessayez.";
 
+/** What went wrong, in words, by the error each step throws. */
+const ERROR_TEXTS = {
+  rate_limited: "Trop de tentatives. Réessayez dans une minute.",
+  setup_token:
+    "Ce jeton de mise en service n'est pas valable, ou il a expiré : relancez la commande pour en obtenir un nouveau.",
+  already_registered:
+    "Cette passkey est déjà enregistrée : choisissez-en une autre, d'un autre fournisseur.",
+};
+
 function bytesOf(base64url) {
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
@@ -116,13 +125,14 @@ async function recentCheck() {
   document.body.dataset.recent = "yes";
 }
 
+function errorBox(container) {
+  return container.querySelector('[data-role="error"]');
+}
+
 function showError(container, error) {
-  const box = container.querySelector('[data-role="error"]');
+  const box = errorBox(container);
   if (!box) return;
-  box.textContent =
-    error && error.message === "rate_limited"
-      ? "Trop de tentatives. Réessayez dans une minute."
-      : ERROR_TEXT;
+  box.textContent = (error && ERROR_TEXTS[error.message]) || ERROR_TEXT;
   box.hidden = false;
 }
 
@@ -133,6 +143,8 @@ function busy(container, on) {
 }
 
 async function run(container, task) {
+  const box = errorBox(container);
+  if (box) box.hidden = true;
   busy(container, true);
   try {
     await task();
@@ -146,8 +158,11 @@ async function run(container, task) {
 const handlers = {
   async setup(form) {
     const data = new FormData(form);
+    // The first step only checks the token: its refusal is the token's.
     const start = await postJSON("/setup/options", {
       setupToken: String(data.get("setupToken") || "").trim(),
+    }).catch((error) => {
+      throw error.message === "refused" ? new Error("setup_token") : error;
     });
     const response = await createPasskey(start.options);
     const done = await postJSON("/setup/verify", {
@@ -172,7 +187,12 @@ const handlers = {
     const name = String(new FormData(form).get("name") || "");
     if (document.body.dataset.recent !== "yes") await recentCheck();
     const start = await postJSON("/security/passkeys/options");
-    const response = await createPasskey(start.options);
+    // The authenticator refuses a passkey it already holds for this admin.
+    const response = await createPasskey(start.options).catch((error) => {
+      throw error?.name === "InvalidStateError"
+        ? new Error("already_registered")
+        : error;
+    });
     const done = await postJSON("/security/passkeys/verify", {
       ceremonyId: start.ceremonyId,
       response,
@@ -233,10 +253,20 @@ document.addEventListener("click", (event) => {
     });
   } else if (button.dataset.action === "copy") {
     const target = document.getElementById(button.dataset.target || "");
-    if (target) {
-      navigator.clipboard.writeText(target.textContent || "").then(() => {
-        button.textContent = "Copiée";
-      });
+    const text = button.dataset.copy || target?.textContent || "";
+    if (text) {
+      const label = button.textContent;
+      navigator.clipboard.writeText(text).then(
+        () => {
+          button.textContent = "Copié";
+        },
+        () => {
+          button.textContent = "Copie impossible : sélectionnez le texte";
+        },
+      );
+      setTimeout(() => {
+        button.textContent = label;
+      }, 4000);
     }
   }
 });
@@ -249,6 +279,20 @@ document.addEventListener("change", (event) => {
   ) {
     select.form?.submit();
   }
+});
+
+// On a phone, the sidebar folds into a menu that this button opens.
+
+document.addEventListener("click", (event) => {
+  const toggle =
+    event.target instanceof Element
+      ? event.target.closest("[data-menu-toggle]")
+      : null;
+  if (!toggle) return;
+  const open = toggle.getAttribute("aria-expanded") !== "true";
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  toggle.textContent = open ? "Fermer" : "Menu";
+  document.body.dataset.menu = open ? "open" : "closed";
 });
 
 // Theme: Auto follows the system; Clair and Sombre are kept in localStorage.

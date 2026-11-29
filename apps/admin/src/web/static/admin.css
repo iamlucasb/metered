@@ -54,6 +54,12 @@ body {
   margin: 0;
 }
 
+/* An element the page hides stays hidden, whatever display its class gives. */
+[hidden] {
+  /* biome-ignore lint/complexity/noImportantStyles: no class may show it */
+  display: none !important;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -263,6 +269,12 @@ button.search:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.side-legend {
+  padding: 2px 8px 4px 18px;
+  font-size: 11px;
+  color: var(--dim);
 }
 
 .side nav a.side-client[aria-current="page"] {
@@ -599,8 +611,37 @@ label.wide {
   min-width: 18rem;
 }
 
-label.wide input {
+label.wide input,
+label.wide textarea {
   width: 100%;
+}
+
+/* A group of fields of a form, on a row of its own. */
+fieldset.wide {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+fieldset.wide legend {
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+fieldset.price-fields input {
+  width: 8.5rem;
+  min-width: 0;
+}
+
+form.inline-form {
+  display: inline-flex;
 }
 
 label.checkbox {
@@ -614,7 +655,12 @@ label.checkbox {
 
 label.checkbox input {
   min-width: 0;
+  width: auto;
   height: auto;
+}
+
+label.checkbox.wide {
+  flex-basis: 100%;
 }
 
 /* Chips and notices. */
@@ -1049,6 +1095,16 @@ td.actions details[open] form {
   word-break: break-all;
 }
 
+/* A journal entry's hash: its start, and a button that copies it whole. */
+td.hash-cell {
+  white-space: nowrap;
+}
+
+.detail strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
 /* The overview's list of things to look at. */
 
 .alerts {
@@ -1059,7 +1115,7 @@ td.actions details[open] form {
 
 .alerts li {
   display: grid;
-  grid-template-columns: 62px auto minmax(0, 1fr);
+  grid-template-columns: 66px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: baseline;
   padding: 6px 12px;
@@ -1072,13 +1128,18 @@ td.actions details[open] form {
 
 .alerts li a {
   color: var(--bright);
-  white-space: nowrap;
 }
 
-.alerts .dim {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* The title, then its detail in full: never cut. */
+.alert-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  min-width: 0;
+}
+
+.alert-seen {
+  margin: 0;
 }
 
 /* A client's page: the card on the left, the panels on the right. */
@@ -1562,15 +1623,22 @@ details.card[open] {
   align-items: stretch;
 }
 
+/* Two columns read down, each number in the gap left of its own code. */
 .codes {
-  columns: 2;
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  grid-template-rows: repeat(5, auto);
+  grid-auto-flow: column;
+  column-gap: 44px;
+  row-gap: 4px;
   margin: 0;
-  padding-left: 22px;
+  padding-left: 28px;
   font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 .codes li {
-  margin: 3px 0;
+  margin: 0;
 }
 
 /* Narrower screens: a narrower sidebar, one column. */
@@ -1605,5 +1673,160 @@ details.card[open] {
   th,
   td {
     padding: 4px 7px;
+  }
+}
+
+/* The brand and, on a phone, the button that opens the menu. */
+
+.side-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.side-menu {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+button.menu-toggle {
+  display: none;
+}
+
+/* A phone: the sidebar folds into a menu at the top, tables scroll sideways. */
+
+@media (max-width: 720px) {
+  body.console {
+    display: block;
+    background: var(--bg);
+  }
+
+  .side {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: auto;
+    max-height: 100vh;
+    padding: 6px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .side-top .brand {
+    padding: 4px 4px;
+  }
+
+  button.menu-toggle {
+    display: inline-flex;
+  }
+
+  .side-menu {
+    display: none;
+    padding: 6px 0 4px;
+  }
+
+  body[data-menu="open"] .side-menu {
+    display: flex;
+  }
+
+  .side nav a kbd,
+  .search kbd {
+    display: none;
+  }
+
+  .side-foot {
+    margin-top: 10px;
+  }
+
+  .bar {
+    position: static;
+    padding: 6px 12px;
+  }
+
+  .path {
+    flex-wrap: wrap;
+  }
+
+  .path h1 {
+    white-space: normal;
+  }
+
+  .kpi-label,
+  .kpi .kpi-sub {
+    white-space: normal;
+  }
+
+  /* A column of text keeps a readable width: the table scrolls instead. */
+  td.wrap {
+    min-width: 20rem;
+  }
+
+  .bar-right,
+  .tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .content {
+    padding: 12px 10px;
+  }
+
+  .kpis,
+  .kpis-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi,
+  .kpi:nth-child(4) {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .kpi:nth-child(odd) {
+    border-right: 1px solid var(--line);
+  }
+
+  .kpi .kpi-value {
+    font-size: 17px;
+  }
+
+  .panel > header {
+    flex-wrap: wrap;
+  }
+
+  .alerts li {
+    grid-template-columns: 66px minmax(0, 1fr);
+  }
+
+  .codes {
+    grid-template-columns: max-content;
+    grid-template-rows: none;
+    grid-auto-flow: row;
+  }
+
+  .alerts li .alert-seen {
+    grid-column: 2;
+  }
+
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  label.wide {
+    min-width: 0;
+  }
+
+  form.inline > label {
+    flex: 1 1 100%;
+  }
+
+  .bare-box {
+    padding: 18px 16px;
   }
 }

@@ -6,20 +6,31 @@ import type { Child } from "hono/jsx";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import { projectBalance } from "../billing/balance-projection";
-import type { ClientInput, Clients } from "../billing/clients";
+import type { ClientInput, ClientRecord, Clients } from "../billing/clients";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
 import type { Reminders } from "../billing/reminders";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { OperatorSettings } from "../operator-settings";
 import type { AdminEnv } from "./admin-env";
 import {
   ClientsView,
   ClientView,
+  type Confirmation,
   LedgerView,
+  type PriceFormValues,
   SettingsView,
   StatementView,
 } from "./billing-views";
-import { monthOf, parseDecimal } from "./format";
+import {
+  dayIn,
+  formatCreditsOf,
+  formatDateTime,
+  formatEuros,
+  formatShare,
+  monthOf,
+  parseDecimal,
+} from "./format";
 import type { Notice, PageSession } from "./layout";
 
 /** The clients, their ledger and the reminders, as the admin's pages use them. */
@@ -97,6 +108,18 @@ const NOTICES: Record<string, Notice> = {
     kind: "error",
     text: "Vérifiez le numéro, la date, le montant, les crédits et la note.",
   },
+  "invoice-cancelled": {
+    kind: "success",
+    text: "Facture annulée par l'avoir : elle n'est plus due, aucune relance ne partira, et ses crédits sont retirés du solde.",
+  },
+  "over-invoice": {
+    kind: "error",
+    text: "Cet avoir dépasse ce qui reste de la facture : son montant ou ses crédits.",
+  },
+  "unknown-invoice": {
+    kind: "error",
+    text: "Cette facture n'existe pas chez ce client.",
+  },
   adjusted: { kind: "success", text: "Ajustement enregistré." },
   "adjustment-replayed": {
     kind: "info",
@@ -129,6 +152,14 @@ const NOTICES: Record<string, Notice> = {
     text: "Le taux doit être positif, six décimales au plus.",
   },
   "mail-sent": { kind: "success", text: "Mail de test envoyé." },
+  "operator-set": {
+    kind: "success",
+    text: "Nom de l'opérateur enregistré : il signe les prochains mails.",
+  },
+  "invalid-operator": {
+    kind: "error",
+    text: "Le nom tient en 120 caractères au plus.",
+  },
   "mail-failed": {
     kind: "error",
     text: "Le mail de test n'est pas parti : voir les journaux de l'admin.",
@@ -204,10 +235,11 @@ export function addBillingRoutes(
     readonly billing: Billing;
     readonly gateway: GatewayClient;
     readonly auditLog: AuditLog;
+    readonly operatorSettings: OperatorSettings;
   },
   tools: BillingRouteTools,
 ): void {
-  const { billing, gateway, auditLog } = dependencies;
+  const { billing, gateway, auditLog, operatorSettings } = dependencies;
   const { clients, ledger, reminders } = billing;
 
   /** The month of the query, or this month. */
@@ -257,14 +289,17 @@ export function addBillingRoutes(
   const notFound = (c: Context) =>
     tools.render(c, <p>Ce client n'existe pas.</p>, 404);
 
-  /** A change: checks the passkey, then runs `change` on the client. */
+  /**
+   * A change: checks the passkey, then runs `change` on the client, which
+   * names the notice to show, or asks the operator to confirm first.
+   */
   function clientChange(
     path: string,
     change: (
       c: Context<AdminEnv>,
       clientId: number,
       fields: Record<string, unknown>,
-    ) => string,
+    ) => string | Confirmation,
   ) {
     routes.post(path, async (c) => {
       const client = clientOf(c);
@@ -273,16 +308,62 @@ export function addBillingRoutes(
       const redirect = tools.recentCheckRedirect(c, base);
       if (redirect !== null) return redirect;
       const outcome = change(c, client.id, await form(c));
+      if (typeof outcome !== "string") {
+        return clientPage(c, client, { confirmation: outcome });
+      }
       return c.redirect(`${base}?${outcome}`, 303);
     });
+  }
+
+  /** The form's text fields, sent again with a confirmation. */
+  const textFields = (fields: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(fields).filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === "string" && entry[0] !== "csrf",
+      ),
+    );
+
+  /**
+   * A confirmation when a movement of `hundredths` would take the balance
+   * below zero, naming the alert the client would be mailed; null otherwise.
+   */
+  function negativeBalanceConfirmation(
+    c: Context<AdminEnv>,
+    clientId: number,
+    hundredths: number,
+    fields: Record<string, unknown>,
+  ): Confirmation | null {
+    const before = ledger.balance(clientId);
+    const after = before + hundredths;
+    const { confirmNegative } = fields;
+    if (after >= 0 || confirmNegative === "yes") return null;
+    const mailed = before > 0;
+    return {
+      text: `Après ce mouvement, le solde passera à ${formatCreditsOf(after)}.${mailed ? " Le client et vous recevrez le mail « Solde de crédits épuisé », qui annonce un dépassement à déduire de la prochaine recharge." : ""} Confirmez-vous ?`,
+      action: new URL(c.req.url).pathname,
+      fields: textFields(fields),
+      confirmField: "confirmNegative",
+    };
   }
 
   routes.get("/clients", async (c) => {
     const month = monthParam(c);
     const usage = await usageOf(month);
+    const current = month === monthOf(tools.now());
+    const monthEnd = `${month}-31`;
     const rows = clients.list().map((client) => ({
       client,
       balanceHundredths: ledger.balance(client.id),
+      // A past month shows the balance at its end; none before the client.
+      shownBalanceHundredths: current
+        ? ledger.balance(client.id)
+        : client.createdAt.slice(0, 10) > monthEnd
+          ? null
+          : (ledger
+              .dailyBalances(client.id)
+              .filter((day) => day.day <= monthEnd)
+              .at(-1)?.balanceHundredths ?? 0),
       margin:
         usage === null ? null : marginOf(client.id, client.apps, month, usage),
     }));
@@ -293,6 +374,7 @@ export function addBillingRoutes(
         month={month}
         months={lastMonths(tools.now())}
         rows={rows}
+        currentMonth={current}
         waiting={ledger.waitingReports()}
         usageMissing={usage === null}
         notice={noticeOf(c)}
@@ -321,9 +403,20 @@ export function addBillingRoutes(
     return c.redirect(`/clients/${created.id}?ok=client-created`, 303);
   });
 
-  routes.get("/clients/:id", async (c) => {
-    const client = clientOf(c);
-    if (client === null) return notFound(c);
+  /**
+   * A client's page; `confirmation`: a change to confirm, shown first;
+   * `priceForm`: a refused tariff, as typed.
+   */
+  async function clientPage(
+    c: Context<AdminEnv>,
+    client: ClientRecord,
+    shown: {
+      readonly confirmation?: Confirmation;
+      readonly priceForm?: PriceFormValues;
+      readonly notice?: Notice;
+      readonly status?: 200 | 400;
+    } = {},
+  ) {
     const month = monthOf(tools.now());
     let freeApps: string[] | null;
     let usage: MonthUsage | null;
@@ -345,7 +438,7 @@ export function addBillingRoutes(
       freeApps = null;
       usage = null;
     }
-    const today = new Date(tools.now()).toISOString().slice(0, 10);
+    const today = dayIn(tools.now());
     const history = ledger.dailyBalances(client.id);
     return tools.render(
       c,
@@ -360,6 +453,10 @@ export function addBillingRoutes(
         prices={clients.prices(client.id)}
         invoices={ledger.invoices(client.id)}
         creditNotes={ledger.creditNotes(client.id)}
+        adjustments={ledger
+          .movements(client.id)
+          .filter((movement) => movement.kind === "adjustment")
+          .slice(0, 20)}
         reminders={reminders.list(client.id)}
         waiting={ledger
           .waitingReports()
@@ -367,9 +464,18 @@ export function addBillingRoutes(
         freeApps={freeApps}
         adjustmentKey={randomBytes(16).toString("base64url")}
         today={today}
-        notice={noticeOf(c)}
+        notice={shown.notice ?? noticeOf(c)}
+        confirmation={shown.confirmation ?? null}
+        priceForm={shown.priceForm ?? null}
       />,
+      shown.status ?? 200,
     );
+  }
+
+  routes.get("/clients/:id", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    return clientPage(c, client);
   });
 
   clientChange("/clients/:id", (_c, clientId, fields) => {
@@ -404,20 +510,54 @@ export function addBillingRoutes(
     return "ok=app-detached";
   });
 
-  clientChange("/clients/:id/prices", (_c, clientId, fields) => {
+  routes.post("/clients/:id/prices", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const base = `/clients/${client.id}`;
+    const redirect = tools.recentCheckRedirect(c, base);
+    if (redirect !== null) return redirect;
+    const fields = await form(c);
     const parsed = priceFormSchema.safeParse(fields);
-    if (!parsed.success) return "error=invalid-price";
-    clients.setPrice(clientId, {
+    if (!parsed.success) {
+      const typed = (value: unknown) =>
+        typeof value === "string" ? value.slice(0, 40) : "";
+      const { costMultiple, creditPrice } = fields;
+      return clientPage(c, client, {
+        priceForm: {
+          costMultiple: typed(costMultiple),
+          creditPrice: typed(creditPrice),
+        },
+        notice: NOTICES["invalid-price"] as Notice,
+        status: 400,
+      });
+    }
+    clients.setPrice(client.id, {
       costMultipleThousandths: parsed.data.costMultiple,
       creditPriceMicroEur: parsed.data.creditPrice,
     });
     billing.syncSoon();
-    return "ok=price-set";
+    return c.redirect(`${base}?ok=price-set`, 303);
   });
 
-  clientChange("/clients/:id/invoices", (_c, clientId, fields) => {
+  clientChange("/clients/:id/invoices", (c, clientId, fields) => {
     const parsed = documentFormSchema.safeParse(fields);
     if (!parsed.success) return "error=invalid-invoice";
+    const tariff = clients.prices(clientId)[0]?.creditPriceMicroEur;
+    const { confirmTariff } = fields;
+    if (tariff !== undefined && confirmTariff !== "yes") {
+      // The invoice's price of a credit, in micro-euros, against the tariff.
+      const invoiced =
+        (BigInt(parsed.data.amount) * 1_000_000n) / BigInt(parsed.data.credits);
+      const gap = invoiced - BigInt(tariff);
+      if ((gap < 0n ? -gap : gap) * 10n > BigInt(tariff)) {
+        return {
+          text: `Cette facture revient à ${formatEuros(Number(invoiced))} le crédit, alors que le tarif du client est de ${formatEuros(tariff)} le crédit (écart de ${formatShare(Number(gap), tariff)}). Vérifiez le montant et les crédits. Confirmez-vous ?`,
+          action: new URL(c.req.url).pathname,
+          fields: textFields(fields),
+          confirmField: "confirmTariff",
+        };
+      }
+    }
     const recorded = ledger.recordInvoice(clientId, {
       number: parsed.data.number,
       issuedOn: parsed.data.issuedOn,
@@ -447,25 +587,78 @@ export function addBillingRoutes(
     },
   );
 
-  clientChange("/clients/:id/credit-notes", (_c, clientId, fields) => {
+  /** Records a credit note, against `invoiceId` when it cancels one. */
+  function creditNote(
+    c: Context<AdminEnv>,
+    clientId: number,
+    fields: Record<string, unknown>,
+    invoiceId: number | undefined,
+  ): string | Confirmation {
     const parsed = documentFormSchema
       .extend({ note: noteSchema })
       .safeParse(fields);
     if (!parsed.success) return "error=invalid-credit-note";
+    const confirmation = negativeBalanceConfirmation(
+      c,
+      clientId,
+      -parsed.data.credits,
+      fields,
+    );
+    if (confirmation !== null) return confirmation;
     const recorded = ledger.recordCreditNote(clientId, {
       number: parsed.data.number,
       issuedOn: parsed.data.issuedOn,
       amountCents: parsed.data.amount,
       creditsHundredths: parsed.data.credits,
       note: parsed.data.note,
+      ...(invoiceId !== undefined && { invoiceId }),
     });
-    if (recorded.kind === "over_limit") return "error=over-limit";
-    if (recorded.kind !== "recorded") return "error=credit-note-duplicate";
+    switch (recorded.kind) {
+      case "recorded":
+        break;
+      case "over_limit":
+        return "error=over-limit";
+      case "over_invoice":
+        return "error=over-invoice";
+      case "unknown_invoice":
+        return "error=unknown-invoice";
+      default:
+        return "error=credit-note-duplicate";
+    }
     billing.syncSoon();
-    return "ok=credit-note-recorded";
+    const invoice = ledger.invoices(clientId).find((i) => i.id === invoiceId);
+    return invoice !== undefined &&
+      invoice.paidOn === null &&
+      invoice.dueCents === 0
+      ? "ok=invoice-cancelled"
+      : "ok=credit-note-recorded";
+  }
+
+  /** An invoice id of a form or a path; 0, which none has, when it is not one. */
+  const invoiceIdOf = (value: unknown) => {
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  };
+
+  clientChange("/clients/:id/credit-notes", (c, clientId, fields) => {
+    const { invoiceId } = fields;
+    return creditNote(
+      c,
+      clientId,
+      fields,
+      invoiceId === undefined || invoiceId === ""
+        ? undefined
+        : invoiceIdOf(invoiceId),
+    );
   });
 
-  clientChange("/clients/:id/adjustments", (_c, clientId, fields) => {
+  clientChange(
+    "/clients/:id/invoices/:invoiceId/cancel",
+    (c, clientId, fields) =>
+      creditNote(c, clientId, fields, invoiceIdOf(c.req.param("invoiceId"))),
+  );
+
+  clientChange("/clients/:id/adjustments", (c, clientId, fields) => {
     const parsed = z
       .object({
         credits: decimal(2).pipe(z.number().refine((n) => n !== 0)),
@@ -474,6 +667,11 @@ export function addBillingRoutes(
       })
       .safeParse(fields);
     if (!parsed.success) return "error=invalid-adjustment";
+    // A form sent again is a replay: nothing to confirm.
+    const confirmation = ledger.hasAdjustment(parsed.data.idempotencyKey)
+      ? null
+      : negativeBalanceConfirmation(c, clientId, parsed.data.credits, fields);
+    if (confirmation !== null) return confirmation;
     const adjusted = ledger.adjust(clientId, {
       hundredths: parsed.data.credits,
       note: parsed.data.note,
@@ -563,31 +761,33 @@ export function addBillingRoutes(
       month,
       lines: lines.length,
     });
+    // For a French spreadsheet: a BOM, `;` between fields, decimal commas,
+    // days and times as the admin shows them.
     const decimals = (value: number, places: number) => {
       const sign = value < 0 ? "-" : "";
       const magnitude = Math.abs(value);
       const scale = 10 ** places;
-      return `${sign}${Math.floor(magnitude / scale)}.${String(magnitude % scale).padStart(places, "0")}`;
+      return `${sign}${Math.floor(magnitude / scale)},${String(magnitude % scale).padStart(places, "0")}`;
     };
     const header = [
-      "reported at",
-      "app",
-      "copy ref",
-      "attempt ref",
-      "calls",
-      "calls of unknown cost",
-      "cost USD",
-      "EUR per USD",
-      "cost EUR",
-      "cost multiple",
-      "credit price EUR",
-      "credits",
-      "credits EUR",
-      "refunded",
-    ].join("\t");
+      "Signalée le",
+      "App",
+      "Référence de copie",
+      "Référence de tentative",
+      "Appels",
+      "Appels sans coût connu",
+      "Coût (USD)",
+      "1 USD en €",
+      "Coût (€)",
+      "Multiple du coût",
+      "Prix du crédit (€)",
+      "Crédits débités",
+      "Valeur des crédits (€)",
+      "Remboursée",
+    ].join(";");
     const rows = lines.map((line) =>
       [
-        line.at,
+        formatDateTime(line.at),
         line.app,
         line.copyRef,
         line.attemptRef,
@@ -600,12 +800,12 @@ export function addBillingRoutes(
         decimals(line.creditPriceMicroEur, 6),
         decimals(line.debitedHundredths, 2),
         decimals(line.valueMicroEur, 6),
-        line.refunded ? "yes" : "no",
-      ].join("\t"),
+        line.refunded ? "oui" : "non",
+      ].join(";"),
     );
-    return c.body(`${[header, ...rows].join("\n")}\n`, 200, {
-      "content-type": "text/tab-separated-values; charset=utf-8",
-      "content-disposition": `attachment; filename="statement-${client.id}-${month}.tsv"`,
+    return c.body(`\uFEFF${[header, ...rows].join("\r\n")}\r\n`, 200, {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="releve-${client.id}-${month}.csv"`,
     });
   });
 
@@ -618,6 +818,7 @@ export function addBillingRoutes(
         rates={clients.exchangeRates()}
         mailer={mailer?.description ?? null}
         operatorEmail={mailer?.operatorEmail ?? null}
+        operatorName={operatorSettings.operatorName()}
         notice={noticeOf(c)}
       />,
     );
@@ -635,6 +836,19 @@ export function addBillingRoutes(
     clients.setExchangeRate(parsed.data.rate);
     billing.syncSoon();
     return c.redirect("/settings?ok=rate-set", 303);
+  });
+
+  routes.post("/settings/operator", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({ operatorName: text(120) })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/settings?error=invalid-operator", 303);
+    }
+    operatorSettings.setOperatorName(parsed.data.operatorName);
+    return c.redirect("/settings?ok=operator-set", 303);
   });
 
   routes.post("/settings/test-mail", async (c) => {

@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import type {
+  AppKeyListing,
   CopyUsageList,
   MonthUsage,
   PriceList,
@@ -7,24 +8,27 @@ import type {
   UsageDay,
   UsageMonth,
 } from "@metered/protocol";
-import type { Invoice, WaitingReports } from "../billing/ledger";
+import type { CopyDebit, Invoice, WaitingReports } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { DriftCheck } from "../prices/price-book";
 import { ColumnChart } from "./charts";
 import {
   daysOfMonth,
   formatCount,
-  formatCredits,
+  formatCountOf,
+  formatCreditsOf,
   formatDateTime,
   formatDay,
   formatEuros,
   formatShare,
   formatUsd,
   formatUsdExact,
+  formatUsdShort,
   monthLabel,
   shortMonthLabel,
 } from "./format";
-import { Page, type PageSession, Panel } from "./layout";
+import { ActionForm, Page, type PageSession, Panel } from "./layout";
+import { capReached, spentUsd } from "./operation-views";
 import { PROVIDER_LABELS, totalOf, totalsBy } from "./usage-totals";
 
 function Usd(props: { microUsd: number }) {
@@ -111,6 +115,8 @@ type Attention = {
   readonly title: string;
   readonly detail: string;
   readonly href: string;
+  /** It can be marked seen: it shows again once it counts more calls. */
+  readonly acknowledge?: { readonly topic: string; readonly calls: number };
 };
 
 const LEVEL_BADGES: Record<Attention["level"], [string, string]> = {
@@ -133,11 +139,18 @@ function attentionItems(input: {
   month: string;
   margin: MonthMargin;
   usageTotal: ReturnType<typeof totalOf>;
+  usageRows: MonthUsage["rows"];
+  priceList: PriceList;
+  /** The apps a client has. */
+  attachedApps: ReadonlySet<string>;
+  acknowledgedCalls: (topic: string) => number;
   toConfirm: number;
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
   /** Reports of the gateway in conflict with the ledger's. */
   reportConflicts: number;
+  /** The app keys, with their limits and spend. */
+  keys: readonly AppKeyListing[];
   /** The last check of the price list against models.dev, or null. */
   priceCheck: DriftCheck | null;
   priceListVersion: string;
@@ -160,7 +173,7 @@ function attentionItems(input: {
       items.push({
         level: client.state === "spent" ? "urgent" : "warn",
         title: `${client.name} : ${client.state === "spent" ? "solde épuisé" : "solde sous le seuil"}`,
-        detail: `${formatCredits(client.balanceHundredths)} crédits`,
+        detail: formatCreditsOf(client.balanceHundredths),
         href: `/clients/${client.id}`,
       });
     }
@@ -182,7 +195,7 @@ function attentionItems(input: {
   for (const waiting of input.waiting) {
     items.push({
       level: "warn",
-      title: `${formatCount(waiting.reports)} copie(s) en attente de débit`,
+      title: `${formatCountOf(waiting.reports, "copie", "copies")} en attente de débit`,
       detail: `${waiting.app} : ${WAITING_SHORT[waiting.reason]}`,
       href:
         waiting.clientId === null ? "/clients" : `/clients/${waiting.clientId}`,
@@ -191,26 +204,70 @@ function attentionItems(input: {
   if (input.reportConflicts > 0) {
     items.push({
       level: "urgent",
-      title: `${formatCount(input.reportConflicts)} rapport(s) de la passerelle en conflit`,
+      title: `${formatCountOf(input.reportConflicts, "rapport", "rapports")} de la passerelle en conflit`,
       detail:
         "un id ou une copie déjà tenus, avec un autre contenu : rien n'est débité ; comparez les deux stockages (une restauration ?)",
       href: "/clients",
     });
   }
-  if (input.usageTotal.callsWithoutPrice > 0) {
+  for (const key of input.keys) {
+    const reached = capReached(key);
+    if (reached === null || key.limits === null || key.spend === null) {
+      continue;
+    }
+    const day = reached === "24h";
     items.push({
-      level: "warn",
-      title: `${formatCount(input.usageTotal.callsWithoutPrice)} appel(s) sans prix`,
-      detail: "un modèle manque à la grille de prix",
-      href: `/usage?month=${input.month}`,
+      level: "urgent",
+      title: `${key.app} : plafond de ${day ? "24 h" : "30 jours"} atteint`,
+      detail: `clé n° ${key.id}, ses appels sont refusés (429) : ${spentUsd(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
+      href: `/keys/${key.id}/limits`,
     });
   }
-  if (input.usageTotal.callsWithUnknownUsage > 0) {
+  const waitingWithoutClient = new Set(
+    input.waiting.filter((w) => w.clientId === null).map((w) => w.app),
+  );
+  for (const { key: app, totals } of totalsBy(input.usageRows, (r) => r.app)) {
+    if (input.attachedApps.has(app) || waitingWithoutClient.has(app)) continue;
     items.push({
       level: "warn",
-      title: `${formatCount(input.usageTotal.callsWithUnknownUsage)} appel(s) à usage inconnu`,
-      detail: "réponse sans usage lisible, ou coupée",
+      title: `${app} : app sans client`,
+      detail: `${formatCountOf(totals.calls, "appel", "appels")} ce mois-ci ; ses copies ne seront débitées qu'une fois l'app rattachée à un client`,
+      href: "/clients",
+    });
+  }
+  const priced = (provider: Provider, model: string | null) =>
+    input.priceList.models.some(
+      (entry) =>
+        entry.provider === provider &&
+        (entry.model === model || (entry.aliases ?? []).includes(model ?? "")),
+    );
+  for (const { key, totals } of totalsBy(
+    input.usageRows.filter((row) => row.callsWithoutPrice > 0),
+    (row) => `${row.provider}/${row.model ?? "unknown-model"}`,
+  )) {
+    const [provider, model] = key.split("/") as [Provider, string];
+    if (priced(provider, model)) continue;
+    const topic = `no-price:${key}:${input.month}`;
+    const calls = totals.callsWithoutPrice;
+    if (calls <= input.acknowledgedCalls(topic)) continue;
+    items.push({
+      level: "warn",
+      title: `${key} : ${formatCountOf(calls, "appel", "appels")} sans prix`,
+      detail: "modèle absent de la grille de prix : fixez son prix",
+      href: `/prices/own?provider=${provider}&model=${encodeURIComponent(model)}`,
+      acknowledge: { topic, calls },
+    });
+  }
+  const unknownTopic = `unknown-usage:${input.month}`;
+  const unknownCalls = input.usageTotal.callsWithUnknownUsage;
+  if (unknownCalls > input.acknowledgedCalls(unknownTopic)) {
+    items.push({
+      level: "warn",
+      title: `${formatCountOf(unknownCalls, "appel", "appels")} à usage inconnu`,
+      detail:
+        "réponse sans usage lisible, ou coupée : le fournisseur a pu les facturer",
       href: `/usage?month=${input.month}`,
+      acknowledge: { topic: unknownTopic, calls: unknownCalls },
     });
   }
   if (input.toConfirm > 0) {
@@ -252,7 +309,7 @@ function priceAttention(input: {
       items.push({
         level: "warn",
         title: `${formatCount(differs.length)} prix diffèrent de models.dev`,
-        detail: `${new Set(differs.map((f) => f.model)).size} modèle(s) de la grille en service`,
+        detail: `${formatCountOf(new Set(differs.map((f) => f.model)).size, "modèle", "modèles")} de la grille en service`,
         href: "/prices#check",
       });
     }
@@ -274,7 +331,7 @@ function priceAttention(input: {
   if (input.openDrafts > 0) {
     items.push({
       level: "info",
-      title: `${formatCount(input.openDrafts)} brouillon(s) de grille à approuver`,
+      title: `${formatCountOf(input.openDrafts, "brouillon", "brouillons")} de grille à approuver`,
       detail: "rien ne change avant votre approbation",
       href: "/prices#drafts",
     });
@@ -299,6 +356,11 @@ export function OverviewView(props: {
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
   reportConflicts: number;
+  keys: readonly AppKeyListing[];
+  /** The apps a client has. */
+  attachedApps: ReadonlySet<string>;
+  /** The calls of a topic of « À traiter » when it was marked seen. */
+  acknowledgedCalls: (topic: string) => number;
   priceCheck: DriftCheck | null;
   openDrafts: number;
   today: string;
@@ -318,10 +380,15 @@ export function OverviewView(props: {
     month: props.month,
     margin,
     usageTotal: total,
+    usageRows: props.usage.rows,
+    priceList: props.priceList,
+    attachedApps: props.attachedApps,
+    acknowledgedCalls: props.acknowledgedCalls,
     toConfirm,
     unpaid: props.unpaid,
     waiting: props.waiting,
     reportConflicts: props.reportConflicts,
+    keys: props.keys,
     priceCheck: props.priceCheck,
     priceListVersion: props.priceList.version,
     openDrafts: props.openDrafts,
@@ -344,7 +411,7 @@ export function OverviewView(props: {
         <Kpi
           label="Facturé"
           value={formatEuros(margin.valueMicroEur)}
-          sub={`${formatCredits(margin.debitedHundredths)} crédits débités`}
+          sub={`${formatCreditsOf(margin.debitedHundredths)} ${Math.abs(margin.debitedHundredths) < 200 ? "débité" : "débités"}`}
         />
         <Kpi
           label="Coût fournisseurs"
@@ -435,7 +502,7 @@ export function OverviewView(props: {
             <span>
               {attention.length === 0
                 ? "rien"
-                : `${urgent} urgent(s), ${attention.length - urgent} autre(s)`}
+                : `${formatCountOf(urgent, "urgent", "urgents")}, ${formatCountOf(attention.length - urgent, "autre", "autres")}`}
             </span>
           }
         >
@@ -448,8 +515,35 @@ export function OverviewView(props: {
                 return (
                   <li>
                     <span class={`badge ${badge}`}>{label}</span>
-                    <a href={item.href}>{item.title}</a>
-                    <span class="dim">{item.detail}</span>
+                    <span class="alert-text">
+                      <a href={item.href}>{item.title}</a>
+                      <span class="dim">{item.detail}</span>
+                    </span>
+                    {item.acknowledge !== undefined && (
+                      <ActionForm
+                        action="/attention/acknowledge"
+                        csrfToken={props.session.csrfToken}
+                        class="alert-seen"
+                      >
+                        <input
+                          type="hidden"
+                          name="topic"
+                          value={item.acknowledge.topic}
+                        />
+                        <input
+                          type="hidden"
+                          name="calls"
+                          value={String(item.acknowledge.calls)}
+                        />
+                        <button
+                          type="submit"
+                          class="link small"
+                          title="Ne plus l'afficher, jusqu'à de nouveaux appels"
+                        >
+                          Vu
+                        </button>
+                      </ActionForm>
+                    )}
                   </li>
                 );
               })}
@@ -530,6 +624,20 @@ export function OverviewView(props: {
   );
 }
 
+/** A copy's debit, linked to its line of the client's ledger. */
+function CopyDebitCell(props: { debit: CopyDebit | null }) {
+  const { debit } = props;
+  if (debit === null) {
+    return <span class="dim">non débitée</span>;
+  }
+  return (
+    <a href={`/clients/${debit.clientId}/ledger#movement-${debit.movementId}`}>
+      débitée : {formatCreditsOf(debit.debitedHundredths)}
+      {debit.refunded && ", remboursée"}
+    </a>
+  );
+}
+
 /** The client an app belongs to, for the usage tables. */
 export type AppClient = { readonly id: number; readonly name: string };
 
@@ -543,6 +651,8 @@ export function UsageView(props: {
   ref: string | null;
   refError: boolean;
   appClients: ReadonlyMap<string, AppClient>;
+  /** The debit of each listed copy that has one, by `app` and copy ref. */
+  copyDebit: (app: string, copyRef: string) => CopyDebit | null;
 }) {
   const total = totalOf(props.usage.rows);
   const apps = totalsBy(props.usage.rows, (row) => row.app);
@@ -620,7 +730,7 @@ export function UsageView(props: {
           <ColumnChart
             id="calls-to-watch"
             title={`Appels en échec, sans prix et à usage inconnu par jour, ${monthLabel(props.month)}`}
-            summary={`${formatCount(total.failedCalls)} appel(s) en échec, ${formatCount(total.callsWithoutPrice)} sans prix et ${formatCount(total.callsWithUnknownUsage)} à usage inconnu ce mois-ci, jour par jour. Un appel peut être en échec et à usage inconnu à la fois.`}
+            summary={`${formatCountOf(total.failedCalls, "appel", "appels")} en échec, ${formatCount(total.callsWithoutPrice)} sans prix et ${formatCount(total.callsWithUnknownUsage)} à usage inconnu ce mois-ci, jour par jour. Un appel peut être en échec et à usage inconnu à la fois.`}
             categories={dayNames}
             axisLabels={dayAxis}
             head="Jour"
@@ -854,6 +964,7 @@ export function UsageView(props: {
                 <th class="num">En échec</th>
                 <th class="num">Coût (USD)</th>
                 <th>Dernier appel</th>
+                <th>Débit</th>
               </tr>
             </thead>
             <tbody>
@@ -878,6 +989,11 @@ export function UsageView(props: {
                     <Usd microUsd={copy.costMicroUsd} />
                   </td>
                   <td class="mono">{formatDateTime(copy.lastCallAt)}</td>
+                  <td>
+                    <CopyDebitCell
+                      debit={props.copyDebit(copy.app, copy.copyRef)}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>

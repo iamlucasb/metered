@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import { createHash } from "node:crypto";
 import type { Child } from "hono/jsx";
-import { formatCount } from "./format";
+import { formatCount, formatCreditsOf } from "./format";
 
 /**
  * The screens of the signed-in admin, in the order of the sidebar, by group;
@@ -92,6 +92,8 @@ export type PageSession = {
   readonly csrfToken: string;
   /** The passkey check is younger than 15 minutes. */
   readonly recent: boolean;
+  /** What the last check was: a passkey, or a recovery code at sign-in. */
+  readonly verifiedWith: "passkey" | "recovery_code";
   readonly clients: readonly SidebarClient[];
 };
 
@@ -181,91 +183,121 @@ function Sidebar(props: {
   const groups = [...new Set(SCREENS.map((screen) => screen.group))];
   return (
     <aside class="side">
-      <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">
-          ▍
-        </span>
-        metered <span class="env">admin</span>
-      </a>
-      <button type="button" class="search" data-palette-open>
-        Rechercher… <kbd>⌘K</kbd>
-      </button>
-      <nav aria-label="Écrans">
-        {groups.map((group) => (
-          <>
-            <p class="side-group">{group}</p>
-            {SCREENS.filter((screen) => screen.group === group).map(
-              (screen) => (
-                <>
-                  <a
-                    href={screen.href}
-                    data-go={screen.go}
-                    aria-current={
-                      screen.key === props.screen && props.clientId === null
-                        ? "page"
-                        : undefined
-                    }
-                  >
-                    {screen.label} <kbd>g {screen.go}</kbd>
-                  </a>
-                  {screen.key === "clients" &&
-                    props.session.clients.map((client) => (
-                      <a
-                        class="side-client"
-                        href={`/clients/${client.id}`}
-                        aria-current={
-                          client.id === props.clientId ? "page" : undefined
-                        }
-                      >
-                        <StateDot state={client.state} />
-                        <span class="side-client-name">{client.name}</span>
-                        <span
-                          class={
-                            client.balanceHundredths < 0 ? "num neg" : "num"
+      <div class="side-top">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            ▍
+          </span>
+          metered <span class="env">admin</span>
+        </a>
+        <button
+          type="button"
+          class="menu-toggle"
+          aria-expanded="false"
+          aria-controls="side-menu"
+          data-menu-toggle
+        >
+          Menu
+        </button>
+      </div>
+      <div class="side-menu" id="side-menu">
+        <button type="button" class="search" data-palette-open>
+          Rechercher… <kbd>⌘K</kbd>
+        </button>
+        <nav aria-label="Écrans">
+          {groups.map((group) => (
+            <>
+              <p class="side-group">{group}</p>
+              {SCREENS.filter((screen) => screen.group === group).map(
+                (screen) => (
+                  <>
+                    <a
+                      href={screen.href}
+                      data-go={screen.go}
+                      aria-current={
+                        screen.key === props.screen && props.clientId === null
+                          ? "page"
+                          : undefined
+                      }
+                    >
+                      {screen.label} <kbd>g {screen.go}</kbd>
+                    </a>
+                    {screen.key === "clients" &&
+                      props.session.clients.map((client) => (
+                        <a
+                          class="side-client"
+                          href={`/clients/${client.id}`}
+                          aria-current={
+                            client.id === props.clientId ? "page" : undefined
                           }
                         >
-                          {formatCount(
-                            Math.round(client.balanceHundredths / 100),
-                          )}
+                          <StateDot state={client.state} />
+                          <span class="side-client-name">{client.name}</span>
+                          <span
+                            class={
+                              client.balanceHundredths < 0 ? "num neg" : "num"
+                            }
+                            title={`Solde : ${formatCreditsOf(client.balanceHundredths)}`}
+                          >
+                            {formatCount(
+                              Math.round(client.balanceHundredths / 100),
+                            )}
+                          </span>
+                        </a>
+                      ))}
+                    {screen.key === "clients" &&
+                      props.session.clients.length > 0 && (
+                        <span class="side-legend">
+                          à droite : le solde en crédits, arrondi
                         </span>
-                      </a>
-                    ))}
-                </>
-              ),
-            )}
-          </>
-        ))}
-      </nav>
-      <div class="side-foot">
-        <fieldset class="theme">
-          <legend class="visually-hidden">Thème</legend>
-          <button type="button" data-theme-choice="auto" aria-pressed="true">
-            Auto
-          </button>
-          <button type="button" data-theme-choice="light" aria-pressed="false">
-            Clair
-          </button>
-          <button type="button" data-theme-choice="dark" aria-pressed="false">
-            Sombre
-          </button>
-        </fieldset>
-        <p>
-          {props.session.recent ? (
-            <span class="badge badge-ok">passkey vérifiée</span>
-          ) : (
-            <span class="badge badge-muted">passkey à revérifier</span>
-          )}
-        </p>
-        <div class="side-foot-links">
-          <button type="button" class="link" data-help-open>
-            Raccourcis <kbd>?</kbd>
-          </button>
-          <form method="post" action="/sign-out" class="sign-out">
-            <input type="hidden" name="csrf" value={props.session.csrfToken} />
-            <button type="submit" class="link">
-              Se déconnecter
+                      )}
+                  </>
+                ),
+              )}
+            </>
+          ))}
+        </nav>
+        <div class="side-foot">
+          <fieldset class="theme">
+            <legend class="visually-hidden">Thème</legend>
+            <button type="button" data-theme-choice="auto" aria-pressed="true">
+              Auto
             </button>
-          </form>
+            <button
+              type="button"
+              data-theme-choice="light"
+              aria-pressed="false"
+            >
+              Clair
+            </button>
+            <button type="button" data-theme-choice="dark" aria-pressed="false">
+              Sombre
+            </button>
+          </fieldset>
+          <p>
+            {!props.session.recent ? (
+              <span class="badge badge-muted">passkey à revérifier</span>
+            ) : props.session.verifiedWith === "passkey" ? (
+              <span class="badge badge-ok">passkey vérifiée</span>
+            ) : (
+              <span class="badge badge-warn">connecté par code de secours</span>
+            )}
+          </p>
+          <div class="side-foot-links">
+            <button type="button" class="link" data-help-open>
+              Raccourcis <kbd>?</kbd>
+            </button>
+            <form method="post" action="/sign-out" class="sign-out">
+              <input
+                type="hidden"
+                name="csrf"
+                value={props.session.csrfToken}
+              />
+              <button type="submit" class="link">
+                Se déconnecter
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </aside>

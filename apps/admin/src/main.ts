@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { readRequestSigner } from "@metered/protocol";
+import { createAcknowledgements } from "./acknowledgements";
 import { openAdminDatabase } from "./admin-database";
 import { createAuditLog } from "./audit-log";
 import { createAuth } from "./auth";
@@ -10,9 +11,11 @@ import { createSmtpMailer } from "./billing/mailer";
 import { createReminders } from "./billing/reminders";
 import { loadConfig } from "./config";
 import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
+import { createOperatorSettings } from "./operator-settings";
 import { createModelsDevSource } from "./prices/models-dev";
 import { createPriceBook } from "./prices/price-book";
 import { createAdminApp, MAX_REQUEST_BODY_BYTES } from "./web/admin-app";
+import { setDisplayTimeZone } from "./web/format";
 
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
@@ -45,6 +48,7 @@ function setUp() {
 }
 
 const { config, db } = setUp();
+setDisplayTimeZone(config.timeZone);
 const auditLog = createAuditLog(db);
 const auth = createAuth({ db, origin: config.origin, auditLog });
 const gateway = createGatewayClient({
@@ -53,7 +57,15 @@ const gateway = createGatewayClient({
 });
 const clients = createClients({ db, auditLog });
 const mailer = config.mail === null ? null : createSmtpMailer(config.mail);
-const reminders = createReminders({ db, auditLog, clients, mailer, log });
+const operatorSettings = createOperatorSettings({ db, auditLog });
+const reminders = createReminders({
+  db,
+  auditLog,
+  clients,
+  mailer,
+  log,
+  signature: () => operatorSettings.operatorName(),
+});
 const ledger = createLedger({
   db,
   auditLog,
@@ -145,6 +157,8 @@ const app = createAdminApp({
   auth,
   auditLog,
   prices,
+  acknowledgements: createAcknowledgements({ db, auditLog }),
+  operatorSettings,
   gateway,
   billing: {
     clients,

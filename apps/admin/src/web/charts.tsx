@@ -10,13 +10,17 @@ import type { Child } from "hono/jsx";
 const DEFAULT_WIDTH = 640;
 const PAD = { top: 10, right: 10, bottom: 22, left: 64 };
 
-/** A rounded step for about `ticks` gridlines over `span`. */
+/**
+ * A rounded step for about `ticks` gridlines over `span`: a whole number of
+ * the values' integer units, never a fraction of one.
+ */
 function niceStep(span: number, ticks: number): number {
   if (span <= 0) return 1;
   const raw = span / ticks;
   const power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].find((m) => m * power >= raw) ?? 10;
-  return step * power;
+  const steps = power >= 10 ? [1, 2, 2.5, 5, 10] : [1, 2, 5, 10];
+  const step = steps.find((m) => m * power >= raw) ?? 10;
+  return Math.max(1, step * power);
 }
 
 /** The value range drawn, zero included, and its gridlines. */

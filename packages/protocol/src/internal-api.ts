@@ -143,16 +143,6 @@ export const copyUsageListSchema = z.strictObject({
 });
 export type CopyUsageList = z.infer<typeof copyUsageListSchema>;
 
-/** An app key as listed: never the key, never its hash. */
-export const appKeyListingSchema = z.strictObject({
-  id: z.number().int().positive(),
-  app: z.string(),
-  createdAt: z.string(),
-  revokedAt: z.string().nullable(),
-});
-export type AppKeyListing = z.infer<typeof appKeyListingSchema>;
-export const appKeyListingsSchema = z.array(appKeyListingSchema);
-
 export const newAppKeyRequestSchema = z.strictObject({ app: appNameSchema });
 
 /**
@@ -213,6 +203,32 @@ export const DEFAULT_APP_KEY_LIMITS: AppKeyLimits = {
   models: null,
   allowUnpricedModels: false,
 };
+
+/**
+ * What an active key spent against its safety caps: the cost of its calls
+ * over the last 24 hours and the last 30 days, a call of unknown cost
+ * counted at the reserved cost, as the caps count it; calls in flight left
+ * out.
+ */
+export const appKeySpendSchema = z.strictObject({
+  lastDayMicroUsd: microUsd,
+  last30DaysMicroUsd: microUsd,
+});
+export type AppKeySpend = z.infer<typeof appKeySpendSchema>;
+
+/** An app key as listed: never the key, never its hash. */
+export const appKeyListingSchema = z.strictObject({
+  id: z.number().int().positive(),
+  app: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().nullable(),
+  /** An active key's limits; null once revoked. */
+  limits: appKeyLimitsSchema.nullable(),
+  /** An active key's spend against its caps; null once revoked. */
+  spend: appKeySpendSchema.nullable(),
+});
+export type AppKeyListing = z.infer<typeof appKeyListingSchema>;
+export const appKeyListingsSchema = z.array(appKeyListingSchema);
 
 /** A new app key: the only time the key itself leaves the gateway. */
 export const newAppKeySchema = z.strictObject({

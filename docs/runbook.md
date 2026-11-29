@@ -221,7 +221,9 @@ Then set the key's limits (ADR 0024): what it may spend over the last 24
 hours and the last 30 days, the worst-case cost reserved per call, and the
 operations and models the app uses. A key never given limits has the
 defaults (20 USD a day, 200 USD over 30 days, 1 USD reserved per call,
-every operation, every priced model); fit them to the app.
+every operation, every priced model); fit them to the app. The admin sets
+them in « Clés d'app », « Limites », after a passkey check, journaled; or
+from the console:
 
 ```sh
 docker exec <gateway-container> bun apps/gateway/src/key-cli.ts limits <id>
@@ -236,9 +238,10 @@ Amounts are USD, at most six decimals. `--operations all` and
 model missing from the price list (recorded without a cost, counted at the
 reserved cost). A call over a cap gets `429 safety_cap_reached` and leaves
 a `safety cap reached` line (app, key id, window) in the gateway's log;
-each change of limits leaves an `app key limits set` line. The admin has no
-screen for limits yet. Set budgets and limits at each provider as well:
-the safety cap is a guard, not the only one.
+each change of limits leaves an `app key limits set` line. « Clés d'app »
+shows each key's spend against its caps, and « À traiter » lists a key at
+its cap. Set budgets and limits at each provider as well: the safety cap is
+a guard, not the only one.
 
 Rotation, every 90 days and at once on any doubt: add a new key, set its
 limits, switch the app to it, then `revoke <id>` the old one. A revocation
@@ -631,8 +634,8 @@ references.
 1. **Mail.** Put the SMTP settings in `admin.env` (`SMTP_HOST`,
    `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
    `OPERATOR_EMAIL`; see `apps/admin/.env.example`) and redeploy. In
-   « Réglages », send a test mail. Without them, reminders wait in the
-   queue.
+   « Réglages », set the name that signs the mails to clients, and send a
+   test mail. Without them, reminders wait in the queue.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
    copies reported from then on; change it when you decide to, the history
    stays.
@@ -653,9 +656,12 @@ references.
 6. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
    with a note. Any other correction: « Ajustement », with a note. Credits
    paid back in money: issue a credit note in the platform, then record it
-   (« Avoirs »).
+   (« Avoirs »). An invoice recorded by mistake or cancelled: issue its
+   credit note in the platform, then « Annuler la facture » on the
+   invoice, in full or in part: it is no longer due nor reminded, and its
+   credits leave the balance (ADR 0029).
 7. **Each month.** « Relevé mensuel » of each client: the copies, their
-   real cost in euros and credits, exportable as TSV; « Clients » shows the
+   real cost in euros and credits, exportable as CSV; « Clients » shows the
    margin of the month.
 
 Copies « au coût incomplet » on a client's page: some of their calls used

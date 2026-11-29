@@ -106,7 +106,7 @@ describe("models.dev source: prices at a pinned commit", () => {
     expect(price?.fields.get("input")).toBe(100_000);
     expect(price?.notes).toEqual([
       "Écriture en cache tarifée par durée : celle de 30m est retenue.",
-      "La région change le prix : précisez celle de la route.",
+      "Le prix varie selon la région d'appel, que la grille n'indique pas pour ce modèle : le prix hors région est retenu. Pour celui de votre région, importez le modèle sous la forme fournisseur/modèle@région, par exemple @eu.",
       "Recherche web facturée à part : la passerelle ne la mesure pas.",
     ]);
   });

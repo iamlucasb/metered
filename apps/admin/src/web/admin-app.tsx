@@ -7,10 +7,15 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { html } from "hono/html";
 import type { Child } from "hono/jsx";
 import { z } from "zod";
+import {
+  ACKNOWLEDGEMENT_TOPIC,
+  type Acknowledgements,
+} from "../acknowledgements";
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { OperatorSettings } from "../operator-settings";
 import type { PriceBook } from "../prices/price-book";
 import type { AdminEnv } from "./admin-env";
 import {
@@ -20,7 +25,8 @@ import {
   SignInView,
 } from "./auth-views";
 import { addBillingRoutes, type Billing } from "./billing-routes";
-import { monthOf, monthsUpTo } from "./format";
+import { dayIn, monthOf, monthsUpTo } from "./format";
+import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
 import {
   BarePage,
   balanceStateOf,
@@ -32,6 +38,7 @@ import {
 } from "./layout";
 import {
   AuditView,
+  KeyLimitsView,
   KeysView,
   NewKeyView,
   SecurityView,
@@ -49,6 +56,10 @@ export type AdminAppDependencies = {
   readonly billing: Billing;
   /** Drafts, own prices and checks of the gateway's price list (ADR 0028). */
   readonly prices: PriceBook;
+  /** What the operator marked seen under « À traiter ». */
+  readonly acknowledgements: Acknowledgements;
+  /** The operator's name that signs the mails. */
+  readonly operatorSettings: OperatorSettings;
   /** The origin the operator opens; every change must come from it. */
   readonly origin: string;
   readonly now?: () => number;
@@ -183,6 +194,7 @@ export function createAdminApp(
     return {
       csrfToken: session.csrfToken,
       recent: auth.isRecent(session),
+      verifiedWith: session.verifiedWith,
       clients: sidebarClients(),
     };
   }
@@ -349,7 +361,11 @@ export function createAdminApp(
   app.get("/sign-in", (c) => {
     if (!auth.hasOperator()) return c.redirect("/setup", 303);
     if (c.get("session") !== null) return c.redirect("/", 303);
-    return c.html(document(<SignInView />));
+    const notice: Notice | null =
+      c.req.query("signed-out") === undefined
+        ? null
+        : { kind: "info", text: "Vous êtes déconnecté." };
+    return c.html(document(<SignInView notice={notice} />));
   });
   app.post("/sign-in/options", rateLimited, async (c) =>
     c.json(await auth.startSignIn()),
@@ -398,6 +414,7 @@ export function createAdminApp(
     "/prices",
     "/prices/*",
     "/audit",
+    "/attention/*",
     "/palette",
     "/security",
     "/security/*",
@@ -411,7 +428,7 @@ export function createAdminApp(
   app.post("/sign-out", (c) => {
     auth.signOut(c.get("token"));
     clearSessionCookie(c);
-    return c.redirect("/sign-in", 303);
+    return c.redirect("/sign-in?signed-out=1", 303);
   });
 
   app.get("/reauth", (c) => {
@@ -450,10 +467,11 @@ export function createAdminApp(
   app.get("/", async (c) => {
     const month = monthParam(c);
     const { clients, ledger } = dependencies.billing;
-    const [months, usage, priceList] = await Promise.all([
+    const [months, usage, priceList, keys] = await Promise.all([
       gateway.usageMonths(),
       gateway.monthUsage(month),
       gateway.priceList(),
+      gateway.appKeys(),
     ]);
     const trend = monthsUpTo(month, 6).map((m) => ({
       month: m,
@@ -477,6 +495,13 @@ export function createAdminApp(
           unpaid={ledger.unpaidInvoices()}
           waiting={ledger.waitingReports()}
           reportConflicts={ledger.reportConflicts().length}
+          keys={keys}
+          attachedApps={
+            new Set(clients.list().flatMap((client) => client.apps))
+          }
+          acknowledgedCalls={(topic) =>
+            dependencies.acknowledgements.acknowledgedCalls(topic)
+          }
           priceCheck={dependencies.prices.lastCheck()}
           openDrafts={
             dependencies.prices
@@ -487,10 +512,25 @@ export function createAdminApp(
                   draft.baseVersion === priceList.version,
               ).length
           }
-          today={new Date(now()).toISOString().slice(0, 10)}
+          today={dayIn(now())}
         />,
       ),
     );
+  });
+
+  app.post("/attention/acknowledge", async (c) => {
+    const parsed = z
+      .object({
+        topic: z.string().regex(ACKNOWLEDGEMENT_TOPIC),
+        calls: z.coerce.number().int().nonnegative().max(1_000_000_000),
+      })
+      .safeParse(await c.req.parseBody());
+    if (!parsed.success) return c.redirect("/", 303);
+    dependencies.acknowledgements.acknowledge(
+      parsed.data.topic,
+      parsed.data.calls,
+    );
+    return c.redirect(`/?month=${parsed.data.topic.slice(-7)}`, 303);
   });
 
   app.get("/usage", async (c) => {
@@ -520,6 +560,9 @@ export function createAdminApp(
           ref={ref}
           refError={!refValid}
           appClients={appClients()}
+          copyDebit={(app, copyRef) =>
+            dependencies.billing.ledger.debitOfCopy(app, copyRef)
+          }
         />,
       ),
     );
@@ -563,6 +606,13 @@ export function createAdminApp(
     }
     if (c.req.query("missing") !== undefined) {
       return { kind: "error", text: "Aucune clé active ne porte ce numéro." };
+    }
+    const limitsSet = c.req.query("limits-set");
+    if (limitsSet !== undefined && /^\d+$/.test(limitsSet)) {
+      return {
+        kind: "success",
+        text: `Limites de la clé n° ${limitsSet} enregistrées : la passerelle les applique dès maintenant.`,
+      };
     }
     const added = c.req.query("signing-key-added");
     if (added !== undefined && /^\d+$/.test(added)) {
@@ -684,6 +734,72 @@ export function createAdminApp(
     return c.redirect(`/keys?revoked=${id}`, 303);
   });
 
+  /** The active key of the path, or null. */
+  async function activeKeyOf(c: Context<AdminEnv>) {
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id)) return null;
+    const keys = await gateway.appKeys();
+    return keys.find((key) => key.id === id && key.revokedAt === null) ?? null;
+  }
+
+  app.get("/keys/:id/limits", async (c) => {
+    const listing = await activeKeyOf(c);
+    if (listing === null || listing.limits === null) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    return c.html(
+      document(
+        <KeyLimitsView
+          session={pageSession(signedInSession(c))}
+          listing={listing}
+          fields={keyLimitsFieldsOf(listing.limits)}
+          errors={[]}
+        />,
+      ),
+    );
+  });
+
+  app.post("/keys/:id/limits", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(
+      c,
+      session,
+      `/keys/${c.req.param("id")}/limits`,
+    );
+    if (redirect !== null) return redirect;
+    const listing = await activeKeyOf(c);
+    if (listing === null) return c.redirect("/keys?missing=1", 303);
+    const form = parseKeyLimitsForm(await c.req.parseBody({ all: true }));
+    if (form.limits === null) {
+      return c.html(
+        document(
+          <KeyLimitsView
+            session={pageSession(session)}
+            listing={listing}
+            fields={form.fields}
+            errors={form.errors}
+          />,
+        ),
+        400,
+      );
+    }
+    if (!(await gateway.setAppKeyLimits(listing.id, form.limits))) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    const { limits } = form;
+    auditLog.append("operator", "app_key.limits_set", {
+      keyId: listing.id,
+      app: listing.app,
+      safetyCapPerDayMicroUsd: limits.safetyCapPerDayMicroUsd,
+      safetyCapPer30DaysMicroUsd: limits.safetyCapPer30DaysMicroUsd,
+      reservedCostPerCallMicroUsd: limits.reservedCostPerCallMicroUsd,
+      operations: limits.operations?.join(", ") ?? null,
+      models: limits.models?.join(", ") ?? null,
+      allowUnpricedModels: limits.allowUnpricedModels,
+    });
+    return c.redirect(`/keys?limits-set=${listing.id}`, 303);
+  });
+
   app.get("/audit", (c) => {
     const before = Number(c.req.query("before"));
     return c.html(
@@ -792,7 +908,12 @@ export function createAdminApp(
   };
   addBillingRoutes(
     app,
-    { billing: dependencies.billing, gateway, auditLog },
+    {
+      billing: dependencies.billing,
+      gateway,
+      auditLog,
+      operatorSettings: dependencies.operatorSettings,
+    },
     routeTools,
   );
   addPriceRoutes(app, { prices: dependencies.prices, gateway }, routeTools);

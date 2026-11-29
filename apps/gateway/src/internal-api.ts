@@ -36,6 +36,7 @@ export type InternalApiDependencies = {
     | "listAppKeys"
     | "revokeAppKey"
     | "appKeyLimits"
+    | "keySpend"
     | "setAppKeyLimits"
     | "monthUsage"
     | "usageMonths"
@@ -201,7 +202,23 @@ export function createInternalApi(
   });
 
   app.get(INTERNAL_API_PATHS.appKeys, (c) =>
-    c.json<AppKeyListing[]>(store.listAppKeys()),
+    c.json<AppKeyListing[]>(
+      store.listAppKeys().map((key) => {
+        if (key.revokedAt !== null) {
+          return { ...key, limits: null, spend: null };
+        }
+        const limits = store.appKeyLimits(key.id);
+        return {
+          ...key,
+          limits,
+          spend: store.keySpend(
+            key.id,
+            Date.now(),
+            limits.reservedCostPerCallMicroUsd,
+          ),
+        };
+      }),
+    ),
   );
 
   app.post(INTERNAL_API_PATHS.appKeys, (c) => {

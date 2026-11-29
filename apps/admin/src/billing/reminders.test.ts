@@ -43,6 +43,7 @@ function setUp(mailer: "smtp" | "none" = "smtp") {
             operatorEmail: "operator@operator.example",
           }),
     log: (line) => logs.push(line),
+    signature: () => "Exemple Conseil",
     now: () => now,
   });
   ledger = createLedger({
@@ -106,6 +107,7 @@ describe("invoice reminders", () => {
     ]);
     expect(mail?.data).toMatch(/^Cc: operator@operator\.example$/m);
     const text = textOf(mail?.data ?? "");
+    expect(text.trimEnd()).toMatch(/Cordialement,\r?\nExemple Conseil$/);
     expect(text).toContain("INV-2030-0001");
     expect(text).toContain("10/01/2030");
     expect(text).toContain("12,00\u00a0€");
@@ -142,7 +144,48 @@ describe("invoice reminders", () => {
     expect(await at(30)).toEqual({ sent: 0, failed: 0 });
     expect(smtp.received).toEqual([]);
   });
+
+  it("sends nothing for an invoice a credit note cancelled", async () => {
+    cancel(1_200);
+    expect(await at(30)).toEqual({ sent: 0, failed: 0 });
+    expect(await at(60)).toEqual({ sent: 0, failed: 0 });
+    expect(smtp.received).toEqual([]);
+  });
+
+  it("withdraws a reminder queued for an invoice cancelled or paid before it went out", async () => {
+    setUp("none");
+    await at(30);
+    cancel(1_200);
+    setUp();
+    expect(await at(31)).toEqual({ sent: 0, failed: 0 });
+    expect(smtp.received).toEqual([]);
+    expect(reminders.list(1)).toMatchObject([
+      { kind: "invoice_30", sentAt: null, withdrawn: true },
+    ]);
+  });
+
+  it("reminds what is left to pay of an invoice cancelled in part", async () => {
+    cancel(200);
+    await at(30);
+    const text = textOf(smtp.received[0]?.data ?? "");
+    expect(text).toContain("12,00\u00a0€");
+    expect(text).toContain("reste à régler 10,00\u00a0€");
+  });
 });
+
+function cancel(amountCents: number) {
+  expect(
+    ledger.recordCreditNote(1, {
+      number: `CN-2030-${amountCents}`,
+      issuedOn: "2030-01-12",
+      amountCents,
+      // Fewer credits than the invoice granted: the balance stays above its threshold.
+      creditsHundredths: amountCents,
+      note: "Invoice recorded by mistake",
+      invoiceId: 1,
+    }),
+  ).toEqual({ kind: "recorded" });
+}
 
 describe("balance alerts", () => {
   it("mails the client and the operator when the balance falls under its threshold, then at zero", async () => {
@@ -174,6 +217,13 @@ describe("balance alerts", () => {
       "Solde de crédits épuisé : Atelier Exemple",
     ]);
     expect(textOf(smtp.received[0]?.data ?? "")).toContain("9,00 crédits");
+    // Below zero, the mail says how much is over, never a negative balance.
+    const spent = textOf(smtp.received[1]?.data ?? "");
+    expect(spent).toContain("est épuisé");
+    expect(spent).toContain(
+      "un dépassement de 1,00 crédit, déduit de la prochaine recharge",
+    );
+    expect(spent).not.toMatch(/-\s?\d/);
     for (const mail of smtp.received) {
       expect(mail.to.sort()).toEqual([
         "billing@client.example",
@@ -214,6 +264,12 @@ describe("delivery", () => {
     expect(reminders.list(1)).toMatchObject([
       { kind: "invoice_30", sentAt: null },
     ]);
+  });
+
+  it("describes its mail server in French, never a password", async () => {
+    expect(reminders.mailerSettings()?.description).toBe(
+      `127.0.0.1:${smtp.port}, sans chiffrement, expéditeur Billing <billing@operator.example>`,
+    );
   });
 
   it("sends a test mail to the operator", async () => {

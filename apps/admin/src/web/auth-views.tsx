@@ -16,11 +16,24 @@ export function SetupView() {
     <BarePage title="Première mise en service">
       <form data-action="setup" class="card">
         <p>
-          Lancez <code>bun run admin:setup</code> sur le serveur : la commande
-          affiche un jeton de mise en service, valable 30 minutes et une seule
-          fois. Collez-le ici, puis enregistrez votre passkey (Bitwarden, Touch
-          ID ou une clé de sécurité).
+          Collez le jeton de mise en service, valable 30 minutes et une seule
+          fois, puis enregistrez votre passkey (Bitwarden, Touch ID ou une clé
+          de sécurité).
         </p>
+        <ul class="hint">
+          <li>
+            Sur le serveur, la commande{" "}
+            <code>
+              {
+                "docker exec <conteneur de l'admin> bun apps/admin/src/setup-cli.ts"
+              }
+            </code>{" "}
+            l'affiche.
+          </li>
+          <li>
+            En démonstration, <code>bun run dev</code> l'affiche au démarrage.
+          </li>
+        </ul>
         <label>
           Jeton de mise en service
           <input

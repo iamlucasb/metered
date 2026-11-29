@@ -53,13 +53,37 @@ export type Invoice = InvoiceInput & {
   readonly id: number;
   readonly paidOn: string | null;
   readonly recordedAt: string;
+  /** What the credit notes against it cancel of its amount (ADR 0029). */
+  readonly cancelledCents: number;
+  /** What the credit notes against it took back of its credits. */
+  readonly cancelledCreditsHundredths: number;
+  /** What is left to pay: nothing once paid or cancelled in full. */
+  readonly dueCents: number;
+  readonly creditNoteNumbers: readonly string[];
 };
 
-/** A credit note of the platform: credits paid back, taken out. */
-export type CreditNoteInput = InvoiceInput & { readonly note: string };
-export type CreditNote = CreditNoteInput & {
+/**
+ * A credit note of the platform: credits taken out, paid back in money or
+ * against the invoice it cancels, in full or in part (ADR 0029).
+ */
+export type CreditNoteInput = InvoiceInput & {
+  readonly note: string;
+  /** The invoice it cancels, in full or in part. */
+  readonly invoiceId?: number;
+};
+export type CreditNote = Omit<CreditNoteInput, "invoiceId"> & {
   readonly id: number;
   readonly recordedAt: string;
+  readonly invoiceId: number | null;
+  readonly invoiceNumber: string | null;
+};
+
+/** Where a copy's debit is in a client's ledger, and how much it took. */
+export type CopyDebit = {
+  readonly clientId: number;
+  readonly movementId: number;
+  readonly debitedHundredths: number;
+  readonly refunded: boolean;
 };
 
 /** A line of a client's statement: one debited copy. */
@@ -167,16 +191,28 @@ export type Ledger = {
     invoiceId: number,
     paidOn: string,
   ): "marked" | "already_paid" | "unknown";
-  /** The unpaid invoices of every client, oldest first. */
+  /** The invoices of every client still due, oldest first. */
   unpaidInvoices(): (Invoice & { readonly clientId: number })[];
   creditNotes(clientId: number): CreditNote[];
-  /** Takes the credits out, once per number; the note is required. */
+  /**
+   * Takes the credits out, once per number; the note is required. Against an
+   * invoice, it cancels that much of it, never more than is left of its
+   * amount or its credits.
+   */
   recordCreditNote(
     clientId: number,
     creditNote: CreditNoteInput,
   ): {
-    readonly kind: "recorded" | "duplicate" | "unknown_client" | "over_limit";
+    readonly kind:
+      | "recorded"
+      | "duplicate"
+      | "unknown_client"
+      | "over_limit"
+      | "unknown_invoice"
+      | "over_invoice";
   };
+  /** An adjustment is already recorded under this form's key. */
+  hasAdjustment(idempotencyKey: string): boolean;
   /** A signed change with a required note, once per idempotency key. */
   adjust(
     clientId: number,
@@ -194,6 +230,8 @@ export type Ledger = {
     debitMovementId: number,
     note: string,
   ): { readonly kind: "recorded" | "not_a_debit" | "already_refunded" };
+  /** A copy's debit, if its report was debited. */
+  debitOfCopy(app: string, copyRef: string): CopyDebit | null;
   /** The id of the last consumption report the admin holds. */
   reportCursor(): number;
   /**
@@ -321,6 +359,52 @@ function movementOf(row: MovementRow): Movement {
   };
 }
 
+type InvoiceRow = {
+  id: number;
+  client_id: number;
+  number: string;
+  issued_on: string;
+  amount_cents: number;
+  credits_hundredths: number;
+  paid_on: string | null;
+  recorded_at: string;
+  cancelled_cents: number;
+  cancelled_credits: number;
+  credit_note_numbers: string | null;
+};
+
+/** An invoice with what its credit notes cancel; callers add WHERE and GROUP BY. */
+const INVOICE_SELECT = `
+SELECT i.id, i.client_id, i.number, i.issued_on, i.amount_cents,
+  i.credits_hundredths, i.paid_on, i.recorded_at,
+  COALESCE(SUM(n.amount_cents), 0) AS cancelled_cents,
+  COALESCE(SUM(n.credits_hundredths), 0) AS cancelled_credits,
+  GROUP_CONCAT(n.number, char(10)) AS credit_note_numbers
+FROM invoices i
+LEFT JOIN credit_notes n ON n.invoice_id = i.id`;
+
+function invoiceOf(row: InvoiceRow): Invoice {
+  return {
+    id: row.id,
+    number: row.number,
+    issuedOn: row.issued_on,
+    amountCents: row.amount_cents,
+    creditsHundredths: row.credits_hundredths,
+    paidOn: row.paid_on,
+    recordedAt: row.recorded_at,
+    cancelledCents: row.cancelled_cents,
+    cancelledCreditsHundredths: row.cancelled_credits,
+    dueCents:
+      row.paid_on === null
+        ? Math.max(0, row.amount_cents - row.cancelled_cents)
+        : 0,
+    creditNoteNumbers:
+      row.credit_note_numbers === null
+        ? []
+        : row.credit_note_numbers.split("\n").sort(),
+  };
+}
+
 function requireNote(note: string): string {
   const trimmed = note.trim();
   if (trimmed === "") throw new Error("a note is required");
@@ -364,6 +448,19 @@ export function createLedger(dependencies: {
        $refunded_movement_id, $micro_eur_per_usd, $cost_multiple_thousandths,
        $credit_price_micro_eur)
      RETURNING id`,
+  );
+
+  const invoicesOf = db.query<InvoiceRow, [number]>(
+    `${INVOICE_SELECT} WHERE i.client_id = ?
+     GROUP BY i.id ORDER BY i.issued_on DESC, i.id DESC`,
+  );
+  const invoiceById = db.query<InvoiceRow, [number]>(
+    `${INVOICE_SELECT} WHERE i.id = ? GROUP BY i.id`,
+  );
+  const dueInvoices = db.query<InvoiceRow, []>(
+    `${INVOICE_SELECT} WHERE i.paid_on IS NULL
+     GROUP BY i.id HAVING i.amount_cents > cancelled_cents
+     ORDER BY i.issued_on, i.id`,
   );
 
   /**
@@ -491,14 +588,30 @@ export function createLedger(dependencies: {
         )
         .get(creditNote.number);
       if (known !== null) return { kind: "duplicate" } as const;
+      const invoiceId = creditNote.invoiceId ?? null;
+      const invoice =
+        invoiceId === null ? null : (invoiceById.get(invoiceId) ?? null);
+      if (invoiceId !== null) {
+        if (invoice === null || invoice.client_id !== clientId) {
+          return { kind: "unknown_invoice" } as const;
+        }
+        if (
+          invoice.cancelled_cents + creditNote.amountCents >
+            invoice.amount_cents ||
+          invoice.cancelled_credits + creditNote.creditsHundredths >
+            invoice.credits_hundredths
+        ) {
+          return { kind: "over_invoice" } as const;
+        }
+      }
       const row = db
         .query<
           { id: number },
-          [number, string, string, number, number, string]
+          [number, string, string, number, number, string, number | null]
         >(
           `INSERT INTO credit_notes (client_id, number, issued_on, amount_cents,
-             credits_hundredths, recorded_at)
-           VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+             credits_hundredths, recorded_at, invoice_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           clientId,
@@ -507,6 +620,7 @@ export function createLedger(dependencies: {
           creditNote.amountCents,
           creditNote.creditsHundredths,
           isoNow(),
+          invoiceId,
         );
       if (row === null) throw new Error("the credit note was not stored");
       const movementId = write({
@@ -525,7 +639,19 @@ export function createLedger(dependencies: {
         amountCents: creditNote.amountCents,
         creditsHundredths: creditNote.creditsHundredths,
         movementId,
+        ...(invoice !== null && { invoiceId: invoice.id }),
       });
+      if (
+        invoice !== null &&
+        invoice.cancelled_cents + creditNote.amountCents >= invoice.amount_cents
+      ) {
+        auditLog.append("operator", "invoice.cancelled", {
+          clientId,
+          invoiceId: invoice.id,
+          number: invoice.number,
+          creditNote: creditNote.number,
+        });
+      }
       return { kind: "recorded" } as const;
     },
   );
@@ -740,67 +866,17 @@ export function createLedger(dependencies: {
         .map(movementOf);
     },
     invoices(clientId) {
-      return db
-        .query<
-          {
-            id: number;
-            number: string;
-            issued_on: string;
-            amount_cents: number;
-            credits_hundredths: number;
-            paid_on: string | null;
-            recorded_at: string;
-          },
-          [number]
-        >(
-          `SELECT id, number, issued_on, amount_cents, credits_hundredths,
-             paid_on, recorded_at
-           FROM invoices WHERE client_id = ? ORDER BY issued_on DESC, id DESC`,
-        )
-        .all(clientId)
-        .map((row) => ({
-          id: row.id,
-          number: row.number,
-          issuedOn: row.issued_on,
-          amountCents: row.amount_cents,
-          creditsHundredths: row.credits_hundredths,
-          paidOn: row.paid_on,
-          recordedAt: row.recorded_at,
-        }));
+      return invoicesOf.all(clientId).map(invoiceOf);
     },
     recordInvoice: (clientId, invoice) =>
       recordInvoice.immediate(clientId, invoice),
     markInvoicePaid: (invoiceId, paidOn) =>
       markInvoicePaid.immediate(invoiceId, paidOn),
     unpaidInvoices() {
-      return db
-        .query<
-          {
-            id: number;
-            client_id: number;
-            number: string;
-            issued_on: string;
-            amount_cents: number;
-            credits_hundredths: number;
-            recorded_at: string;
-          },
-          []
-        >(
-          `SELECT id, client_id, number, issued_on, amount_cents,
-             credits_hundredths, recorded_at
-           FROM invoices WHERE paid_on IS NULL ORDER BY issued_on, id`,
-        )
-        .all()
-        .map((row) => ({
-          id: row.id,
-          clientId: row.client_id,
-          number: row.number,
-          issuedOn: row.issued_on,
-          amountCents: row.amount_cents,
-          creditsHundredths: row.credits_hundredths,
-          paidOn: null,
-          recordedAt: row.recorded_at,
-        }));
+      return dueInvoices.all().map((row) => ({
+        ...invoiceOf(row),
+        clientId: row.client_id,
+      }));
     },
     creditNotes(clientId) {
       return db
@@ -813,13 +889,17 @@ export function createLedger(dependencies: {
             credits_hundredths: number;
             recorded_at: string;
             note: string | null;
+            invoice_id: number | null;
+            invoice_number: string | null;
           },
           [number]
         >(
           `SELECT n.id, n.number, n.issued_on, n.amount_cents,
-             n.credits_hundredths, n.recorded_at, m.note
+             n.credits_hundredths, n.recorded_at, m.note, n.invoice_id,
+             i.number AS invoice_number
            FROM credit_notes n
            LEFT JOIN ledger_movements m ON m.credit_note_id = n.id
+           LEFT JOIN invoices i ON i.id = n.invoice_id
            WHERE n.client_id = ? ORDER BY n.issued_on DESC, n.id DESC`,
         )
         .all(clientId)
@@ -831,13 +911,45 @@ export function createLedger(dependencies: {
           creditsHundredths: row.credits_hundredths,
           note: row.note ?? "",
           recordedAt: row.recorded_at,
+          invoiceId: row.invoice_id,
+          invoiceNumber: row.invoice_number,
         }));
     },
     recordCreditNote: (clientId, creditNote) =>
       recordCreditNote.immediate(clientId, creditNote),
+    hasAdjustment: (idempotencyKey) =>
+      keyTaken.get(`adjustment:${idempotencyKey}`) !== null,
     adjust: (clientId, adjustment) => adjust.immediate(clientId, adjustment),
     refund: (clientId, debitMovementId, note) =>
       refund.immediate(clientId, debitMovementId, note),
+    debitOfCopy(app, copyRef) {
+      const row = db
+        .query<
+          {
+            client_id: number;
+            id: number;
+            hundredths: number;
+            refunded: number;
+          },
+          [string, string]
+        >(
+          `SELECT m.client_id, m.id, m.hundredths,
+             EXISTS (SELECT 1 FROM ledger_movements g
+                     WHERE g.refunded_movement_id = m.id) AS refunded
+           FROM consumption_reports r
+           JOIN ledger_movements m ON m.report_id = r.id
+           WHERE r.app = ? AND r.copy_ref = ?`,
+        )
+        .get(app, copyRef);
+      return row === null
+        ? null
+        : {
+            clientId: row.client_id,
+            movementId: row.id,
+            debitedHundredths: -row.hundredths,
+            refunded: row.refunded === 1,
+          };
+    },
     reportCursor() {
       return (
         db

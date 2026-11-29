@@ -21,6 +21,7 @@ const DRAFT: PriceDraft = {
       status: "changed",
       catalog: "found",
       incomplete: false,
+      missing: [],
       notes: [
         "Recherche web facturée à part : la passerelle ne la mesure pas.",
       ],
@@ -51,6 +52,7 @@ const DRAFT: PriceDraft = {
       status: "unchanged",
       catalog: "found",
       incomplete: false,
+      missing: [],
       notes: [],
       upcoming: [],
       fields: [

@@ -13,12 +13,15 @@ import { migrate } from "../admin-database";
 import type { AuditActor, AuditLog } from "../audit-log";
 import type { Mailer } from "../billing/mailer";
 import type { GatewayClient } from "../gateway-client";
+import { formatCountOf, formatDay } from "../web/format";
+import { PROVIDER_LABELS } from "../web/usage-totals";
 import {
   type CatalogPrice,
   CatalogUnavailableError,
   type ModelsDevSource,
 } from "./models-dev";
 import {
+  missingPrices,
   PRICE_FIELD,
   type PriceField,
   type PriceFields,
@@ -81,7 +84,12 @@ export type DraftEntry = {
   }[];
   /** Its prices do not make an entry (no input or output): left out. */
   readonly incomplete: boolean;
+  /** What an incomplete entry lacks, in French; empty otherwise. */
+  readonly missing: readonly string[];
 };
+
+/** An entry as the draft keeps it: what it lacks is derived when read. */
+type StoredDraftEntry = Omit<DraftEntry, "missing">;
 
 export type DraftStatus = "draft" | "approved" | "discarded";
 
@@ -155,6 +163,11 @@ export type PriceBook = {
   ): Promise<PriceDraft>;
   /** Drafts the active list with the operator's prices only. */
   draftFromOwnPrices(actor?: AuditActor): Promise<PriceDraft>;
+  /**
+   * The draft does not hold the operator's own prices as they are now: one
+   * was set, changed or removed since it was made.
+   */
+  lacksOwnPrices(draft: PriceDraft): boolean;
   /** Newest first. */
   drafts(): PriceDraft[];
   draft(id: number): PriceDraft | null;
@@ -301,7 +314,18 @@ const draftOf = (row: DraftRow): PriceDraft => ({
   baseVersion: row.base_version,
   status: row.status,
   approvedVersion: row.approved_version,
-  entries: JSON.parse(row.entries),
+  entries: (JSON.parse(row.entries) as StoredDraftEntry[]).map((entry) => ({
+    ...entry,
+    missing: entry.incomplete
+      ? missingPrices(
+          new Map(
+            entry.fields.flatMap((field) =>
+              field.proposed === null ? [] : [[field.field, field.proposed]],
+            ),
+          ),
+        )
+      : [],
+  })),
   list: JSON.parse(row.list),
 });
 
@@ -399,7 +423,7 @@ export function createPriceBook(dependencies: {
     active: ModelPrice | null;
     catalog: CatalogPrice | null | "not_read";
     ownPrices: readonly OwnPrice[];
-  }): { entry: DraftEntry; price: ModelPrice | null } {
+  }): { entry: StoredDraftEntry; price: ModelPrice | null } {
     const { active, ownPrices } = input;
     const activeFields: PriceFields =
       active === null ? new Map() : priceFieldsOf(active);
@@ -547,7 +571,7 @@ export function createPriceBook(dependencies: {
       }
     }
 
-    const entries: DraftEntry[] = [];
+    const entries: StoredDraftEntry[] = [];
     const models: ModelPrice[] = [];
     const day = today();
     for (const target of targets.values()) {
@@ -661,18 +685,27 @@ export function createPriceBook(dependencies: {
       return;
     }
     const differs = check.findings.filter((f) => f.kind === "differs");
-    const lines = check.findings.map(
-      (f) =>
-        `- ${f.provider} ${f.model}, ${priceFieldLabel(f.field)} : ${usd(f.active)} dans la grille, ${usd(f.catalog)} dans models.dev${f.effectiveOn === null ? "" : ` à partir du ${f.effectiveOn}`}`,
-    );
+    const upcoming = check.findings.filter((f) => f.kind === "upcoming");
+    const line = (f: DriftFinding) =>
+      `- ${PROVIDER_LABELS[f.provider]} ${f.model}, ${priceFieldLabel(f.field)} : ${usd(f.active)} dans la grille, ${usd(f.catalog)} dans models.dev${f.effectiveOn === null ? "" : ` à partir du ${formatDay(f.effectiveOn)}`}`;
+    const counts = [
+      differs.length > 0 &&
+        `${formatCountOf(differs.length, "écart", "écarts")} avec models.dev`,
+      upcoming.length > 0 &&
+        `${formatCountOf(upcoming.length, "prix annoncé", "prix annoncés")}`,
+    ].filter((count) => count !== false);
     try {
       await mailer.send({
         to: mailer.operatorEmail,
-        subject: `Grille de prix : ${differs.length} écart(s) avec models.dev`,
+        subject: `Grille de prix : ${counts.join(", ")}`,
         text: [
           `Le contrôle quotidien a comparé la grille en service (${check.activeVersion}) avec models.dev au commit ${check.commit}.`,
-          "",
-          ...lines,
+          ...(differs.length > 0
+            ? ["", "Prix qui diffèrent aujourd'hui :", ...differs.map(line)]
+            : []),
+          ...(upcoming.length > 0
+            ? ["", "Prix annoncés par models.dev :", ...upcoming.map(line)]
+            : []),
           "",
           "Rien n'a changé : la grille en service reste la référence. Vérifiez chaque prix sur la page officielle du fournisseur, puis importez un brouillon ou fixez le prix vous-même dans « Grille de prix ».",
         ].join("\n"),
@@ -712,6 +745,29 @@ export function createPriceBook(dependencies: {
         checkedOn: parsed.checkedOn,
       });
       return ownPriceOf(row);
+    },
+
+    lacksOwnPrices(draft) {
+      const held = new Map<string, number>();
+      for (const entry of draft.entries) {
+        for (const field of entry.fields) {
+          if (field.own !== null) {
+            held.set(
+              `${keyOf(entry.provider, entry.model)}\n${field.field}`,
+              field.own,
+            );
+          }
+        }
+      }
+      const current = listOwnPrices.all().map(ownPriceOf);
+      return (
+        current.length !== held.size ||
+        current.some(
+          (own) =>
+            held.get(`${keyOf(own.provider, own.model)}\n${own.field}`) !==
+            own.microUsd,
+        )
+      );
     },
 
     removeOwnPrice(id, actor = "operator") {

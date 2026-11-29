@@ -13,7 +13,13 @@ import {
   priceFieldLabel,
   priceFieldsOf,
 } from "../prices/price-fields";
-import { formatDateTime, formatDay, formatPrice } from "./format";
+import {
+  formatCount,
+  formatCountOf,
+  formatDateTime,
+  formatDay,
+  formatPrice,
+} from "./format";
 import {
   ActionForm,
   type Notice,
@@ -101,14 +107,15 @@ function MoreCell(props: { price: ModelPrice }) {
     <td class="wrap">
       {tiers.map((tier) => (
         <div class="dim">
-          &gt; {tier.aboveInputTokens.toLocaleString("fr-FR")} :{" "}
-          {formatPrice(tier.perMillionTokens.input)} /{" "}
+          au-delà de {formatCount(tier.aboveInputTokens)} tokens d'entrée :
+          entrée {formatPrice(tier.perMillionTokens.input)}, sortie{" "}
           {formatPrice(tier.perMillionTokens.output)}
         </div>
       ))}
       {batch !== undefined && (
         <div class="dim">
-          batch : {formatPrice(batch.input)} / {formatPrice(batch.output)}
+          batch : entrée {formatPrice(batch.input)}, sortie{" "}
+          {formatPrice(batch.output)}
         </div>
       )}
     </td>
@@ -216,7 +223,7 @@ function ActiveListPanel(props: {
                   >
                     {new URL(price.source).hostname}
                   </a>{" "}
-                  <span class="mono dim">{price.checkedOn}</span>
+                  <span class="mono dim">{formatDay(price.checkedOn)}</span>
                 </td>
                 <td class="actions">
                   <a
@@ -355,9 +362,26 @@ const DRAFT_STATUS: Record<PriceDraft["status"], [string, string]> = {
   discarded: ["badge-muted", "écarté"],
 };
 
+/** Imports an open draft again, so that it holds the operator's latest prices. */
+function ReimportForm(props: { draft: PriceDraft; csrfToken: string }) {
+  return (
+    <ActionForm
+      action={`/prices/drafts/${props.draft.id}/reimport`}
+      csrfToken={props.csrfToken}
+      class="inline-form"
+    >
+      <button type="submit" class="secondary small">
+        Réimporter avec vos prix
+      </button>
+    </ActionForm>
+  );
+}
+
 function DraftsPanel(props: {
   drafts: readonly PriceDraft[];
   activeVersion: string;
+  /** Open drafts that lack the operator's latest prices. */
+  lackingOwnPrices: ReadonlySet<number>;
   session: PageSession;
 }) {
   return (
@@ -414,6 +438,18 @@ function DraftsPanel(props: {
                     {draft.approvedVersion !== null && (
                       <code> {draft.approvedVersion}</code>
                     )}
+                    {!stale && props.lackingOwnPrices.has(draft.id) && (
+                      <>
+                        {" "}
+                        <span class="badge badge-warn">
+                          sans vos derniers prix
+                        </span>{" "}
+                        <ReimportForm
+                          draft={draft}
+                          csrfToken={props.session.csrfToken}
+                        />
+                      </>
+                    )}
                   </td>
                 </tr>
               );
@@ -461,9 +497,8 @@ function DraftsPanel(props: {
           class="inline panel-body"
         >
           <button type="submit" class="secondary">
-            Brouillon de mes prix seuls
+            Brouillon de mes prix seuls, sans lire models.dev
           </button>
-          <span class="hint">sans lire models.dev</span>
         </ActionForm>
       </details>
     </Panel>
@@ -486,7 +521,8 @@ function OwnPricesPanel(props: {
     >
       <p class="panel-note hint">
         Un prix que vous fixez gagne toujours : il remplace celui de models.dev
-        à chaque import, et entre dans la grille au prochain brouillon approuvé.
+        à chaque import. Il entre dans la grille par un brouillon créé après
+        lui, une fois approuvé ; un brouillon déjà ouvert ne le contient pas.
       </p>
       {props.ownPrices.length === 0 ? (
         <p class="empty">Aucun prix fixé par vous.</p>
@@ -524,7 +560,7 @@ function OwnPricesPanel(props: {
                   >
                     {new URL(own.source).hostname}
                   </a>{" "}
-                  <span class="mono dim">{own.checkedOn}</span>
+                  <span class="mono dim">{formatDay(own.checkedOn)}</span>
                 </td>
                 <td class="wrap">{own.note}</td>
                 <td class="actions">
@@ -552,6 +588,8 @@ export function PricesView(props: {
   priceList: PriceList;
   ownPrices: readonly OwnPrice[];
   drafts: readonly PriceDraft[];
+  /** Open drafts that lack the operator's latest prices. */
+  lackingOwnPrices: ReadonlySet<number>;
   check: DriftCheck | null;
   notice: Notice | null;
 }) {
@@ -579,6 +617,7 @@ export function PricesView(props: {
       <DraftsPanel
         drafts={props.drafts}
         activeVersion={props.priceList.version}
+        lackingOwnPrices={props.lackingOwnPrices}
         session={props.session}
       />
       <OwnPricesPanel ownPrices={props.ownPrices} session={props.session} />
@@ -633,14 +672,21 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
             <span class="badge badge-muted">hors catalogue</span>
           )}
           {entry.incomplete && (
-            <span class="badge badge-error">
-              incomplet : laissé hors de la grille
-            </span>
+            <>
+              <span class="badge badge-error">incomplet</span>{" "}
+              <span class="error">
+                laissé hors de la grille : il manque {entry.missing.join(", ")}
+              </span>
+            </>
           )}
           {shown.length < entry.fields.length && (
             <span class="dim">
               {" "}
-              {entry.fields.length - shown.length} prix inchangé(s)
+              {formatCountOf(
+                entry.fields.length - shown.length,
+                "prix inchangé",
+                "prix inchangés",
+              )}
             </span>
           )}
         </td>
@@ -726,6 +772,8 @@ export function DraftView(props: {
   session: PageSession;
   draft: PriceDraft;
   activeVersion: string;
+  /** The operator's prices changed since the draft was made. */
+  lacksOwnPrices: boolean;
   notice: Notice | null;
 }) {
   const { draft } = props;
@@ -760,11 +808,11 @@ export function DraftView(props: {
         }
       >
         <p class="panel-note hint">
-          {changes} modèle(s) touché(s) sur {draft.entries.length} ; {toConfirm}{" "}
-          prix à confirmer dans la grille proposée. Un prix repris de models.dev
-          reste « à confirmer » tant que vous ne l'avez pas vérifié sur la page
-          officielle et fixé vous-même. Prix en USD par million de tokens, ou
-          par page.
+          {formatCountOf(changes, "modèle touché", "modèles touchés")} sur{" "}
+          {draft.entries.length} ; {toConfirm} prix à confirmer dans la grille
+          proposée. Un prix repris de models.dev reste « à confirmer » tant que
+          vous ne l'avez pas vérifié sur la page officielle et fixé vous-même.
+          Prix en USD par million de tokens, ou par page.
         </p>
         <table class="diff">
           <thead>
@@ -792,6 +840,17 @@ export function DraftView(props: {
                 <code>{props.activeVersion}</code> depuis ce brouillon :
                 importez-en un nouveau.
               </p>
+            )}
+            {!stale && props.lacksOwnPrices && (
+              <div class="notice notice-warn">
+                Ce brouillon ne contient pas vos derniers prix : vous en avez
+                fixé, changé ou retiré depuis sa création. Approuvé tel quel, il
+                ne les appliquerait pas.{" "}
+                <ReimportForm
+                  draft={draft}
+                  csrfToken={props.session.csrfToken}
+                />
+              </div>
             )}
             <div class="actions-row">
               {!stale && (
@@ -833,15 +892,20 @@ export function DraftView(props: {
 export type OwnPriceForm = {
   readonly provider: string;
   readonly model: string;
-  readonly field: string;
+  /** USD as typed, per field of the base price (`input`, `page`, `batch.output`…). */
+  readonly prices: Readonly<Record<string, string>>;
   readonly aboveInputTokens: string;
-  readonly price: string;
+  /** USD as typed, per token field of the tier. */
+  readonly tier: Readonly<Record<string, string>>;
   readonly source: string;
   readonly checkedOn: string;
   readonly note: string;
+  /** The field the operator came to fix: it takes the focus. */
+  readonly focus: string;
 };
 
-const FIELD_CHOICES: readonly [string, string][] = [
+/** The fields of a price the form offers, and their labels. */
+export const OWN_PRICE_FIELDS: readonly [string, string][] = [
   ["input", "Entrée"],
   ["cachedInput", "Entrée en cache"],
   ["cacheWrite", "Écriture en cache"],
@@ -851,12 +915,42 @@ const FIELD_CHOICES: readonly [string, string][] = [
   ["batch.output", "Sortie (batch)"],
 ];
 
+/** The token fields of a tier. */
+export const OWN_TIER_FIELDS: readonly [string, string][] = [
+  ["input", "Entrée"],
+  ["cachedInput", "Entrée en cache"],
+  ["cacheWrite", "Écriture en cache"],
+  ["output", "Sortie"],
+];
+
+function PriceInput(props: {
+  name: string;
+  label: string;
+  value: string;
+  focus: boolean;
+}) {
+  return (
+    <label>
+      {props.label}
+      <input
+        name={props.name}
+        inputmode="decimal"
+        maxlength={20}
+        placeholder="vide : inchangé"
+        value={props.value}
+        autofocus={props.focus}
+      />
+    </label>
+  );
+}
+
 export function OwnPriceView(props: {
   session: PageSession;
   form: OwnPriceForm;
   error: string | null;
 }) {
   const { form } = props;
+  const tierFocus = /^tiers\.\d+\.(\w+)$/.exec(form.focus)?.[1];
   return (
     <Page
       title="Fixer un prix moi-même"
@@ -867,12 +961,13 @@ export function OwnPriceView(props: {
         props.error === null ? null : { kind: "error", text: props.error }
       }
     >
-      <Panel title="Votre prix">
+      <Panel title="Vos prix">
         <p class="panel-note hint">
-          Relevé sur la page officielle du fournisseur : il gagne sur models.dev
-          à chaque import et n'entre dans la grille qu'au prochain brouillon
-          approuvé. Un seul prix par modèle et par champ : le nouveau remplace
-          l'ancien.
+          Relevés sur la page officielle du fournisseur, en USD par million de
+          tokens, ou par page. Remplissez les prix que vous fixez, laissez les
+          autres vides : chacun gagne sur models.dev à chaque import, et
+          remplace votre prix précédent du même champ. Ils n'entrent dans la
+          grille que par un brouillon créé après eux, une fois approuvé.
         </p>
         <ActionForm
           action="/prices/own"
@@ -899,37 +994,38 @@ export function OwnPriceView(props: {
               class="mono"
             />
           </label>
-          <label>
-            Prix
-            <select name="field">
-              {FIELD_CHOICES.map(([value, text]) => (
-                <option value={value} selected={form.field === value}>
-                  {text}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Au-delà de (tokens d'entrée)
-            <input
-              name="aboveInputTokens"
-              inputmode="numeric"
-              maxlength={10}
-              placeholder="vide : prix de base"
-              value={form.aboveInputTokens}
-            />
-          </label>
-          <label>
-            USD (par million de tokens, ou par page)
-            <input
-              name="price"
-              required
-              inputmode="decimal"
-              maxlength={20}
-              placeholder="0,825"
-              value={form.price}
-            />
-          </label>
+          <fieldset class="wide price-fields">
+            <legend>Prix de base (USD)</legend>
+            {OWN_PRICE_FIELDS.map(([field, label]) => (
+              <PriceInput
+                name={`price.${field}`}
+                label={label}
+                value={form.prices[field] ?? ""}
+                focus={form.focus === field}
+              />
+            ))}
+          </fieldset>
+          <fieldset class="wide price-fields">
+            <legend>Palier : prix au-delà d'une taille d'entrée (USD)</legend>
+            <label>
+              Au-delà de (tokens d'entrée)
+              <input
+                name="aboveInputTokens"
+                inputmode="numeric"
+                maxlength={10}
+                placeholder="vide : aucun palier"
+                value={form.aboveInputTokens}
+              />
+            </label>
+            {OWN_TIER_FIELDS.map(([field, label]) => (
+              <PriceInput
+                name={`tier.${field}`}
+                label={label}
+                value={form.tier[field] ?? ""}
+                focus={tierFocus === field}
+              />
+            ))}
+          </fieldset>
           <label class="wide">
             Page officielle (https)
             <input
@@ -954,7 +1050,7 @@ export function OwnPriceView(props: {
             Note
             <input name="note" maxlength={200} value={form.note} />
           </label>
-          <button type="submit">Fixer ce prix</button>
+          <button type="submit">Fixer ces prix</button>
         </ActionForm>
       </Panel>
     </Page>

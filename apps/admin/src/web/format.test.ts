@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  dayIn,
   daysOfMonth,
   formatCents,
   formatCount,
+  formatCountOf,
   formatCredits,
+  formatCreditsOf,
   formatDateTime,
   formatDay,
   formatEuros,
@@ -13,10 +16,12 @@ import {
   formatShare,
   formatUsd,
   formatUsdExact,
+  formatUsdShort,
   monthLabel,
   monthOf,
   monthsUpTo,
   parseDecimal,
+  setDisplayTimeZone,
   shortMonthLabel,
 } from "./format";
 
@@ -39,6 +44,13 @@ describe("formatUsd", () => {
     expect(formatUsdExact(12_345_678)).toBe("12,345678");
     expect(formatUsdExact(5)).toBe("0,000005");
   });
+
+  it("shows a cap without trailing zeros", () => {
+    expect(formatUsdShort(20_000_000)).toBe("20");
+    expect(formatUsdShort(100_000_000)).toBe("100");
+    expect(formatUsdShort(2_500_000)).toBe("2,5");
+    expect(formatUsdShort(0)).toBe("0");
+  });
 });
 
 describe("formatPrice", () => {
@@ -52,6 +64,24 @@ describe("formatPrice", () => {
   });
 });
 
+describe("formatCreditsOf", () => {
+  it("writes crédit in the singular under 2, as the rest of the interface", () => {
+    expect(formatCreditsOf(15)).toBe("0,15 crédit");
+    expect(formatCreditsOf(199)).toBe("1,99 crédit");
+    expect(formatCreditsOf(200)).toBe("2,00 crédits");
+    expect(formatCreditsOf(-15)).toBe("-0,15 crédit");
+  });
+});
+
+describe("formatCountOf", () => {
+  it("puts the noun in the singular under 2, as French has it", () => {
+    expect(formatCountOf(0, "appel", "appels")).toBe("0 appel");
+    expect(formatCountOf(1, "appel", "appels")).toBe("1 appel");
+    expect(formatCountOf(2, "appel", "appels")).toBe("2 appels");
+    expect(formatCountOf(1_500, "copie", "copies")).toBe("1\u202f500 copies");
+  });
+});
+
 describe("formatCount", () => {
   it("groups thousands with a narrow space", () => {
     expect(formatCount(1_234_567)).toBe("1\u202f234\u202f567");
@@ -59,10 +89,21 @@ describe("formatCount", () => {
 });
 
 describe("dates and months", () => {
-  it("shows a time in UTC, to the minute", () => {
-    expect(formatDateTime("2030-01-03T10:04:59.999Z")).toBe(
-      "2030-01-03 10:04 UTC",
-    );
+  it("shows a time in the operator's time zone, to the minute, as days are shown", () => {
+    expect(formatDateTime("2030-01-03T10:04:59.999Z")).toBe("03/01/2030 11:04");
+    expect(formatDateTime("2030-07-03T22:30:00.000Z")).toBe("04/07/2030 00:30");
+    setDisplayTimeZone("UTC");
+    try {
+      expect(formatDateTime("2030-07-03T22:30:00.000Z")).toBe(
+        "03/07/2030 22:30",
+      );
+    } finally {
+      setDisplayTimeZone("Europe/Paris");
+    }
+  });
+
+  it("gives the operator's day of a time", () => {
+    expect(dayIn(Date.UTC(2030, 6, 3, 22, 30))).toBe("2030-07-04");
   });
 
   it("names a month in French", () => {

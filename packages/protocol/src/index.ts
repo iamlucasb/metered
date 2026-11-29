@@ -15,11 +15,13 @@ export {
 export {
   type AppKeyLimits,
   type AppKeyListing,
+  type AppKeySpend,
   type AppModelUsage,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
   appKeyListingSchema,
   appKeyListingsSchema,
+  appKeySpendSchema,
   appModelUsageSchema,
   appNameSchema,
   appSigningKeyListingSchema,

@@ -1,5 +1,7 @@
 // How the admin shows and reads numbers, amounts and dates: French
-// conventions, amounts computed in integers (ADR 0004), times in UTC.
+// conventions, amounts computed in integers (ADR 0004), days as
+// `31/01/2030` and times in the operator's time zone (`OPERATOR_TIME_ZONE`).
+// Months of usage and statements stay UTC months.
 
 const NARROW_SPACE = "\u202f";
 const NO_BREAK_SPACE = "\u00a0";
@@ -10,6 +12,18 @@ export function formatCount(value: number): string {
     /\B(?=(\d{3})+(?!\d))/g,
     NARROW_SPACE,
   );
+}
+
+/**
+ * A count and its noun, singular under 2 as French has it: `0 appel`,
+ * `1 appel`, `2 appels`.
+ */
+export function formatCountOf(
+  count: number,
+  singular: string,
+  plural: string,
+): string {
+  return `${formatCount(count)} ${Math.abs(count) < 2 ? singular : plural}`;
 }
 
 function dollars(units: number, decimals: number): string {
@@ -29,6 +43,11 @@ export function formatUsdExact(microUsd: number): string {
   return dollars(microUsd, 6);
 }
 
+/** Micro-dollars as dollars without trailing zeros: `20`, `2,5`, `0,000001`. */
+export function formatUsdShort(microUsd: number): string {
+  return formatUsdExact(microUsd).replace(/,?0+$/, "");
+}
+
 /**
  * A price list amount (USD, at most six decimals) without trailing zeros:
  * `1`, `0,1`, `0,000001`.
@@ -37,9 +56,46 @@ export function formatPrice(usd: number): string {
   return formatUsdExact(Math.round(usd * 1_000_000)).replace(/,?0+$/, "");
 }
 
-/** An ISO time as `YYYY-MM-DD HH:MM UTC`. */
+let displayTimeZone = "Europe/Paris";
+
+/** Sets the operator's time zone, set once at start: every time shows in it. */
+export function setDisplayTimeZone(timeZone: string): void {
+  displayTimeZone = timeZone;
+}
+
+/** The operator's time zone, as `Europe/Paris`. */
+export function displayTimeZoneName(): string {
+  return displayTimeZone;
+}
+
+/** The parts of a time in the operator's time zone. */
+function zonedParts(timeMs: number) {
+  const { year, month, day, hour, minute }: Record<string, string> =
+    Object.fromEntries(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: displayTimeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      })
+        .formatToParts(timeMs)
+        .map((part) => [part.type, part.value]),
+    );
+  return { day: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+}
+
+/** An ISO time as `31/01/2030 09:05`, in the operator's time zone. */
 export function formatDateTime(iso: string): string {
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  const { day, time } = zonedParts(Date.parse(iso));
+  return `${formatDay(day)} ${time}`;
+}
+
+/** The operator's day of a time, `YYYY-MM-DD`: today, for a form. */
+export function dayIn(timeMs: number): string {
+  return zonedParts(timeMs).day;
 }
 
 const MONTHS = [
@@ -127,6 +183,11 @@ function scaled(units: number, decimals: number): string {
 /** Hundredths of a credit as credits: `1 234,56`. */
 export function formatCredits(hundredths: number): string {
   return scaled(hundredths, 2);
+}
+
+/** Hundredths of a credit with their noun, singular under 2: `0,15 crédit`, `2,00 crédits`. */
+export function formatCreditsOf(hundredths: number): string {
+  return `${formatCredits(hundredths)} ${Math.abs(hundredths) < 200 ? "crédit" : "crédits"}`;
 }
 
 /** Cents as euros: `1 234,56 €`. */

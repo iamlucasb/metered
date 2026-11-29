@@ -905,14 +905,41 @@ async function operatorSetup(files: Files, browser: Browser): Promise<Admin> {
     "a new admin sends the operator to « Première mise en service »",
     (await browser.evaluate<string>("location.pathname")) === "/setup",
   );
-  await browser.evaluate(`(() => {
+  const shown = (selector: string) =>
+    browser.evaluate<boolean>(
+      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); return element !== null && getComputedStyle(element).display !== "none"; })()`,
+    );
+  check(
+    "the recovery codes are not shown before the passkey is enrolled",
+    !(await shown('[data-role="recovery-codes"]')),
+  );
+  const submitSetup = (setupToken: string) =>
+    browser.evaluate(`(() => {
     const form = document.querySelector('form[data-action="setup"]');
-    form.querySelector('[name="setupToken"]').value = ${JSON.stringify(token)};
+    form.querySelector('[name="setupToken"]').value = ${JSON.stringify(setupToken)};
     form.querySelector('[name="passkeyName"]').value = "Virtual authenticator";
     form.requestSubmit();
   })()`);
+  await submitSetup("A".repeat(43));
+  await browser.waitFor(
+    `!document.querySelector('form[data-action="setup"] [data-role="error"]').hidden`,
+  );
+  check(
+    "a wrong setup token is named as the token, not the passkey",
+    (
+      await browser.evaluate<string>(
+        `document.querySelector('form[data-action="setup"] [data-role="error"]').textContent`,
+      )
+    ).includes("jeton"),
+  );
+  await submitSetup(token);
   await browser.waitFor(
     `document.querySelectorAll('[data-role="codes"] li').length > 0`,
+  );
+  check(
+    "once the passkey is enrolled, the codes show and the earlier error is gone",
+    (await shown('[data-role="recovery-codes"]')) &&
+      !(await shown('form[data-action="setup"] [data-role="error"]')),
   );
   const codes = await browser.evaluate<string[]>(
     `[...document.querySelectorAll('[data-role="codes"] li')].map((li) => li.textContent.trim())`,
@@ -1545,15 +1572,16 @@ async function reportsAndDebits(j: Omit<Journey, "copies">) {
   const exported = await j.admin.get(
     `/clients/${j.clientId}/statement/export?month=${month}`,
   );
-  const row = exported.text.split("\n").find((l) => l.includes(copyRef));
-  const cells = row?.split("\t") ?? [];
+  // A CSV for a French spreadsheet: `;` between fields, decimal commas.
+  const row = exported.text.split("\r\n").find((l) => l.includes(copyRef));
+  const cells = row?.split(";") ?? [];
   check(
-    "the client's statement: 3 calls, 0.361500 USD, at the rate and price in force",
+    "the client's statement: 3 calls, 0,361500 USD, at the rate and price in force",
     cells[4] === "3" &&
-      cells[6] === "0.361500" &&
-      cells[7] === "0.900000" &&
-      cells[9] === "2.500" &&
-      cells[10] === "0.500000",
+      cells[6] === "0,361500" &&
+      cells[7] === "0,900000" &&
+      cells[9] === "2,500" &&
+      cells[10] === "0,500000",
     cells,
   );
   return {

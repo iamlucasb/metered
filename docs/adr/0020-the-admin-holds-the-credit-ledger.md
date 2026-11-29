@@ -18,7 +18,8 @@ ADR 0019).
   - **adjustment**: a signed correction, with a required note;
   - **credit note**: credits paid back in money (the end of a contract),
     taken out against the reference of a credit note of the platform, with
-    a required note.
+    a required note; or the credits of an invoice the credit note cancels,
+    in full or in part (ADR 0029).
 - **The balance is the sum of the movements**, never a stored counter. A
   mistake is corrected by a new movement; SQLite triggers refuse any
   `UPDATE` or `DELETE` of a movement, of a price or rate version, and of an
@@ -58,6 +59,7 @@ ADR 0019).
 
 - The audit log grows by one entry per debited copy.
 - A client's statement for a month lists its debited copies, the real cost
-  in euros, the credits and their value, and exports as TSV.
+  in euros, the credits and their value, and exports as CSV for a French
+  spreadsheet (a BOM, `;` between fields, decimal commas).
 - Refunds of money, payment links and syncing invoices from the platform's
   API are not built; the operator records each invoice reference by hand.
