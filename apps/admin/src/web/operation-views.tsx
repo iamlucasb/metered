@@ -7,6 +7,7 @@ import {
 } from "@metered/protocol";
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
+import { auditDetailLines } from "./audit-details";
 import { formatDateTime, formatUsdShort } from "./format";
 import {
   ActionForm,
@@ -490,12 +491,14 @@ const ACTION_LABELS: Record<string, string> = {
   "exchange_rate.set": "Nouveau taux USD → EUR",
   "invoice.recorded": "Facture enregistrée (crédits accordés)",
   "invoice.paid": "Facture marquée payée",
+  "invoice.cancelled": "Facture annulée par avoir",
   "credit_note.recorded": "Avoir enregistré (crédits retirés)",
   "ledger.adjusted": "Ajustement de solde",
   "ledger.refunded": "Débit d'une copie remboursé",
   "ledger.known_cost_accepted": "Copies au coût incomplet acceptées",
   "ledger.debited": "Copie débitée",
   "reminder.sent": "Relance envoyée",
+  "reminder.withdrawn": "Relance retirée (facture payée ou annulée)",
   "mail.test_sent": "Mail de test envoyé",
   "statement.exported": "Export d'un relevé client",
   "price_list.drafted": "Brouillon de grille de prix créé",
@@ -519,6 +522,8 @@ export function AuditView(props: {
   head: { readonly seq: number; readonly hash: string } | null;
 }) {
   const oldest = props.entries.at(-1);
+  const clientName = (id: number) =>
+    props.session.clients.find((client) => client.id === id)?.name ?? null;
   return (
     <Page title="Journal" screen="audit" session={props.session}>
       {props.chain.ok ? (
@@ -528,7 +533,15 @@ export function AuditView(props: {
             <>
               {" "}
               Tête : n° {props.head.seq}, empreinte{" "}
-              <code class="hash">{props.head.hash}</code>
+              <code class="hash">{props.head.hash}</code>{" "}
+              <button
+                type="button"
+                class="link small"
+                data-action="copy"
+                data-copy={props.head.hash}
+              >
+                Copier
+              </button>
             </>
           )}
         </p>
@@ -564,16 +577,25 @@ export function AuditView(props: {
                 <td>{ACTOR_LABELS[entry.actor] ?? entry.actor}</td>
                 <td>{ACTION_LABELS[entry.action] ?? entry.action}</td>
                 <td class="wrap">
-                  {Object.entries(entry.details).map(([name, value]) => (
+                  {auditDetailLines(entry.details, clientName).map((line) => (
                     <span class="detail">
-                      {name} = <code>{String(value)}</code>
+                      {line.label} : <strong>{line.value}</strong>
                     </span>
                   ))}
                 </td>
-                <td>
+                <td class="hash-cell">
                   <code class="hash" title={entry.hash}>
-                    {entry.hash.slice(0, 12)}
-                  </code>
+                    {entry.hash.slice(0, 12)}…
+                  </code>{" "}
+                  <button
+                    type="button"
+                    class="link small"
+                    data-action="copy"
+                    data-copy={entry.hash}
+                    title="Copier l'empreinte entière"
+                  >
+                    Copier
+                  </button>
                 </td>
               </tr>
             ))}

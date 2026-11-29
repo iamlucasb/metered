@@ -1084,6 +1084,16 @@ td.actions details[open] form {
   word-break: break-all;
 }
 
+/* A journal entry's hash: its start, and a button that copies it whole. */
+td.hash-cell {
+  white-space: nowrap;
+}
+
+.detail strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
 /* The overview's list of things to look at. */
 
 .alerts {

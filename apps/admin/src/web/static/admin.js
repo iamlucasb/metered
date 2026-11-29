@@ -246,10 +246,20 @@ document.addEventListener("click", (event) => {
     });
   } else if (button.dataset.action === "copy") {
     const target = document.getElementById(button.dataset.target || "");
-    if (target) {
-      navigator.clipboard.writeText(target.textContent || "").then(() => {
-        button.textContent = "Copiée";
-      });
+    const text = button.dataset.copy || (target && target.textContent) || "";
+    if (text) {
+      const label = button.textContent;
+      navigator.clipboard.writeText(text).then(
+        () => {
+          button.textContent = "Copié";
+        },
+        () => {
+          button.textContent = "Copie impossible : sélectionnez le texte";
+        },
+      );
+      setTimeout(() => {
+        button.textContent = label;
+      }, 4000);
     }
   }
 });

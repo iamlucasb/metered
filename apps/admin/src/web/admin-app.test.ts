@@ -849,6 +849,43 @@ describe("admin: price list, audit log, security", () => {
     expect(page).toContain("Mise en service");
   });
 
+  it("writes each entry's details in French, amounts formatted, the full hash at hand", async () => {
+    const browser = await signedInBrowser();
+    clients.create({
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      active: true,
+    });
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    ledger.recordInvoice(1, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amountCents: 5_000,
+      creditsHundredths: 10_000,
+    });
+    ledger.adjust(1, {
+      hundredths: -250,
+      note: "Duplicate copy",
+      idempotencyKey: "form-0001",
+    });
+    const page = await browser.page("/audit");
+    expect(page).toContain("client : <strong>Atelier Exemple</strong>");
+    expect(page).toContain("crédits : <strong>-2,50</strong>");
+    expect(page).toContain("montant : <strong>50,00\u00a0€</strong>");
+    expect(page).toContain("multiple : <strong>×\u00a02,5</strong>");
+    expect(page).toContain("prix du crédit : <strong>0,50\u00a0€</strong>");
+    for (const raw of ["hundredths", "clientId", "amountCents", "MicroEur"]) {
+      expect(page).not.toContain(raw);
+    }
+    const head = auditLog.head();
+    expect(page).toContain(`data-copy="${head?.hash}"`);
+  });
+
   it("says when the audit chain is broken", async () => {
     const browser = await signedInBrowser();
     db.run("DROP TRIGGER audit_log_append_only_update");
