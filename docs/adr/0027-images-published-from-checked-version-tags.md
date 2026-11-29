@@ -49,3 +49,27 @@ allowed.
   the scanner's configuration.
 - The `release` environment and its tag rule are set in the repository's
   settings, outside the code (runbook, "Releasing").
+
+## Exception while the workflows cannot run (2026-11-29)
+
+GitHub Actions cannot run for this repository for now, so the images
+workflow cannot publish a version. Until it can again:
+
+- **From a clean clone of the tag.** The maintainer publishes a version
+  with a local script, from a fresh clone of the annotated tag `vX.Y.Z`,
+  which must be on `main`; never from a working copy.
+- **The same checks first.** The script runs, on that commit, what the
+  workflows run: install without lifecycle scripts, typecheck, Biome,
+  tests, gitleaks on the whole history, OSV-Scanner on `bun.lock`, the
+  stack test, and Trivy on each image (linux/amd64 and linux/arm64). Any
+  failure stops it. It refuses a version already on GHCR.
+- **The same images.** Both platforms, provenance and SBOM attestations,
+  tags `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>`.
+- **No cosign signature.** Only the workflow's OIDC identity can sign
+  them as the runbook verifies; the images of such a version are not
+  signed, and the release notes of the tag say so and give their digests.
+- **Pinned by digest, always.** A deployment runs such an image only by
+  the digest given in the tag's release notes, never by a tag.
+
+The next version published once the workflows run again goes back to the
+decision above, signature included.

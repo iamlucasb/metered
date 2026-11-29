@@ -51,6 +51,7 @@ implements.
 | `docs/consuming-apps.md` | What a consuming app implements                          | AGPL-3.0-or-later |
 
 Vocabulary: [`GLOSSARY.md`](GLOSSARY.md). Decisions: [`docs/adr/`](docs/adr/).
+Changes per version: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Development
 
