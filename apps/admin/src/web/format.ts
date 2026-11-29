@@ -70,23 +70,21 @@ export function displayTimeZoneName(): string {
 
 /** The parts of a time in the operator's time zone. */
 function zonedParts(timeMs: number) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: displayTimeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    })
-      .formatToParts(timeMs)
-      .map((part) => [part.type, part.value]),
-  );
-  return {
-    day: `${parts["year"]}-${parts["month"]}-${parts["day"]}`,
-    time: `${parts["hour"]}:${parts["minute"]}`,
-  };
+  const { year, month, day, hour, minute }: Record<string, string> =
+    Object.fromEntries(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: displayTimeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      })
+        .formatToParts(timeMs)
+        .map((part) => [part.type, part.value]),
+    );
+  return { day: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
 }
 
 /** An ISO time as `31/01/2030 09:05`, in the operator's time zone. */

@@ -8,7 +8,7 @@ import type {
   UsageDay,
   UsageMonth,
 } from "@metered/protocol";
-import type { Invoice, WaitingReports } from "../billing/ledger";
+import type { CopyDebit, Invoice, WaitingReports } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { DriftCheck } from "../prices/price-book";
 import { ColumnChart } from "./charts";
@@ -16,7 +16,7 @@ import {
   daysOfMonth,
   formatCount,
   formatCountOf,
-  formatCredits,
+  formatCreditsOf,
   formatDateTime,
   formatDay,
   formatEuros,
@@ -173,7 +173,7 @@ function attentionItems(input: {
       items.push({
         level: client.state === "spent" ? "urgent" : "warn",
         title: `${client.name} : ${client.state === "spent" ? "solde épuisé" : "solde sous le seuil"}`,
-        detail: `${formatCredits(client.balanceHundredths)} crédits`,
+        detail: formatCreditsOf(client.balanceHundredths),
         href: `/clients/${client.id}`,
       });
     }
@@ -195,7 +195,7 @@ function attentionItems(input: {
   for (const waiting of input.waiting) {
     items.push({
       level: "warn",
-      title: `${formatCount(waiting.reports)} copie(s) en attente de débit`,
+      title: `${formatCountOf(waiting.reports, "copie", "copies")} en attente de débit`,
       detail: `${waiting.app} : ${WAITING_SHORT[waiting.reason]}`,
       href:
         waiting.clientId === null ? "/clients" : `/clients/${waiting.clientId}`,
@@ -204,7 +204,7 @@ function attentionItems(input: {
   if (input.reportConflicts > 0) {
     items.push({
       level: "urgent",
-      title: `${formatCount(input.reportConflicts)} rapport(s) de la passerelle en conflit`,
+      title: `${formatCountOf(input.reportConflicts, "rapport", "rapports")} de la passerelle en conflit`,
       detail:
         "un id ou une copie déjà tenus, avec un autre contenu : rien n'est débité ; comparez les deux stockages (une restauration ?)",
       href: "/clients",
@@ -309,7 +309,7 @@ function priceAttention(input: {
       items.push({
         level: "warn",
         title: `${formatCount(differs.length)} prix diffèrent de models.dev`,
-        detail: `${new Set(differs.map((f) => f.model)).size} modèle(s) de la grille en service`,
+        detail: `${formatCountOf(new Set(differs.map((f) => f.model)).size, "modèle", "modèles")} de la grille en service`,
         href: "/prices#check",
       });
     }
@@ -331,7 +331,7 @@ function priceAttention(input: {
   if (input.openDrafts > 0) {
     items.push({
       level: "info",
-      title: `${formatCount(input.openDrafts)} brouillon(s) de grille à approuver`,
+      title: `${formatCountOf(input.openDrafts, "brouillon", "brouillons")} de grille à approuver`,
       detail: "rien ne change avant votre approbation",
       href: "/prices#drafts",
     });
@@ -411,7 +411,7 @@ export function OverviewView(props: {
         <Kpi
           label="Facturé"
           value={formatEuros(margin.valueMicroEur)}
-          sub={`${formatCredits(margin.debitedHundredths)} crédits débités`}
+          sub={`${formatCreditsOf(margin.debitedHundredths)} ${Math.abs(margin.debitedHundredths) < 200 ? "débité" : "débités"}`}
         />
         <Kpi
           label="Coût fournisseurs"
@@ -502,7 +502,7 @@ export function OverviewView(props: {
             <span>
               {attention.length === 0
                 ? "rien"
-                : `${urgent} urgent(s), ${attention.length - urgent} autre(s)`}
+                : `${formatCountOf(urgent, "urgent", "urgents")}, ${formatCountOf(attention.length - urgent, "autre", "autres")}`}
             </span>
           }
         >
@@ -624,6 +624,20 @@ export function OverviewView(props: {
   );
 }
 
+/** A copy's debit, linked to its line of the client's ledger. */
+function CopyDebitCell(props: { debit: CopyDebit | null }) {
+  const { debit } = props;
+  if (debit === null) {
+    return <span class="dim">non débitée</span>;
+  }
+  return (
+    <a href={`/clients/${debit.clientId}/ledger#movement-${debit.movementId}`}>
+      débitée : {formatCreditsOf(debit.debitedHundredths)}
+      {debit.refunded && ", remboursée"}
+    </a>
+  );
+}
+
 /** The client an app belongs to, for the usage tables. */
 export type AppClient = { readonly id: number; readonly name: string };
 
@@ -637,6 +651,8 @@ export function UsageView(props: {
   ref: string | null;
   refError: boolean;
   appClients: ReadonlyMap<string, AppClient>;
+  /** The debit of each listed copy that has one, by `app` and copy ref. */
+  copyDebit: (app: string, copyRef: string) => CopyDebit | null;
 }) {
   const total = totalOf(props.usage.rows);
   const apps = totalsBy(props.usage.rows, (row) => row.app);
@@ -714,7 +730,7 @@ export function UsageView(props: {
           <ColumnChart
             id="calls-to-watch"
             title={`Appels en échec, sans prix et à usage inconnu par jour, ${monthLabel(props.month)}`}
-            summary={`${formatCount(total.failedCalls)} appel(s) en échec, ${formatCount(total.callsWithoutPrice)} sans prix et ${formatCount(total.callsWithUnknownUsage)} à usage inconnu ce mois-ci, jour par jour. Un appel peut être en échec et à usage inconnu à la fois.`}
+            summary={`${formatCountOf(total.failedCalls, "appel", "appels")} en échec, ${formatCount(total.callsWithoutPrice)} sans prix et ${formatCount(total.callsWithUnknownUsage)} à usage inconnu ce mois-ci, jour par jour. Un appel peut être en échec et à usage inconnu à la fois.`}
             categories={dayNames}
             axisLabels={dayAxis}
             head="Jour"
@@ -948,6 +964,7 @@ export function UsageView(props: {
                 <th class="num">En échec</th>
                 <th class="num">Coût (USD)</th>
                 <th>Dernier appel</th>
+                <th>Débit</th>
               </tr>
             </thead>
             <tbody>
@@ -972,6 +989,11 @@ export function UsageView(props: {
                     <Usd microUsd={copy.costMicroUsd} />
                   </td>
                   <td class="mono">{formatDateTime(copy.lastCallAt)}</td>
+                  <td>
+                    <CopyDebitCell
+                      debit={props.copyDebit(copy.app, copy.copyRef)}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>

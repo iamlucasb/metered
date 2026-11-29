@@ -441,11 +441,26 @@ describe("admin: signing in", () => {
     );
   });
 
-  it("signs out", async () => {
+  it("signs out, and says so", async () => {
     const browser = await signedInBrowser();
     const response = await browser.form("/sign-out");
-    expect(response.headers.get("location")).toBe("/sign-in");
+    expect(response.headers.get("location")).toBe("/sign-in?signed-out=1");
     expect(browser.cookie).toBeNull();
+    expect(await browser.page("/sign-in?signed-out=1")).toContain(
+      "Vous êtes déconnecté.",
+    );
+  });
+
+  it("never says a passkey was checked when a recovery code signed in", async () => {
+    const codes = await setUp(new Browser());
+    const browser = new Browser();
+    await browser.request("/sign-in/recovery-code", {
+      form: { code: codes[0] ?? "" },
+    });
+    const page = await browser.page("/security?recovered=1");
+    expect(page).not.toContain("passkey vérifiée");
+    expect(page).not.toContain("dernière vérification par passkey");
+    expect(page).toContain("code de secours");
   });
 
   it("ends the session after 12 hours", async () => {
@@ -584,7 +599,7 @@ describe("admin: overview and usage", () => {
     ledger.recordReports([held]);
     ledger.recordReports([{ ...held, copyRef: "copy-ref-restored-000001" }]);
     const page = await browser.page("/?month=2030-01");
-    expect(page).toContain("1 rapport(s) de la passerelle en conflit");
+    expect(page).toContain("1 rapport de la passerelle en conflit");
   });
 
   it("shows the usage by app, by provider and model, by month, and the copies", async () => {
@@ -847,6 +862,28 @@ describe("admin: app key limits", () => {
 });
 
 describe("admin: price list, audit log, security", () => {
+  it("says in words from which input size a tier's prices apply", async () => {
+    const browser = await signedInBrowser();
+    const tiered = structuredClone(FAKE_PRICE_LIST);
+    tiered.version = "example-2030-02";
+    const [first] = tiered.models;
+    if (first !== undefined) {
+      tiered.models[0] = {
+        ...first,
+        tiers: [
+          {
+            aboveInputTokens: 200_000,
+            perMillionTokens: { input: 2, output: 12 },
+          },
+        ],
+      };
+    }
+    gateway.priceLists.push(tiered);
+    expect(await browser.page("/prices")).toContain(
+      "au-delà de 200\u202f000 tokens d&#39;entrée : entrée 2, sortie 12",
+    );
+  });
+
   it("shows the price list: version, entries, source, check date, prices to confirm", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/prices");
@@ -913,11 +950,12 @@ describe("admin: price list, audit log, security", () => {
     );
   });
 
-  it("lists the passkeys and the recovery codes left", async () => {
+  it("lists the passkeys, used at setup, and the recovery codes left", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/security");
     expect(page).toContain("Laptop");
-    expect(page).toContain("10 code(s) inutilisé(s)");
+    expect(page).not.toContain("jamais");
+    expect(page).toContain("10 codes inutilisés");
   });
 
   it("gives new recovery codes after a recent check", async () => {
@@ -1520,6 +1558,11 @@ describe("admin: clients", () => {
     const page = await browser.page(`${base}/ledger`);
     expect(page).toContain(FAKE_COPY_REF);
     expect(page).toContain("-5,00");
+    expect(page).toContain('id="movement-1"');
+    // From « Consommation », a copy leads to its debit.
+    const usage = await browser.page("/usage?month=2030-01");
+    expect(usage).toContain('href="/clients/1/ledger#movement-1"');
+    expect(usage).toContain("débitée : 5,00 crédits");
     const refund = await browser.form(`${base}/refunds`, {
       movementId: "1",
       note: "Processed twice",
@@ -1579,6 +1622,83 @@ describe("admin: clients", () => {
       action: "statement.exported",
       details: { clientId: 1, month: "2030-01", lines: 1 },
     });
+  });
+
+  it("writes counts in French, singular under 2, never « (s) »", async () => {
+    const browser = await signedInBrowser();
+    await withClient(browser);
+    for (const path of [
+      "/?month=2030-01",
+      "/clients",
+      "/clients/1",
+      "/keys",
+      "/security",
+      "/prices",
+      "/usage?month=2030-01",
+      "/audit",
+    ]) {
+      const page = await browser.page(path);
+      expect(page, path).not.toContain("(s)");
+    }
+  });
+
+  it("names the figures next to the clients in the sidebar", async () => {
+    const browser = await signedInBrowser();
+    await withClient(browser);
+    const page = await browser.page("/clients");
+    expect(page).toContain('title="Solde : 0,00 crédit"');
+    expect(page).toContain("solde en crédits");
+  });
+
+  it("draws a new client's balance from its first days, with whole ticks", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const page = await browser.page(base);
+    expect(page).toContain("jour par jour depuis le 09/01/2030");
+    expect(page).not.toMatch(/>\d+,\d*\.\d+</);
+  });
+
+  it("lists the adjustments with the credit notes", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    ledger.adjust(1, {
+      hundredths: 250,
+      note: "Goodwill gesture",
+      idempotencyKey: "form-0001",
+    });
+    const page = await browser.page(base);
+    expect(page).toContain("Goodwill gesture");
+    expect(page).toContain("+2,50");
+  });
+
+  it("keeps the tariff typed when it refuses it", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const refused = await browser.form(`${base}/prices`, {
+      costMultiple: "2,5x",
+      creditPrice: "0,75",
+    });
+    expect(refused.status).toBe(400);
+    const page = await refused.text();
+    expect(page).toContain('value="2,5x"');
+    expect(page).toContain('value="0,75"');
+  });
+
+  it("shows a past month's balance at its end, and none before the client", async () => {
+    const browser = await signedInBrowser();
+    await withClient(browser);
+    ledger.recordInvoice(1, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-15",
+      amountCents: 5_000,
+      creditsHundredths: 10_000,
+    });
+    const before = await browser.page("/clients?month=2029-12");
+    expect(before).toContain('title="Client créé après ce mois"');
+    expect(before).toContain("Solde en fin de mois");
+    const now = await browser.page("/clients?month=2030-01");
+    expect(now).not.toContain('title="Client créé après ce mois"');
+    expect(now).toMatch(/<td class="num"><span>100,00<\/span><\/td>/);
   });
 
   it("escapes what the operator typed", async () => {

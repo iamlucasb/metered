@@ -8,7 +8,7 @@ import {
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
 import { auditDetailLines } from "./audit-details";
-import { formatDateTime, formatUsdShort } from "./format";
+import { formatCountOf, formatDateTime, formatUsdShort } from "./format";
 import {
   ActionForm,
   type Notice,
@@ -20,9 +20,11 @@ import {
 function RecentCheckHint(props: { session: PageSession }) {
   return (
     <p class="hint">
-      {props.session.recent
-        ? "Votre dernière vérification par passkey a moins de 15 minutes : les opérations sensibles passent sans nouvelle demande."
-        : "Les opérations sensibles demandent d'abord une vérification par passkey."}
+      {!props.session.recent
+        ? "Les opérations sensibles demandent d'abord une vérification par passkey."
+        : props.session.verifiedWith === "passkey"
+          ? "Votre dernière vérification par passkey a moins de 15 minutes : les opérations sensibles passent sans nouvelle demande."
+          : "Vous êtes connecté par un code de secours depuis moins de 15 minutes : les opérations sensibles passent sans passkey jusque-là. Enregistrez une nouvelle passkey."}
     </p>
   );
 }
@@ -45,7 +47,11 @@ export function KeysView(props: {
         title="Clés d'app"
         meta={
           <span>
-            {props.keys.filter((k) => k.revokedAt === null).length} active(s)
+            {formatCountOf(
+              props.keys.filter((k) => k.revokedAt === null).length,
+              "active",
+              "actives",
+            )}
           </span>
         }
       >
@@ -691,7 +697,12 @@ export function SecurityView(props: {
 
       <Panel title="Codes de secours">
         <p class="panel-note">
-          {props.recoveryCodesLeft} code(s) inutilisé(s) sur 10.
+          {formatCountOf(
+            props.recoveryCodesLeft,
+            "code inutilisé",
+            "codes inutilisés",
+          )}{" "}
+          sur 10.
           {props.recoveryCodesLeft < 4 && " Pensez à en générer de nouveaux."}
         </p>
         <ActionForm

@@ -19,9 +19,12 @@ import type { MonthMargin } from "../billing/margin";
 import type { ReminderKind, ReminderListing } from "../billing/reminders";
 import { TrendChart } from "./charts";
 import {
+  dayIn,
   displayTimeZoneName,
   formatCents,
+  formatCountOf,
   formatCredits,
+  formatCreditsOf,
   formatDateTime,
   formatDay,
   formatEuros,
@@ -49,6 +52,12 @@ import { Kpi, MonthTabs } from "./usage-views";
 
 const RECENT_HINT =
   "Chaque modification demande une vérification par passkey de moins de 15 minutes et s'inscrit au journal.";
+
+/** A tariff as the operator typed it, kept when it is refused. */
+export type PriceFormValues = {
+  readonly costMultiple: string;
+  readonly creditPrice: string;
+};
 
 /** A change the operator confirms before it is made: its form, sent again. */
 export type Confirmation = {
@@ -96,7 +105,10 @@ function ConfirmationPanel(props: {
 /** A client with what the list shows of it. */
 export type ClientRow = {
   readonly client: ClientRecord;
+  /** The balance now: the client's state. */
   readonly balanceHundredths: number;
+  /** The balance at the end of the month shown; null before the client. */
+  readonly shownBalanceHundredths: number | null;
   readonly margin: MonthMargin | null;
 };
 
@@ -140,8 +152,8 @@ function WaitingNotice(props: {
       <ul>
         {props.waiting.map((w) => (
           <li>
-            <code>{w.app}</code> : {w.reports} copie(s), car{" "}
-            {WAITING_REASONS[w.reason]}.
+            <code>{w.app}</code> : {formatCountOf(w.reports, "copie", "copies")}
+            , car {WAITING_REASONS[w.reason]}.
           </li>
         ))}
       </ul>
@@ -213,6 +225,8 @@ export function ClientsView(props: {
   month: string;
   months: readonly string[];
   rows: readonly ClientRow[];
+  /** The month shown is this month: its balance is today's. */
+  currentMonth: boolean;
   waiting: readonly WaitingReports[];
   /** The gateway could not be read: no real cost, no margin. */
   usageMissing: boolean;
@@ -244,7 +258,8 @@ export function ClientsView(props: {
         title="Clients"
         meta={
           <span>
-            {props.rows.length} client(s), {monthLabel(props.month)}
+            {formatCountOf(props.rows.length, "client", "clients")},{" "}
+            {monthLabel(props.month)}
           </span>
         }
       >
@@ -257,7 +272,11 @@ export function ClientsView(props: {
                 <th>État</th>
                 <th>Client</th>
                 <th>Apps</th>
-                <th class="num">Solde (crédits)</th>
+                <th class="num">
+                  {props.currentMonth
+                    ? "Solde (crédits)"
+                    : "Solde en fin de mois (crédits)"}
+                </th>
                 <th class="num">Consommé (crédits)</th>
                 <th class="num">Consommé (€)</th>
                 <th class="num">Coût réel (€)</th>
@@ -266,50 +285,63 @@ export function ClientsView(props: {
               </tr>
             </thead>
             <tbody>
-              {props.rows.map(({ client, balanceHundredths, margin }) => (
-                <tr class={client.active ? undefined : "muted"}>
-                  <td>
-                    <StateBadge
-                      state={balanceStateOf(client, balanceHundredths)}
-                    />
-                  </td>
-                  <td>
-                    <a href={`/clients/${client.id}`}>{client.name}</a>
-                  </td>
-                  <td>
-                    {client.apps.length === 0 ? (
-                      <span class="dim">aucune</span>
-                    ) : (
-                      client.apps.map((app) => (
-                        <code class="app-tag">{app}</code>
-                      ))
-                    )}
-                  </td>
-                  <td class="num">
-                    <Credits hundredths={balanceHundredths} />
-                  </td>
-                  <td class="num">
-                    {formatCredits(margin?.debitedHundredths ?? 0)}
-                  </td>
-                  <td class="num">
-                    <Euros microEur={margin?.valueMicroEur ?? 0} />
-                  </td>
-                  <td class="num">
-                    <Euros microEur={margin?.realCostMicroEur ?? null} />
-                  </td>
-                  <td class="num">
-                    <Euros microEur={margin?.marginMicroEur ?? null} />
-                  </td>
-                  <td class="num dim">
-                    {margin?.marginMicroEur == null
-                      ? "—"
-                      : formatShare(
-                          margin.marginMicroEur,
-                          margin.valueMicroEur,
-                        )}
-                  </td>
-                </tr>
-              ))}
+              {props.rows.map(
+                ({
+                  client,
+                  balanceHundredths,
+                  shownBalanceHundredths,
+                  margin,
+                }) => (
+                  <tr class={client.active ? undefined : "muted"}>
+                    <td>
+                      <StateBadge
+                        state={balanceStateOf(client, balanceHundredths)}
+                      />
+                    </td>
+                    <td>
+                      <a href={`/clients/${client.id}`}>{client.name}</a>
+                    </td>
+                    <td>
+                      {client.apps.length === 0 ? (
+                        <span class="dim">aucune</span>
+                      ) : (
+                        client.apps.map((app) => (
+                          <code class="app-tag">{app}</code>
+                        ))
+                      )}
+                    </td>
+                    <td class="num">
+                      {shownBalanceHundredths === null ? (
+                        <span class="dim" title="Client créé après ce mois">
+                          —
+                        </span>
+                      ) : (
+                        <Credits hundredths={shownBalanceHundredths} />
+                      )}
+                    </td>
+                    <td class="num">
+                      {formatCredits(margin?.debitedHundredths ?? 0)}
+                    </td>
+                    <td class="num">
+                      <Euros microEur={margin?.valueMicroEur ?? 0} />
+                    </td>
+                    <td class="num">
+                      <Euros microEur={margin?.realCostMicroEur ?? null} />
+                    </td>
+                    <td class="num">
+                      <Euros microEur={margin?.marginMicroEur ?? null} />
+                    </td>
+                    <td class="num dim">
+                      {margin?.marginMicroEur == null
+                        ? "—"
+                        : formatShare(
+                            margin.marginMicroEur,
+                            margin.valueMicroEur,
+                          )}
+                    </td>
+                  </tr>
+                ),
+              )}
             </tbody>
           </table>
         )}
@@ -382,6 +414,7 @@ function ClientTabs(props: {
 
 /** The days the balance chart draws: the past, and the projection after. */
 const HISTORY_DAYS = 90;
+const MIN_HISTORY_DAYS = 7;
 const PROJECTION_DAYS = 30;
 const DAY_MS = 86_400_000;
 
@@ -406,24 +439,33 @@ function projectionText(projection: BalanceProjection): string {
     case "no_consumption":
       return "Aucune consommation sur les 30 derniers jours : pas de projection.";
     case "zero_on":
-      return `Au rythme des 30 derniers jours (${formatCredits(Math.round(projection.consumedHundredths / 30))} crédits par jour), zéro vers le ${formatDay(projection.day)}.`;
+      return `Au rythme des 30 derniers jours (${formatCreditsOf(Math.round(projection.consumedHundredths / 30))} par jour), zéro vers le ${formatDay(projection.day)}.`;
   }
 }
 
-/** The balance over the last 90 days, and where it heads for 30 more. */
+/**
+ * The balance over the last 90 days, from the client's creation when it is
+ * more recent (a week at least), and where it heads for 30 more.
+ */
 function BalanceChart(props: {
   history: readonly BalanceDay[];
   projection: BalanceProjection;
   today: string;
+  /** The day the client was created, `YYYY-MM-DD`. */
+  createdOn: string;
 }) {
-  const start = dayAfter(props.today, -(HISTORY_DAYS - 1));
-  const days = Array.from({ length: HISTORY_DAYS + PROJECTION_DAYS }, (_, i) =>
+  const historyDays = Math.min(
+    HISTORY_DAYS,
+    Math.max(MIN_HISTORY_DAYS, daysBetween(props.createdOn, props.today) + 1),
+  );
+  const start = dayAfter(props.today, -(historyDays - 1));
+  const days = Array.from({ length: historyDays + PROJECTION_DAYS }, (_, i) =>
     dayAfter(start, i),
   );
   let balance =
     props.history.filter((d) => d.day < start).at(-1)?.balanceHundredths ?? 0;
   const byDay = new Map(props.history.map((d) => [d.day, d]));
-  const values = days.slice(0, HISTORY_DAYS).map((day) => {
+  const values = days.slice(0, historyDays).map((day) => {
     balance = byDay.get(day)?.balanceHundredths ?? balance;
     return balance;
   });
@@ -433,7 +475,7 @@ function BalanceChart(props: {
   if (p.kind === "zero_on") {
     const toZero = daysBetween(props.today, p.day);
     if (toZero <= PROJECTION_DAYS) {
-      projection = { index: HISTORY_DAYS - 1 + toZero, value: 0 };
+      projection = { index: historyDays - 1 + toZero, value: 0 };
       label = `zéro vers le ${formatDay(p.day).slice(0, 5)}`;
     } else {
       projection = {
@@ -447,15 +489,15 @@ function BalanceChart(props: {
     <TrendChart
       id="balance-trend"
       title="Solde du client sur 90 jours, et sa projection"
-      summary={`Le solde en crédits jour par jour depuis le ${formatDay(start)}, ${formatCredits(values.at(-1) ?? 0)} crédits aujourd'hui. ${projectionText(p)}`}
+      summary={`Le solde en crédits jour par jour depuis le ${formatDay(start)}, ${formatCreditsOf(values.at(-1) ?? 0)} aujourd'hui. ${projectionText(p)}`}
       days={days}
       values={values}
       projection={projection}
       {...(label !== undefined && { projectionLabel: label })}
       axisLabels={days.map((day, i) =>
-        i === HISTORY_DAYS - 1
+        i === historyDays - 1
           ? "auj."
-          : day.endsWith("-01") && Math.abs(i - (HISTORY_DAYS - 1)) > 6
+          : day.endsWith("-01") && Math.abs(i - (historyDays - 1)) > 6
             ? shortMonthLabel(day.slice(0, 7))
             : "",
       )}
@@ -627,6 +669,8 @@ export function ClientView(props: {
   prices: readonly ClientPrice[];
   invoices: readonly Invoice[];
   creditNotes: readonly CreditNote[];
+  /** The latest adjustments, newest first. */
+  adjustments: readonly Movement[];
   reminders: readonly ReminderListing[];
   waiting: readonly WaitingReports[];
   /** Apps with an active key and no client; null when the gateway could not be read. */
@@ -637,6 +681,8 @@ export function ClientView(props: {
   notice?: Notice | null;
   /** A change to confirm before it is made, shown first. */
   confirmation?: Confirmation | null;
+  /** A refused tariff, as typed: its form opens with it. */
+  priceForm?: PriceFormValues | null;
 }) {
   const { client, session } = props;
   const base = `/clients/${client.id}`;
@@ -719,17 +765,25 @@ export function ClientView(props: {
               csrfToken: session.csrfToken,
             }}
           />
-          <Panel title="Solde" meta={<span>90 jours, projection sur 30</span>}>
+          <Panel
+            title="Solde"
+            meta={<span>jusqu'à 90 jours, projection sur 30</span>}
+          >
             <BalanceChart
               history={props.history}
               projection={props.projection}
               today={props.today}
+              createdOn={dayIn(Date.parse(client.createdAt))}
             />
           </Panel>
 
           <Panel
             title="Factures"
-            meta={<span>{props.invoices.length} facture(s)</span>}
+            meta={
+              <span>
+                {formatCountOf(props.invoices.length, "facture", "factures")}
+              </span>
+            }
           >
             {props.invoices.length > 0 && (
               <table>
@@ -946,7 +1000,7 @@ export function ClientView(props: {
                   </table>
                 </details>
               )}
-              <details class="disclosure">
+              <details class="disclosure" open={props.priceForm != null}>
                 <summary>Nouveau tarif</summary>
                 <ActionForm
                   action={`${base}/prices`}
@@ -960,6 +1014,7 @@ export function ClientView(props: {
                       name="costMultiple"
                       required
                       inputmode="decimal"
+                      value={props.priceForm?.costMultiple}
                       placeholder={
                         price === undefined
                           ? "2,5"
@@ -975,6 +1030,7 @@ export function ClientView(props: {
                       name="creditPrice"
                       required
                       inputmode="decimal"
+                      value={props.priceForm?.creditPrice}
                       placeholder={
                         price === undefined
                           ? "0,50"
@@ -1027,6 +1083,30 @@ export function ClientView(props: {
                 </p>
               </ActionForm>
             </details>
+            {props.adjustments.length > 0 && (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ajustement du</th>
+                    <th class="num">Crédits</th>
+                    <th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {props.adjustments.map((adjustment) => (
+                    <tr>
+                      <td class="mono">
+                        {formatDateTime(adjustment.recordedAt)}
+                      </td>
+                      <td class="num">
+                        <Credits hundredths={adjustment.hundredths} signed />
+                      </td>
+                      <td class="wrap">{adjustment.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
             {props.creditNotes.length > 0 && (
               <table>
                 <thead>
@@ -1143,7 +1223,7 @@ export function ClientView(props: {
                           </>
                         )}
                         {reminder.balanceHundredths !== null &&
-                          ` (${formatCredits(reminder.balanceHundredths)} crédits)`}
+                          ` (${formatCreditsOf(reminder.balanceHundredths)})`}
                       </td>
                       <td>
                         {reminder.withdrawn ? (
@@ -1154,7 +1234,7 @@ export function ClientView(props: {
                           <span class="badge badge-warn">
                             en attente
                             {reminder.attempts > 0 &&
-                              `, ${reminder.attempts} échec(s)`}
+                              `, ${formatCountOf(reminder.attempts, "échec", "échecs")}`}
                           </span>
                         ) : (
                           formatDateTime(reminder.sentAt)
@@ -1281,7 +1361,10 @@ export function LedgerView(props: {
             </thead>
             <tbody>
               {props.movements.map((m) => (
-                <tr class={m.refunded ? "muted" : undefined}>
+                <tr
+                  id={`movement-${m.id}`}
+                  class={m.refunded ? "muted" : undefined}
+                >
                   <td class="num">{m.id}</td>
                   <td class="mono">{formatDateTime(m.recordedAt)}</td>
                   <td>
@@ -1317,7 +1400,7 @@ export function LedgerView(props: {
                             placeholder="Pourquoi (obligatoire)"
                           />
                           <button type="submit" class="danger small">
-                            Rendre {formatCredits(-m.hundredths)} crédits
+                            Rendre {formatCreditsOf(-m.hundredths)}
                           </button>
                         </ActionForm>
                       </details>

@@ -18,6 +18,7 @@ import {
   ClientView,
   type Confirmation,
   LedgerView,
+  type PriceFormValues,
   SettingsView,
   StatementView,
 } from "./billing-views";
@@ -307,7 +308,9 @@ export function addBillingRoutes(
       const redirect = tools.recentCheckRedirect(c, base);
       if (redirect !== null) return redirect;
       const outcome = change(c, client.id, await form(c));
-      if (typeof outcome !== "string") return clientPage(c, client, outcome);
+      if (typeof outcome !== "string") {
+        return clientPage(c, client, { confirmation: outcome });
+      }
       return c.redirect(`${base}?${outcome}`, 303);
     });
   }
@@ -347,9 +350,20 @@ export function addBillingRoutes(
   routes.get("/clients", async (c) => {
     const month = monthParam(c);
     const usage = await usageOf(month);
+    const current = month === monthOf(tools.now());
+    const monthEnd = `${month}-31`;
     const rows = clients.list().map((client) => ({
       client,
       balanceHundredths: ledger.balance(client.id),
+      // A past month shows the balance at its end; none before the client.
+      shownBalanceHundredths: current
+        ? ledger.balance(client.id)
+        : client.createdAt.slice(0, 10) > monthEnd
+          ? null
+          : (ledger
+              .dailyBalances(client.id)
+              .filter((day) => day.day <= monthEnd)
+              .at(-1)?.balanceHundredths ?? 0),
       margin:
         usage === null ? null : marginOf(client.id, client.apps, month, usage),
     }));
@@ -360,6 +374,7 @@ export function addBillingRoutes(
         month={month}
         months={lastMonths(tools.now())}
         rows={rows}
+        currentMonth={current}
         waiting={ledger.waitingReports()}
         usageMissing={usage === null}
         notice={noticeOf(c)}
@@ -388,11 +403,19 @@ export function addBillingRoutes(
     return c.redirect(`/clients/${created.id}?ok=client-created`, 303);
   });
 
-  /** A client's page; `confirmation`: a change to confirm, shown first. */
+  /**
+   * A client's page; `confirmation`: a change to confirm, shown first;
+   * `priceForm`: a refused tariff, as typed.
+   */
   async function clientPage(
     c: Context<AdminEnv>,
     client: ClientRecord,
-    confirmation: Confirmation | null,
+    shown: {
+      readonly confirmation?: Confirmation;
+      readonly priceForm?: PriceFormValues;
+      readonly notice?: Notice;
+      readonly status?: 200 | 400;
+    } = {},
   ) {
     const month = monthOf(tools.now());
     let freeApps: string[] | null;
@@ -430,6 +453,10 @@ export function addBillingRoutes(
         prices={clients.prices(client.id)}
         invoices={ledger.invoices(client.id)}
         creditNotes={ledger.creditNotes(client.id)}
+        adjustments={ledger
+          .movements(client.id)
+          .filter((movement) => movement.kind === "adjustment")
+          .slice(0, 20)}
         reminders={reminders.list(client.id)}
         waiting={ledger
           .waitingReports()
@@ -437,16 +464,18 @@ export function addBillingRoutes(
         freeApps={freeApps}
         adjustmentKey={randomBytes(16).toString("base64url")}
         today={today}
-        notice={noticeOf(c)}
-        confirmation={confirmation}
+        notice={shown.notice ?? noticeOf(c)}
+        confirmation={shown.confirmation ?? null}
+        priceForm={shown.priceForm ?? null}
       />,
+      shown.status ?? 200,
     );
   }
 
   routes.get("/clients/:id", async (c) => {
     const client = clientOf(c);
     if (client === null) return notFound(c);
-    return clientPage(c, client, null);
+    return clientPage(c, client);
   });
 
   clientChange("/clients/:id", (_c, clientId, fields) => {
@@ -481,15 +510,33 @@ export function addBillingRoutes(
     return "ok=app-detached";
   });
 
-  clientChange("/clients/:id/prices", (_c, clientId, fields) => {
+  routes.post("/clients/:id/prices", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const base = `/clients/${client.id}`;
+    const redirect = tools.recentCheckRedirect(c, base);
+    if (redirect !== null) return redirect;
+    const fields = await form(c);
     const parsed = priceFormSchema.safeParse(fields);
-    if (!parsed.success) return "error=invalid-price";
-    clients.setPrice(clientId, {
+    if (!parsed.success) {
+      const typed = (value: unknown) =>
+        typeof value === "string" ? value.slice(0, 40) : "";
+      const { costMultiple, creditPrice } = fields;
+      return clientPage(c, client, {
+        priceForm: {
+          costMultiple: typed(costMultiple),
+          creditPrice: typed(creditPrice),
+        },
+        notice: NOTICES["invalid-price"] as Notice,
+        status: 400,
+      });
+    }
+    clients.setPrice(client.id, {
       costMultipleThousandths: parsed.data.costMultiple,
       creditPriceMicroEur: parsed.data.creditPrice,
     });
     billing.syncSoon();
-    return "ok=price-set";
+    return c.redirect(`${base}?ok=price-set`, 303);
   });
 
   clientChange("/clients/:id/invoices", (c, clientId, fields) => {

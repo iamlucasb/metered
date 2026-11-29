@@ -271,6 +271,12 @@ button.search:hover {
   white-space: nowrap;
 }
 
+.side-legend {
+  padding: 2px 8px 4px 18px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
 .side nav a.side-client[aria-current="page"] {
   color: var(--bright);
 }

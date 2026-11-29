@@ -194,6 +194,7 @@ export function createAdminApp(
     return {
       csrfToken: session.csrfToken,
       recent: auth.isRecent(session),
+      verifiedWith: session.verifiedWith,
       clients: sidebarClients(),
     };
   }
@@ -360,7 +361,11 @@ export function createAdminApp(
   app.get("/sign-in", (c) => {
     if (!auth.hasOperator()) return c.redirect("/setup", 303);
     if (c.get("session") !== null) return c.redirect("/", 303);
-    return c.html(document(<SignInView />));
+    const notice: Notice | null =
+      c.req.query("signed-out") === undefined
+        ? null
+        : { kind: "info", text: "Vous êtes déconnecté." };
+    return c.html(document(<SignInView notice={notice} />));
   });
   app.post("/sign-in/options", rateLimited, async (c) =>
     c.json(await auth.startSignIn()),
@@ -423,7 +428,7 @@ export function createAdminApp(
   app.post("/sign-out", (c) => {
     auth.signOut(c.get("token"));
     clearSessionCookie(c);
-    return c.redirect("/sign-in", 303);
+    return c.redirect("/sign-in?signed-out=1", 303);
   });
 
   app.get("/reauth", (c) => {
@@ -555,6 +560,9 @@ export function createAdminApp(
           ref={ref}
           refError={!refValid}
           appClients={appClients()}
+          copyDebit={(app, copyRef) =>
+            dependencies.billing.ledger.debitOfCopy(app, copyRef)
+          }
         />,
       ),
     );

@@ -16,6 +16,7 @@ import {
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { z } from "zod";
+import { migrate } from "./admin-database";
 import type { AuditLog } from "./audit-log";
 
 /** A signed-in session of the operator. */
@@ -25,6 +26,8 @@ export type Session = {
   readonly createdAt: number;
   /** The last passkey check (or recovery code), for sensitive operations. */
   readonly verifiedAt: number;
+  /** What that check was: a passkey, or a recovery code at sign-in. */
+  readonly verifiedWith: "passkey" | "recovery_code";
   /** Sent back with every form and request that changes something. */
   readonly csrfToken: string;
 };
@@ -227,6 +230,7 @@ type SessionRow = {
   csrf_token: string;
   created_at: number;
   verified_at: number;
+  verified_with: "passkey" | "recovery_code";
 };
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest();
@@ -258,6 +262,7 @@ function sessionOf(row: SessionRow): Session {
     id: row.id,
     createdAt: row.created_at,
     verifiedAt: row.verified_at,
+    verifiedWith: row.verified_with,
     csrfToken: row.csrf_token,
   };
 }
@@ -267,6 +272,11 @@ export function createAuth(dependencies: AuthDependencies): Auth {
   const now = dependencies.now ?? Date.now;
   const rpID = new URL(origin).hostname;
   db.run(SCHEMA);
+  migrate(db, "auth", [
+    // A session opened with a recovery code says so: no passkey was checked.
+    `ALTER TABLE sessions ADD COLUMN verified_with TEXT NOT NULL DEFAULT 'passkey'
+       CHECK (verified_with IN ('passkey', 'recovery_code'))`,
+  ]);
 
   const ceremonies = new Map<string, PendingCeremony>();
 
@@ -317,14 +327,18 @@ export function createAuth(dependencies: AuthDependencies): Auth {
     "SELECT * FROM passkeys WHERE credential_id = ?",
   );
 
-  function createSession(verifiedAt: number): SignedIn {
+  function createSession(
+    verifiedAt: number,
+    verifiedWith: Session["verifiedWith"] = "passkey",
+  ): SignedIn {
     const token = randomToken();
     const row = db
-      .query<SessionRow, [Uint8Array, string, number, number]>(
-        `INSERT INTO sessions (token_hash, csrf_token, created_at, verified_at)
-         VALUES (?, ?, ?, ?) RETURNING *`,
+      .query<SessionRow, [Uint8Array, string, number, number, string]>(
+        `INSERT INTO sessions (token_hash, csrf_token, created_at, verified_at,
+           verified_with)
+         VALUES (?, ?, ?, ?, ?) RETURNING *`,
       )
-      .get(sha256(token), randomToken(), now(), verifiedAt);
+      .get(sha256(token), randomToken(), now(), verifiedAt, verifiedWith);
     if (row === null) throw new Error("the session was not stored");
     return { token, session: sessionOf(row) };
   }
@@ -560,6 +574,11 @@ export function createAuth(dependencies: AuthDependencies): Auth {
           "INSERT INTO operator (id, user_handle, created_at) VALUES (1, ?, ?)",
         ).run(userHandle, new Date(now()).toISOString());
         const passkeyId = storePasskey(info, passkeyName);
+        // The setup signs in with it: its first use.
+        db.query("UPDATE passkeys SET last_used_at = ? WHERE id = ?").run(
+          new Date(now()).toISOString(),
+          passkeyId,
+        );
         db.query("UPDATE setup_tokens SET used_at = ? WHERE id = ?").run(
           new Date(now()).toISOString(),
           tokenRow.id,
@@ -623,7 +642,7 @@ export function createAuth(dependencies: AuthDependencies): Auth {
         auditLog.append("operator", "sign_in.recovery_code_used", {
           codesLeft: recoveryCodesLeft(),
         });
-        return createSession(now());
+        return createSession(now(), "recovery_code");
       })();
     },
 
@@ -672,7 +691,7 @@ export function createAuth(dependencies: AuthDependencies): Auth {
       const token = randomToken();
       const row = db
         .query<SessionRow, [Uint8Array, number, number]>(
-          "UPDATE sessions SET token_hash = ?, verified_at = ? WHERE id = ? RETURNING *",
+          "UPDATE sessions SET token_hash = ?, verified_at = ?, verified_with = 'passkey' WHERE id = ? RETURNING *",
         )
         .get(sha256(token), now(), session.id);
       if (row === null) return null;
@@ -703,7 +722,11 @@ export function createAuth(dependencies: AuthDependencies): Auth {
         ceremony === null || recentSession(session) === null
           ? null
           : await verifiedRegistration(response, ceremony.challenge);
-      if (info === null) {
+      // The same passkey twice: the authenticator usually refuses it first.
+      if (
+        info === null ||
+        passkeyByCredential.get(info.credential.id) !== null
+      ) {
         auditLog.append("operator", "passkey.add_failed", {});
         return false;
       }

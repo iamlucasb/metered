@@ -11,6 +11,8 @@ const ERROR_TEXTS = {
   rate_limited: "Trop de tentatives. Réessayez dans une minute.",
   setup_token:
     "Ce jeton de mise en service n'est pas valable, ou il a expiré : relancez la commande pour en obtenir un nouveau.",
+  already_registered:
+    "Cette passkey est déjà enregistrée : choisissez-en une autre, d'un autre fournisseur.",
 };
 
 function bytesOf(base64url) {
@@ -185,7 +187,12 @@ const handlers = {
     const name = String(new FormData(form).get("name") || "");
     if (document.body.dataset.recent !== "yes") await recentCheck();
     const start = await postJSON("/security/passkeys/options");
-    const response = await createPasskey(start.options);
+    // The authenticator refuses a passkey it already holds for this admin.
+    const response = await createPasskey(start.options).catch((error) => {
+      throw error?.name === "InvalidStateError"
+        ? new Error("already_registered")
+        : error;
+    });
     const done = await postJSON("/security/passkeys/verify", {
       ceremonyId: start.ceremonyId,
       response,
@@ -246,7 +253,7 @@ document.addEventListener("click", (event) => {
     });
   } else if (button.dataset.action === "copy") {
     const target = document.getElementById(button.dataset.target || "");
-    const text = button.dataset.copy || (target && target.textContent) || "";
+    const text = button.dataset.copy || target?.textContent || "";
     if (text) {
       const label = button.textContent;
       navigator.clipboard.writeText(text).then(

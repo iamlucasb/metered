@@ -24,7 +24,7 @@ export type OutgoingMail = {
 /** Sends plain-text mails; a refusal or a network error throws a {@link MailError}. */
 export type Mailer = {
   readonly operatorEmail: string;
-  /** Where mails go out: host, port and sender, never a password. */
+  /** Where mails go out, in French: host, port, security and sender, never a password. */
   readonly description: string;
   send(mail: OutgoingMail): Promise<void>;
 };
@@ -38,6 +38,13 @@ export class MailError extends Error {
 }
 
 const TIMEOUT_MS = 15_000;
+
+/** How the connection is protected, as « Réglages » says it. */
+const SECURITY_LABELS: Record<MailSettings["security"], string> = {
+  tls: "TLS",
+  starttls: "STARTTLS",
+  none: "sans chiffrement",
+};
 
 export function createSmtpMailer(settings: MailSettings): Mailer {
   const transport = nodemailer.createTransport({
@@ -55,7 +62,7 @@ export function createSmtpMailer(settings: MailSettings): Mailer {
   });
   return {
     operatorEmail: settings.operatorEmail,
-    description: `${settings.host}:${settings.port} (${settings.security}), from ${settings.from}`,
+    description: `${settings.host}:${settings.port}, ${SECURITY_LABELS[settings.security]}, expéditeur ${settings.from}`,
     async send(mail) {
       try {
         await transport.sendMail({

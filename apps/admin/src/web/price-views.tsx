@@ -13,7 +13,13 @@ import {
   priceFieldLabel,
   priceFieldsOf,
 } from "../prices/price-fields";
-import { formatDateTime, formatDay, formatPrice } from "./format";
+import {
+  formatCount,
+  formatCountOf,
+  formatDateTime,
+  formatDay,
+  formatPrice,
+} from "./format";
 import {
   ActionForm,
   type Notice,
@@ -101,14 +107,15 @@ function MoreCell(props: { price: ModelPrice }) {
     <td class="wrap">
       {tiers.map((tier) => (
         <div class="dim">
-          &gt; {tier.aboveInputTokens.toLocaleString("fr-FR")} :{" "}
-          {formatPrice(tier.perMillionTokens.input)} /{" "}
+          au-delà de {formatCount(tier.aboveInputTokens)} tokens d'entrée :
+          entrée {formatPrice(tier.perMillionTokens.input)}, sortie{" "}
           {formatPrice(tier.perMillionTokens.output)}
         </div>
       ))}
       {batch !== undefined && (
         <div class="dim">
-          batch : {formatPrice(batch.input)} / {formatPrice(batch.output)}
+          batch : entrée {formatPrice(batch.input)}, sortie{" "}
+          {formatPrice(batch.output)}
         </div>
       )}
     </td>
@@ -675,7 +682,11 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
           {shown.length < entry.fields.length && (
             <span class="dim">
               {" "}
-              {entry.fields.length - shown.length} prix inchangé(s)
+              {formatCountOf(
+                entry.fields.length - shown.length,
+                "prix inchangé",
+                "prix inchangés",
+              )}
             </span>
           )}
         </td>
@@ -797,11 +808,11 @@ export function DraftView(props: {
         }
       >
         <p class="panel-note hint">
-          {changes} modèle(s) touché(s) sur {draft.entries.length} ; {toConfirm}{" "}
-          prix à confirmer dans la grille proposée. Un prix repris de models.dev
-          reste « à confirmer » tant que vous ne l'avez pas vérifié sur la page
-          officielle et fixé vous-même. Prix en USD par million de tokens, ou
-          par page.
+          {formatCountOf(changes, "modèle touché", "modèles touchés")} sur{" "}
+          {draft.entries.length} ; {toConfirm} prix à confirmer dans la grille
+          proposée. Un prix repris de models.dev reste « à confirmer » tant que
+          vous ne l'avez pas vérifié sur la page officielle et fixé vous-même.
+          Prix en USD par million de tokens, ou par page.
         </p>
         <table class="diff">
           <thead>

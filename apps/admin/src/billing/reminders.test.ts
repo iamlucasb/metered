@@ -266,6 +266,12 @@ describe("delivery", () => {
     ]);
   });
 
+  it("describes its mail server in French, never a password", async () => {
+    expect(reminders.mailerSettings()?.description).toBe(
+      `127.0.0.1:${smtp.port}, sans chiffrement, expéditeur Billing <billing@operator.example>`,
+    );
+  });
+
   it("sends a test mail to the operator", async () => {
     expect(await reminders.sendTestMail()).toBe("sent");
     expect(smtp.received[0]?.to).toEqual(["operator@operator.example"]);

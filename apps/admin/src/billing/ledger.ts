@@ -78,6 +78,14 @@ export type CreditNote = Omit<CreditNoteInput, "invoiceId"> & {
   readonly invoiceNumber: string | null;
 };
 
+/** Where a copy's debit is in a client's ledger, and how much it took. */
+export type CopyDebit = {
+  readonly clientId: number;
+  readonly movementId: number;
+  readonly debitedHundredths: number;
+  readonly refunded: boolean;
+};
+
 /** A line of a client's statement: one debited copy. */
 export type StatementLine = {
   readonly movementId: number;
@@ -222,6 +230,8 @@ export type Ledger = {
     debitMovementId: number,
     note: string,
   ): { readonly kind: "recorded" | "not_a_debit" | "already_refunded" };
+  /** A copy's debit, if its report was debited. */
+  debitOfCopy(app: string, copyRef: string): CopyDebit | null;
   /** The id of the last consumption report the admin holds. */
   reportCursor(): number;
   /**
@@ -912,6 +922,34 @@ export function createLedger(dependencies: {
     adjust: (clientId, adjustment) => adjust.immediate(clientId, adjustment),
     refund: (clientId, debitMovementId, note) =>
       refund.immediate(clientId, debitMovementId, note),
+    debitOfCopy(app, copyRef) {
+      const row = db
+        .query<
+          {
+            client_id: number;
+            id: number;
+            hundredths: number;
+            refunded: number;
+          },
+          [string, string]
+        >(
+          `SELECT m.client_id, m.id, m.hundredths,
+             EXISTS (SELECT 1 FROM ledger_movements g
+                     WHERE g.refunded_movement_id = m.id) AS refunded
+           FROM consumption_reports r
+           JOIN ledger_movements m ON m.report_id = r.id
+           WHERE r.app = ? AND r.copy_ref = ?`,
+        )
+        .get(app, copyRef);
+      return row === null
+        ? null
+        : {
+            clientId: row.client_id,
+            movementId: row.id,
+            debitedHundredths: -row.hundredths,
+            refunded: row.refunded === 1,
+          };
+    },
     reportCursor() {
       return (
         db

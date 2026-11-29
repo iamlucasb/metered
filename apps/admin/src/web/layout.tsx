@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import { createHash } from "node:crypto";
 import type { Child } from "hono/jsx";
-import { formatCount } from "./format";
+import { formatCount, formatCreditsOf } from "./format";
 
 /**
  * The screens of the signed-in admin, in the order of the sidebar, by group;
@@ -92,6 +92,8 @@ export type PageSession = {
   readonly csrfToken: string;
   /** The passkey check is younger than 15 minutes. */
   readonly recent: boolean;
+  /** What the last check was: a passkey, or a recovery code at sign-in. */
+  readonly verifiedWith: "passkey" | "recovery_code";
   readonly clients: readonly SidebarClient[];
 };
 
@@ -235,6 +237,7 @@ function Sidebar(props: {
                             class={
                               client.balanceHundredths < 0 ? "num neg" : "num"
                             }
+                            title={`Solde : ${formatCreditsOf(client.balanceHundredths)}`}
                           >
                             {formatCount(
                               Math.round(client.balanceHundredths / 100),
@@ -242,6 +245,12 @@ function Sidebar(props: {
                           </span>
                         </a>
                       ))}
+                    {screen.key === "clients" &&
+                      props.session.clients.length > 0 && (
+                        <span class="side-legend">
+                          à droite : le solde en crédits, arrondi
+                        </span>
+                      )}
                   </>
                 ),
               )}
@@ -266,10 +275,12 @@ function Sidebar(props: {
             </button>
           </fieldset>
           <p>
-            {props.session.recent ? (
+            {!props.session.recent ? (
+              <span class="badge badge-muted">passkey à revérifier</span>
+            ) : props.session.verifiedWith === "passkey" ? (
               <span class="badge badge-ok">passkey vérifiée</span>
             ) : (
-              <span class="badge badge-muted">passkey à revérifier</span>
+              <span class="badge badge-warn">connecté par code de secours</span>
             )}
           </p>
           <div class="side-foot-links">
