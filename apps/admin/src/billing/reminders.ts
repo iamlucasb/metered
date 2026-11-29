@@ -21,6 +21,8 @@ export type ReminderListing = {
   readonly createdAt: string;
   readonly sentAt: string | null;
   readonly attempts: number;
+  /** Never sent: its invoice was paid or cancelled before it went out. */
+  readonly withdrawn: boolean;
 };
 
 export type ReminderLogLine = {
@@ -59,6 +61,10 @@ export type Reminders = BalanceAlerts & {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** What the credit notes against invoice `i` cancel of it, in cents (ADR 0029). */
+const CANCELLED_CENTS = `(SELECT COALESCE(SUM(n.amount_cents), 0)
+  FROM credit_notes n WHERE n.invoice_id = i.id)`;
+
 /** Days after the invoice date, and the reminder each one sends. */
 const INVOICE_STEPS: readonly { days: number; kind: ReminderKind }[] = [
   { days: 60, kind: "invoice_60" },
@@ -81,6 +87,7 @@ type QueuedRow = {
   invoice_number: string | null;
   issued_on: string | null;
   amount_cents: number | null;
+  cancelled_cents: number;
 };
 
 function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
@@ -106,13 +113,18 @@ function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
   }
   const issued = row.issued_on ?? "";
   const days = Math.floor((nowMs - Date.parse(`${issued}T00:00:00Z`)) / DAY_MS);
+  const amount = row.amount_cents ?? 0;
+  const left =
+    row.cancelled_cents > 0
+      ? ` (reste à régler ${formatCents(amount - row.cancelled_cents)} après avoir)`
+      : "";
   return {
     to,
     subject: `Facture ${row.invoice_number ?? ""} : paiement en attente`,
     text: [
       "Bonjour,",
       "",
-      `Sauf erreur de notre part, la facture n° ${row.invoice_number ?? ""} du ${formatDay(issued)}, d'un montant de ${formatCents(row.amount_cents ?? 0)}, n'est pas encore réglée, ${days} jours après sa date.`,
+      `Sauf erreur de notre part, la facture n° ${row.invoice_number ?? ""} du ${formatDay(issued)}, d'un montant de ${formatCents(amount)}${left}, n'est pas encore réglée, ${days} jours après sa date.`,
       "",
       "Si le paiement est en cours, merci de ne pas tenir compte de ce message.",
       "",
@@ -142,18 +154,43 @@ export function createReminders(dependencies: {
   const queued = db.query<QueuedRow, []>(
     `SELECT r.*, c.name AS client_name, c.billing_email,
        c.low_balance_threshold_hundredths, i.number AS invoice_number,
-       i.issued_on, i.amount_cents
+       i.issued_on, i.amount_cents, ${CANCELLED_CENTS} AS cancelled_cents
      FROM reminders r
      JOIN clients c ON c.id = r.client_id
      LEFT JOIN invoices i ON i.id = r.invoice_id
-     WHERE r.sent_at IS NULL ORDER BY r.id`,
+     WHERE r.sent_at IS NULL AND r.withdrawn_at IS NULL ORDER BY r.id`,
   );
+  /** Queued reminders of invoices paid or cancelled since: never sent. */
+  const notDue = db.query<
+    { id: number; client_id: number; kind: ReminderKind; invoice_id: number },
+    []
+  >(
+    `SELECT r.id, r.client_id, r.kind, r.invoice_id FROM reminders r
+     JOIN invoices i ON i.id = r.invoice_id
+     WHERE r.sent_at IS NULL AND r.withdrawn_at IS NULL
+       AND (i.paid_on IS NOT NULL OR i.amount_cents <= ${CANCELLED_CENTS})`,
+  );
+  const withdraw = db.transaction(() => {
+    for (const row of notDue.all()) {
+      db.query("UPDATE reminders SET withdrawn_at = ? WHERE id = ?").run(
+        isoNow(),
+        row.id,
+      );
+      auditLog.append("system", "reminder.withdrawn", {
+        clientId: row.client_id,
+        reminderId: row.id,
+        kind: row.kind,
+        invoiceId: row.invoice_id,
+      });
+    }
+  });
 
   const schedule = db.transaction(() => {
     let count = 0;
     const unpaid = db
       .query<{ id: number; client_id: number; issued_on: string }, []>(
-        "SELECT id, client_id, issued_on FROM invoices WHERE paid_on IS NULL",
+        `SELECT i.id, i.client_id, i.issued_on FROM invoices i
+         WHERE i.paid_on IS NULL AND i.amount_cents > ${CANCELLED_CENTS}`,
       )
       .all();
     const sentKinds = db.query<{ kind: ReminderKind }, [number]>(
@@ -181,6 +218,7 @@ export function createReminders(dependencies: {
     },
     schedule: () => schedule.immediate(),
     async deliver() {
+      withdraw.immediate();
       if (mailer === null) return { sent: 0, failed: 0 };
       let sent = 0;
       let failed = 0;
@@ -231,11 +269,12 @@ export function createReminders(dependencies: {
             | "created_at"
             | "sent_at"
             | "attempts"
-          >,
+          > & { withdrawn_at: string | null },
           [number]
         >(
           `SELECT r.id, r.kind, i.number AS invoice_number,
-             r.balance_hundredths, r.created_at, r.sent_at, r.attempts
+             r.balance_hundredths, r.created_at, r.sent_at, r.attempts,
+             r.withdrawn_at
            FROM reminders r LEFT JOIN invoices i ON i.id = r.invoice_id
            WHERE r.client_id = ? ORDER BY r.id DESC`,
         )
@@ -248,6 +287,7 @@ export function createReminders(dependencies: {
           createdAt: row.created_at,
           sentAt: row.sent_at,
           attempts: row.attempts,
+          withdrawn: row.withdrawn_at !== null,
         }));
     },
     mailerSettings: () =>

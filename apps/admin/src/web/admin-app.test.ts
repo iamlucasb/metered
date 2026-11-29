@@ -988,6 +988,87 @@ describe("admin: clients", () => {
     expect(ledger.invoices(1)[0]?.paidOn).toBe("2030-01-12");
   });
 
+  it("cancels an invoice by a credit note: no longer due nor listed to collect, its credits taken back", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      credits: "100",
+    });
+    expect(await browser.page("/")).toContain("INV-2030-0001 à encaisser");
+    const form = await browser.page(base);
+    expect(form).toContain("Annuler la facture");
+    now += 16 * MINUTE;
+    await browser.page(base);
+    expect(
+      (
+        await browser.form(`${base}/invoices/1/cancel`, {
+          number: "CN-2030-0001",
+          issuedOn: "2030-01-11",
+          amount: "50,00",
+          credits: "100",
+          note: "Recorded for the wrong client",
+        })
+      ).headers.get("location"),
+    ).toBe("/reauth?next=%2Fclients%2F1");
+    now -= 16 * MINUTE;
+    await browser.page(base);
+    const cancelled = await browser.form(`${base}/invoices/1/cancel`, {
+      number: "CN-2030-0001",
+      issuedOn: "2030-01-11",
+      amount: "50,00",
+      credits: "100",
+      note: "Recorded for the wrong client",
+    });
+    expect(cancelled.headers.get("location")).toBe(
+      `${base}?ok=invoice-cancelled`,
+    );
+    expect(ledger.balance(1)).toBe(0);
+    expect(syncs).toBe(2);
+    const page = await browser.page(`${base}?ok=invoice-cancelled`);
+    expect(page).toContain("annulée par l&#39;avoir CN-2030-0001");
+    expect(page).not.toContain("Marquer payée");
+    expect(page).toMatch(/Impayé<\/dt><dd class="num">0,00\u00a0€/);
+    expect(await browser.page("/")).not.toContain("INV-2030-0001");
+    expect(
+      auditLog.entries().find((e) => e.action === "invoice.cancelled"),
+    ).toMatchObject({ actor: "operator", details: { invoiceId: 1 } });
+  });
+
+  it("refuses a credit note beyond what is left of the invoice it cancels", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      credits: "100",
+    });
+    const refused = await browser.form(`${base}/credit-notes`, {
+      number: "CN-2030-0001",
+      issuedOn: "2030-01-11",
+      amount: "60",
+      credits: "10",
+      note: "Too much",
+      invoiceId: "1",
+    });
+    expect(refused.headers.get("location")).toBe(`${base}?error=over-invoice`);
+    const partial = await browser.form(`${base}/credit-notes`, {
+      number: "CN-2030-0001",
+      issuedOn: "2030-01-11",
+      amount: "20",
+      credits: "40",
+      note: "Part of the order cancelled",
+      invoiceId: "1",
+    });
+    expect(partial.headers.get("location")).toBe(
+      `${base}?ok=credit-note-recorded`,
+    );
+    expect(await browser.page(base)).toContain("reste 30,00\u00a0€");
+  });
+
   it("refuses an adjustment without a note, and counts a form sent twice once", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);

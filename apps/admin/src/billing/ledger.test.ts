@@ -153,6 +153,10 @@ describe("invoices", () => {
         creditsHundredths: 10_000,
         paidOn: null,
         recordedAt: iso(START),
+        cancelledCents: 0,
+        cancelledCreditsHundredths: 0,
+        dueCents: 5_000,
+        creditNoteNumbers: [],
       },
     ]);
     expect(auditLog.entries()[0]).toMatchObject({
@@ -277,6 +281,106 @@ describe("adjustments, refunds and credit notes", () => {
     expect(ledger.creditNotes(1)).toMatchObject([
       { number: "CN-2030-0001", creditsHundredths: 2_000 },
     ]);
+  });
+});
+
+describe("invoices cancelled by a credit note", () => {
+  const cancelling = (fields: {
+    number: string;
+    amountCents: number;
+    creditsHundredths: number;
+    invoiceId?: number;
+  }) =>
+    ledger.recordCreditNote(1, {
+      issuedOn: "2030-01-05",
+      note: "Invoice recorded by mistake",
+      invoiceId: 1,
+      ...fields,
+    });
+
+  it("cancels an invoice in full: no longer due, its credits taken back through the ledger", () => {
+    grant(100);
+    expect(
+      cancelling({
+        number: "CN-2030-0001",
+        amountCents: 5_000,
+        creditsHundredths: 10_000,
+      }),
+    ).toEqual({ kind: "recorded" });
+    expect(ledger.balance(1)).toBe(0);
+    expect(ledger.invoices(1)[0]).toMatchObject({
+      number: "INV-2030-0001",
+      paidOn: null,
+      cancelledCents: 5_000,
+      dueCents: 0,
+      creditNoteNumbers: ["CN-2030-0001"],
+    });
+    expect(ledger.unpaidInvoices()).toEqual([]);
+    expect(ledger.movements(1).map((m) => [m.kind, m.hundredths])).toEqual([
+      ["credit_note", -10_000],
+      ["grant", 10_000],
+    ]);
+    expect(ledger.creditNotes(1)[0]).toMatchObject({
+      invoiceNumber: "INV-2030-0001",
+    });
+    expect(
+      auditLog
+        .entries()
+        .map(({ action, details: { invoiceId } }) => [action, invoiceId])
+        .filter(([, invoiceId]) => invoiceId !== undefined),
+    ).toEqual([
+      ["invoice.cancelled", 1],
+      ["credit_note.recorded", 1],
+      ["invoice.recorded", 1],
+    ]);
+  });
+
+  it("cancels part of an invoice: what is left stays due", () => {
+    grant(100);
+    cancelling({
+      number: "CN-2030-0001",
+      amountCents: 2_000,
+      creditsHundredths: 4_000,
+    });
+    expect(ledger.balance(1)).toBe(6_000);
+    expect(ledger.unpaidInvoices()).toMatchObject([
+      { number: "INV-2030-0001", cancelledCents: 2_000, dueCents: 3_000 },
+    ]);
+    expect(
+      auditLog.entries().some((e) => e.action === "invoice.cancelled"),
+    ).toBe(false);
+  });
+
+  it("refuses a credit note beyond what is left of the invoice, or for another client's invoice", () => {
+    grant(100);
+    cancelling({
+      number: "CN-2030-0001",
+      amountCents: 4_000,
+      creditsHundredths: 1_000,
+    });
+    expect(
+      cancelling({
+        number: "CN-2030-0002",
+        amountCents: 1_001,
+        creditsHundredths: 1_000,
+      }),
+    ).toEqual({ kind: "over_invoice" });
+    expect(
+      cancelling({
+        number: "CN-2030-0003",
+        amountCents: 1_000,
+        creditsHundredths: 9_001,
+      }),
+    ).toEqual({ kind: "over_invoice" });
+    expect(
+      cancelling({
+        number: "CN-2030-0004",
+        amountCents: 1,
+        creditsHundredths: 1,
+        invoiceId: 9,
+      }),
+    ).toEqual({ kind: "unknown_invoice" });
+    expect(ledger.balance(1)).toBe(9_000);
   });
 });
 

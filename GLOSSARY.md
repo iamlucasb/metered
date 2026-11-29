@@ -227,8 +227,9 @@ A correction of the balance by the operator, either way, with a note.
 _Avoid_: Correction, manual entry
 
 **Credit note**:
-Credits taken out of the balance because their price is paid back to the
-client, against a credit note of the e-invoicing platform.
+Credits taken out of the balance against a credit note of the e-invoicing
+platform: their price is paid back to the client, or the invoice that
+granted them is cancelled, in full or in part.
 _Avoid_: Refund (that is a copy's debit given back)
 
 **Balance**:
@@ -241,8 +242,14 @@ _Avoid_: Limit, floor, blocking threshold (that is the app's)
 
 **Invoice reference**:
 What the admin keeps of an invoice issued in the e-invoicing platform: its
-number, date, amount, the credits it grants and when it was paid.
+number, date, amount, the credits it grants, when it was paid, and the
+credit notes that cancel it.
 _Avoid_: Invoice (metered issues none), bill
+
+**Cancelled invoice**:
+An invoice whose whole amount credit notes cancel: no longer due, never
+reminded; it is never deleted.
+_Avoid_: Deleted invoice, void
 
 **Reminder**:
 A mail to a client's billing address, copied to the operator: an invoice

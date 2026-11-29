@@ -450,6 +450,128 @@ function BalanceChart(props: {
   );
 }
 
+/** Credit notes cancel the invoice's whole amount: nothing is due any more. */
+function invoiceCancelled(invoice: Invoice): boolean {
+  return (
+    invoice.creditNoteNumbers.length > 0 &&
+    invoice.cancelledCents >= invoice.amountCents
+  );
+}
+
+/** An invoice's state: paid, cancelled, or due with its actions. */
+function InvoiceState(props: {
+  invoice: Invoice;
+  /** The invoice's path: `/paid` and `/cancel` follow it. */
+  action: string;
+  csrfToken: string;
+  today: string;
+}) {
+  const { invoice } = props;
+  const notes = invoice.creditNoteNumbers.join(", ");
+  if (invoiceCancelled(invoice)) {
+    return <span class="badge badge-muted">annulée par l'avoir {notes}</span>;
+  }
+  if (invoice.paidOn !== null) {
+    return (
+      <span class="badge badge-ok">payée le {formatDay(invoice.paidOn)}</span>
+    );
+  }
+  return (
+    <>
+      <ActionForm
+        action={`${props.action}/paid`}
+        csrfToken={props.csrfToken}
+        needsRecentCheck
+        class="inline row-form"
+      >
+        <span class="badge badge-warn">
+          à payer
+          {invoice.cancelledCents > 0 &&
+            ` : reste ${formatCents(invoice.dueCents)}`}
+        </span>
+        <input
+          name="paidOn"
+          type="date"
+          required
+          value={props.today}
+          aria-label="Payée le"
+        />
+        <button type="submit" class="secondary small">
+          Marquer payée
+        </button>
+      </ActionForm>
+      <a href={`#cancel-${invoice.id}`} class="small">
+        Annuler la facture
+      </a>
+    </>
+  );
+}
+
+/** Cancels an invoice still due by its credit note, in full or in part. */
+function CancelInvoiceForm(props: {
+  invoice: Invoice;
+  /** The invoice's path: `/cancel` follows it. */
+  action: string;
+  csrfToken: string;
+  today: string;
+}) {
+  const { invoice } = props;
+  const leftCredits =
+    invoice.creditsHundredths - invoice.cancelledCreditsHundredths;
+  return (
+    <details class="disclosure" id={`cancel-${invoice.id}`}>
+      <summary>Annuler la facture {invoice.number}</summary>
+      <p class="hint">
+        Émettez d'abord l'avoir dans la plateforme de facturation, puis
+        enregistrez-le ici : la facture n'est plus due pour le montant annulé,
+        et les crédits indiqués sortent du solde. Un montant plus petit que ce
+        qui reste l'annule en partie.
+      </p>
+      <ActionForm
+        action={`${props.action}/cancel`}
+        csrfToken={props.csrfToken}
+        needsRecentCheck
+        confirm={`Annuler la facture ${invoice.number} par cet avoir ? Les crédits indiqués sortent du solde ; ce qui en est annulé n'est plus relancé.`}
+        class="inline"
+      >
+        <label>
+          N° d'avoir
+          <input name="number" required maxlength={64} />
+        </label>
+        <label>
+          Date
+          <input name="issuedOn" type="date" required value={props.today} />
+        </label>
+        <label>
+          Montant annulé (€)
+          <input
+            name="amount"
+            required
+            inputmode="decimal"
+            value={formatCents(invoice.dueCents).slice(0, -2)}
+          />
+        </label>
+        <label>
+          Crédits retirés
+          <input
+            name="credits"
+            required
+            inputmode="decimal"
+            value={formatCredits(leftCredits)}
+          />
+        </label>
+        <label class="wide">
+          Note (obligatoire)
+          <input name="note" required maxlength={500} />
+        </label>
+        <button type="submit" class="danger">
+          Annuler la facture
+        </button>
+      </ActionForm>
+    </details>
+  );
+}
+
 export function ClientView(props: {
   session: PageSession;
   client: ClientRecord;
@@ -474,7 +596,7 @@ export function ClientView(props: {
   const base = `/clients/${client.id}`;
   const price = props.prices[0];
   const state = balanceStateOf(client, props.balanceHundredths);
-  const unpaid = props.invoices.filter((i) => i.paidOn === null);
+  const unpaid = props.invoices.filter((i) => i.dueCents > 0);
   return (
     <Page
       title={client.name}
@@ -528,7 +650,7 @@ export function ClientView(props: {
             </dd>
             <dt>Impayé</dt>
             <dd class={unpaid.length > 0 ? "num warn" : "num"}>
-              {formatCents(unpaid.reduce((sum, i) => sum + i.amountCents, 0))}
+              {formatCents(unpaid.reduce((sum, i) => sum + i.dueCents, 0))}
             </dd>
             <dt>Client depuis</dt>
             <dd class="num">{formatDay(client.createdAt.slice(0, 10))}</dd>
@@ -569,7 +691,7 @@ export function ClientView(props: {
                 </thead>
                 <tbody>
                   {props.invoices.map((invoice) => (
-                    <tr>
+                    <tr class={invoiceCancelled(invoice) ? "muted" : undefined}>
                       <td>
                         <code>{invoice.number}</code>
                       </td>
@@ -579,41 +701,35 @@ export function ClientView(props: {
                         {formatCredits(invoice.creditsHundredths)}
                       </td>
                       <td>
-                        {invoice.paidOn === null ? (
-                          <ActionForm
-                            action={`${base}/invoices/${invoice.id}/paid`}
-                            csrfToken={session.csrfToken}
-                            needsRecentCheck
-                            class="inline row-form"
-                          >
-                            <span class="badge badge-warn">à payer</span>
-                            <input
-                              name="paidOn"
-                              type="date"
-                              required
-                              value={props.today}
-                              aria-label="Payée le"
-                            />
-                            <button type="submit" class="secondary small">
-                              Marquer payée
-                            </button>
-                          </ActionForm>
-                        ) : (
-                          <span class="badge badge-ok">
-                            payée le {formatDay(invoice.paidOn)}
-                          </span>
-                        )}
+                        <InvoiceState
+                          invoice={invoice}
+                          action={`${base}/invoices/${invoice.id}`}
+                          csrfToken={session.csrfToken}
+                          today={props.today}
+                        />
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
+            {props.invoices
+              .filter((invoice) => invoice.dueCents > 0)
+              .map((invoice) => (
+                <CancelInvoiceForm
+                  invoice={invoice}
+                  action={`${base}/invoices/${invoice.id}`}
+                  csrfToken={session.csrfToken}
+                  today={props.today}
+                />
+              ))}
             <p class="panel-note hint">
               Les factures sont émises dans la plateforme de facturation
               électronique, jamais ici : l'admin n'en garde que la référence.
               Une facture enregistrée accorde ses crédits ; sans paiement, des
-              relances partent à 30, 45 et 60 jours.
+              relances partent à 30, 45 et 60 jours. Une facture ne s'efface pas
+              : elle s'annule par un avoir de la plateforme, en tout ou en
+              partie, et ses crédits sortent du solde.
             </p>
             <details class="disclosure" id="invoice">
               <summary>Enregistrer une facture</summary>
@@ -861,6 +977,7 @@ export function ClientView(props: {
                     <th>Date</th>
                     <th class="num">Montant</th>
                     <th class="num">Crédits retirés</th>
+                    <th>Facture annulée</th>
                     <th>Note</th>
                   </tr>
                 </thead>
@@ -875,6 +992,13 @@ export function ClientView(props: {
                       <td class="num">
                         {formatCredits(note.creditsHundredths)}
                       </td>
+                      <td>
+                        {note.invoiceNumber === null ? (
+                          <span class="dim">aucune</span>
+                        ) : (
+                          <code>{note.invoiceNumber}</code>
+                        )}
+                      </td>
                       <td class="wrap">{note.note}</td>
                     </tr>
                   ))}
@@ -884,10 +1008,10 @@ export function ClientView(props: {
             <details class="disclosure">
               <summary>Enregistrer un avoir</summary>
               <p class="hint">
-                Un avoir émis dans la plateforme de facturation, pour des
-                crédits remboursés en argent (fin de contrat) : ses crédits
-                sortent du solde. Pour rendre le débit d'une copie, utilisez «
-                Rembourser » dans le registre.
+                Un avoir émis dans la plateforme de facturation : des crédits
+                remboursés en argent (fin de contrat), ou une facture annulée en
+                tout ou en partie. Ses crédits sortent du solde. Pour rendre le
+                débit d'une copie, utilisez « Rembourser » dans le registre.
               </p>
               <ActionForm
                 action={`${base}/credit-notes`}
@@ -915,6 +1039,17 @@ export function ClientView(props: {
                 <label>
                   Crédits retirés
                   <input name="credits" required inputmode="decimal" />
+                </label>
+                <label>
+                  Facture annulée
+                  <select name="invoiceId">
+                    <option value="">aucune : crédits remboursés</option>
+                    {props.invoices
+                      .filter((i) => !invoiceCancelled(i))
+                      .map((i) => (
+                        <option value={String(i.id)}>{i.number}</option>
+                      ))}
+                  </select>
                 </label>
                 <label class="wide">
                   Note (obligatoire)
@@ -953,7 +1088,11 @@ export function ClientView(props: {
                           ` (${formatCredits(reminder.balanceHundredths)} crédits)`}
                       </td>
                       <td>
-                        {reminder.sentAt === null ? (
+                        {reminder.withdrawn ? (
+                          <span class="badge badge-muted">
+                            retirée : facture payée ou annulée avant l'envoi
+                          </span>
+                        ) : reminder.sentAt === null ? (
                           <span class="badge badge-warn">
                             en attente
                             {reminder.attempts > 0 &&

@@ -653,7 +653,10 @@ references.
 6. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
    with a note. Any other correction: « Ajustement », with a note. Credits
    paid back in money: issue a credit note in the platform, then record it
-   (« Avoirs »).
+   (« Avoirs »). An invoice recorded by mistake or cancelled: issue its
+   credit note in the platform, then « Annuler la facture » on the
+   invoice, in full or in part: it is no longer due nor reminded, and its
+   credits leave the balance (ADR 0029).
 7. **Each month.** « Relevé mensuel » of each client: the copies, their
    real cost in euros and credits, exportable as TSV; « Clients » shows the
    margin of the month.

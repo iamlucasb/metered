@@ -97,6 +97,18 @@ const NOTICES: Record<string, Notice> = {
     kind: "error",
     text: "Vérifiez le numéro, la date, le montant, les crédits et la note.",
   },
+  "invoice-cancelled": {
+    kind: "success",
+    text: "Facture annulée par l'avoir : elle n'est plus due, aucune relance ne partira, et ses crédits sont retirés du solde.",
+  },
+  "over-invoice": {
+    kind: "error",
+    text: "Cet avoir dépasse ce qui reste de la facture : son montant ou ses crédits.",
+  },
+  "unknown-invoice": {
+    kind: "error",
+    text: "Cette facture n'existe pas chez ce client.",
+  },
   adjusted: { kind: "success", text: "Ajustement enregistré." },
   "adjustment-replayed": {
     kind: "info",
@@ -447,7 +459,12 @@ export function addBillingRoutes(
     },
   );
 
-  clientChange("/clients/:id/credit-notes", (_c, clientId, fields) => {
+  /** Records a credit note, against `invoiceId` when it cancels one. */
+  function creditNote(
+    clientId: number,
+    fields: Record<string, unknown>,
+    invoiceId: number | undefined,
+  ): string {
     const parsed = documentFormSchema
       .extend({ note: noteSchema })
       .safeParse(fields);
@@ -458,12 +475,51 @@ export function addBillingRoutes(
       amountCents: parsed.data.amount,
       creditsHundredths: parsed.data.credits,
       note: parsed.data.note,
+      ...(invoiceId !== undefined && { invoiceId }),
     });
-    if (recorded.kind === "over_limit") return "error=over-limit";
-    if (recorded.kind !== "recorded") return "error=credit-note-duplicate";
+    switch (recorded.kind) {
+      case "recorded":
+        break;
+      case "over_limit":
+        return "error=over-limit";
+      case "over_invoice":
+        return "error=over-invoice";
+      case "unknown_invoice":
+        return "error=unknown-invoice";
+      default:
+        return "error=credit-note-duplicate";
+    }
     billing.syncSoon();
-    return "ok=credit-note-recorded";
+    const invoice = ledger.invoices(clientId).find((i) => i.id === invoiceId);
+    return invoice !== undefined &&
+      invoice.paidOn === null &&
+      invoice.dueCents === 0
+      ? "ok=invoice-cancelled"
+      : "ok=credit-note-recorded";
+  }
+
+  /** An invoice id of a form or a path; 0, which none has, when it is not one. */
+  const invoiceIdOf = (value: unknown) => {
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  };
+
+  clientChange("/clients/:id/credit-notes", (_c, clientId, fields) => {
+    const { invoiceId } = fields;
+    return creditNote(
+      clientId,
+      fields,
+      invoiceId === undefined || invoiceId === ""
+        ? undefined
+        : invoiceIdOf(invoiceId),
+    );
   });
+
+  clientChange(
+    "/clients/:id/invoices/:invoiceId/cancel",
+    (c, clientId, fields) =>
+      creditNote(clientId, fields, invoiceIdOf(c.req.param("invoiceId"))),
+  );
 
   clientChange("/clients/:id/adjustments", (_c, clientId, fields) => {
     const parsed = z

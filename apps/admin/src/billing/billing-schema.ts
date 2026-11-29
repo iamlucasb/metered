@@ -159,6 +159,11 @@ CREATE TRIGGER credit_notes_kept_delete
   copy_ref TEXT NOT NULL,
   detected_at TEXT NOT NULL
 ) STRICT`,
+  // A credit note may cancel an invoice, in full or in part (ADR 0029); a
+  // reminder queued for an invoice no longer due is withdrawn, never sent.
+  `ALTER TABLE credit_notes ADD COLUMN invoice_id INTEGER REFERENCES invoices (id);
+CREATE INDEX credit_notes_by_invoice ON credit_notes (invoice_id);
+ALTER TABLE reminders ADD COLUMN withdrawn_at TEXT;`,
 ];
 
 /** Creates or updates the billing tables. */
