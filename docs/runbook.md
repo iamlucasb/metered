@@ -548,7 +548,9 @@ settings:
 - Rules: protect the tags `v*` (creation by you only, no update or
   deletion).
 
-For each release, on a `main` whose CI is green:
+For each release, on a `main` whose CI is green, and whose
+[`CHANGELOG.md`](../CHANGELOG.md) and `package.json` versions name the
+new version (a pull request of its own):
 
 ```sh
 git tag -a vX.Y.Z -m "vX.Y.Z"
@@ -558,7 +560,7 @@ git push origin vX.Y.Z
 The images workflow runs the CI checks and the image scan again on that
 commit, then publishes and signs the images. A failed check or a
 vulnerability with a fix stops it: fix it on `main` and tag a new
-version.
+version. The version's section of `CHANGELOG.md` is its release notes.
 
 ## The admin
 
