@@ -1275,9 +1275,84 @@ describe("admin: clients", () => {
         credits: "-2,50",
         note: "Duplicate copy",
         idempotencyKey: key,
+        confirmNegative: "yes",
       });
     }
     expect(ledger.balance(1)).toBe(-250);
+    // A form sent again is a replay, never a new question.
+    const again = await browser.form(`${base}/adjustments`, {
+      credits: "-2,50",
+      note: "Duplicate copy",
+      idempotencyKey: key,
+    });
+    expect(again.headers.get("location")).toBe(
+      `${base}?ok=adjustment-replayed`,
+    );
+  });
+
+  it("asks to confirm an adjustment that takes the balance below zero, and says the client will be mailed", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "100",
+    });
+    const page = await browser.page(base);
+    const key = /name="idempotencyKey" value="([^"]+)"/.exec(page)?.[1] ?? "";
+    const fields = {
+      credits: "-200",
+      note: "Wrong client",
+      idempotencyKey: key,
+    };
+    const asked = await browser.form(`${base}/adjustments`, fields);
+    expect(asked.status).toBe(200);
+    const question = await asked.text();
+    expect(question).toContain("le solde passera à -100,00 crédits");
+    expect(question).toContain("« Solde de crédits épuisé »");
+    expect(question).toContain('name="confirmNegative" value="yes"');
+    expect(question).toContain('value="Wrong client"');
+    expect(ledger.balance(1)).toBe(10_000);
+    await browser.form(`${base}/adjustments`, {
+      ...fields,
+      confirmNegative: "yes",
+    });
+    expect(ledger.balance(1)).toBe(-10_000);
+  });
+
+  it("asks to confirm an invoice whose price per credit is far from the client's tariff", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setPrice(1, {
+      costMultipleThousandths: 3_000,
+      creditPriceMicroEur: 1_000_000,
+    });
+    const invoice = {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "10",
+      credits: "500",
+    };
+    const asked = await browser.form(`${base}/invoices`, invoice);
+    expect(asked.status).toBe(200);
+    const question = await asked.text();
+    expect(question).toContain("0,02\u00a0€ le crédit");
+    expect(question).toContain("1,00\u00a0€");
+    expect(ledger.balance(1)).toBe(0);
+    await browser.form(`${base}/invoices`, {
+      ...invoice,
+      confirmTariff: "yes",
+    });
+    expect(ledger.balance(1)).toBe(50_000);
+    // At the client's tariff, no question.
+    const fair = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0002",
+      issuedOn: "2030-01-10",
+      amount: "100",
+      credits: "100",
+    });
+    expect(fair.headers.get("location")).toBe(`${base}?ok=invoice-recorded`);
   });
 
   it("charts the client's balance and dates its zero at the last 30 days' pace", async () => {

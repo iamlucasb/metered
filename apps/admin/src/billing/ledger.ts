@@ -203,6 +203,8 @@ export type Ledger = {
       | "unknown_invoice"
       | "over_invoice";
   };
+  /** An adjustment is already recorded under this form's key. */
+  hasAdjustment(idempotencyKey: string): boolean;
   /** A signed change with a required note, once per idempotency key. */
   adjust(
     clientId: number,
@@ -905,6 +907,8 @@ export function createLedger(dependencies: {
     },
     recordCreditNote: (clientId, creditNote) =>
       recordCreditNote.immediate(clientId, creditNote),
+    hasAdjustment: (idempotencyKey) =>
+      keyTaken.get(`adjustment:${idempotencyKey}`) !== null,
     adjust: (clientId, adjustment) => adjust.immediate(clientId, adjustment),
     refund: (clientId, debitMovementId, note) =>
       refund.immediate(clientId, debitMovementId, note),

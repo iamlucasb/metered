@@ -5,6 +5,7 @@ import {
   formatCount,
   formatCountOf,
   formatCredits,
+  formatCreditsOf,
   formatDateTime,
   formatDay,
   formatEuros,
@@ -58,6 +59,15 @@ describe("formatPrice", () => {
     [12.5, "12,5"],
   ])("shows the price list amount %d as %s", (amount, text) => {
     expect(formatPrice(amount)).toBe(text);
+  });
+});
+
+describe("formatCreditsOf", () => {
+  it("writes crédit in the singular under 2, as the rest of the interface", () => {
+    expect(formatCreditsOf(15)).toBe("0,15 crédit");
+    expect(formatCreditsOf(199)).toBe("1,99 crédit");
+    expect(formatCreditsOf(200)).toBe("2,00 crédits");
+    expect(formatCreditsOf(-15)).toBe("-0,15 crédit");
   });
 });
 

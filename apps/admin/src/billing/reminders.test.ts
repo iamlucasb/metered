@@ -215,6 +215,13 @@ describe("balance alerts", () => {
       "Solde de crédits épuisé : Atelier Exemple",
     ]);
     expect(textOf(smtp.received[0]?.data ?? "")).toContain("9,00 crédits");
+    // Below zero, the mail says how much is over, never a negative balance.
+    const spent = textOf(smtp.received[1]?.data ?? "");
+    expect(spent).toContain("est épuisé");
+    expect(spent).toContain(
+      "un dépassement de 1,00 crédit, déduit de la prochaine recharge",
+    );
+    expect(spent).not.toMatch(/-\s?\d/);
     for (const mail of smtp.received) {
       expect(mail.to.sort()).toEqual([
         "billing@client.example",

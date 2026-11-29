@@ -146,6 +146,11 @@ export function formatCredits(hundredths: number): string {
   return scaled(hundredths, 2);
 }
 
+/** Hundredths of a credit with their noun, singular under 2: `0,15 crédit`, `2,00 crédits`. */
+export function formatCreditsOf(hundredths: number): string {
+  return `${formatCredits(hundredths)} ${Math.abs(hundredths) < 200 ? "crédit" : "crédits"}`;
+}
+
 /** Cents as euros: `1 234,56 €`. */
 export function formatCents(cents: number): string {
   return `${scaled(cents, 2)}${NO_BREAK_SPACE}€`;

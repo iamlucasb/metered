@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { AuditLog } from "../audit-log";
-import { formatCents, formatCredits, formatDay } from "../web/format";
+import { formatCents, formatCreditsOf, formatDay } from "../web/format";
 import { migrateBilling } from "./billing-schema";
 import type { Clients } from "./clients";
 import type { BalanceAlertKind, BalanceAlerts } from "./ledger";
@@ -93,17 +93,21 @@ type QueuedRow = {
 function mailOf(row: QueuedRow, nowMs: number): Omit<OutgoingMail, "cc"> {
   const to = row.billing_email;
   if (row.kind === "low_balance" || row.kind === "zero_balance") {
-    const balance = formatCredits(row.balance_hundredths ?? 0);
+    const balance = row.balance_hundredths ?? 0;
     const low = row.kind === "low_balance";
+    // Never a negative balance in a client's mail: what is over is named so.
+    const state = low
+      ? `Le solde de crédits de ${row.client_name} est de ${formatCreditsOf(balance)}, sous le seuil d'alerte de ${formatCreditsOf(row.low_balance_threshold_hundredths)}.`
+      : balance < 0
+        ? `Le solde de crédits de ${row.client_name} est épuisé, avec un dépassement de ${formatCreditsOf(-balance)}, déduit de la prochaine recharge.`
+        : `Le solde de crédits de ${row.client_name} est épuisé.`;
     return {
       to,
       subject: `${low ? "Solde de crédits bas" : "Solde de crédits épuisé"} : ${row.client_name}`,
       text: [
         "Bonjour,",
         "",
-        low
-          ? `Le solde de crédits de ${row.client_name} est passé à ${balance} crédits, sous le seuil d'alerte de ${formatCredits(row.low_balance_threshold_hundredths)} crédits.`
-          : `Le solde de crédits de ${row.client_name} est épuisé : il est passé à ${balance} crédits.`,
+        state,
         "",
         "Pour le recharger, répondez à ce message : une nouvelle facture de crédits vous sera adressée.",
         "",

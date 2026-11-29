@@ -49,6 +49,49 @@ import { Kpi, MonthTabs } from "./usage-views";
 const RECENT_HINT =
   "Chaque modification demande une vérification par passkey de moins de 15 minutes et s'inscrit au journal.";
 
+/** A change the operator confirms before it is made: its form, sent again. */
+export type Confirmation = {
+  readonly text: string;
+  readonly action: string;
+  /** The form's fields as sent. */
+  readonly fields: Readonly<Record<string, string>>;
+  /** The field sent as `yes` to confirm. */
+  readonly confirmField: string;
+};
+
+/** Asks to confirm a change: the same form again, with the confirmation. */
+function ConfirmationPanel(props: {
+  confirmation: Confirmation;
+  csrfToken: string;
+  back: string;
+}) {
+  const { confirmation } = props;
+  return (
+    <section class="notice notice-warn confirmation" role="alert">
+      <p>
+        <strong>À confirmer.</strong> {confirmation.text}
+      </p>
+      <ActionForm
+        action={confirmation.action}
+        csrfToken={props.csrfToken}
+        needsRecentCheck
+        class="inline"
+      >
+        {Object.entries(confirmation.fields)
+          .filter(([name]) => name !== confirmation.confirmField)
+          .map(([name, value]) => (
+            <input type="hidden" name={name} value={value} />
+          ))}
+        <input type="hidden" name={confirmation.confirmField} value="yes" />
+        <button type="submit">Confirmer</button>
+        <a class="button secondary" href={props.back}>
+          Annuler
+        </a>
+      </ActionForm>
+    </section>
+  );
+}
+
 /** A client with what the list shows of it. */
 export type ClientRow = {
   readonly client: ClientRecord;
@@ -591,6 +634,8 @@ export function ClientView(props: {
   adjustmentKey: string;
   today: string;
   notice?: Notice | null;
+  /** A change to confirm before it is made, shown first. */
+  confirmation?: Confirmation | null;
 }) {
   const { client, session } = props;
   const base = `/clients/${client.id}`;
@@ -659,6 +704,13 @@ export function ClientView(props: {
         </aside>
 
         <div class="split-main">
+          {props.confirmation != null && (
+            <ConfirmationPanel
+              confirmation={props.confirmation}
+              csrfToken={session.csrfToken}
+              back={base}
+            />
+          )}
           <WaitingNotice
             waiting={props.waiting}
             acceptKnownCost={{
@@ -967,6 +1019,11 @@ export function ClientView(props: {
                   <input name="note" required maxlength={500} />
                 </label>
                 <button type="submit">Ajuster le solde</button>
+                <p class="hint">
+                  Un solde qui passe sous le seuil d'alerte ou à zéro envoie un
+                  mail au client, en copie à vous ; un solde négatif est demandé
+                  en confirmation.
+                </p>
               </ActionForm>
             </details>
             {props.creditNotes.length > 0 && (
