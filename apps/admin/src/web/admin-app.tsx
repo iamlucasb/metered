@@ -21,6 +21,7 @@ import {
 } from "./auth-views";
 import { addBillingRoutes, type Billing } from "./billing-routes";
 import { monthOf, monthsUpTo } from "./format";
+import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
 import {
   BarePage,
   balanceStateOf,
@@ -32,6 +33,7 @@ import {
 } from "./layout";
 import {
   AuditView,
+  KeyLimitsView,
   KeysView,
   NewKeyView,
   SecurityView,
@@ -450,10 +452,11 @@ export function createAdminApp(
   app.get("/", async (c) => {
     const month = monthParam(c);
     const { clients, ledger } = dependencies.billing;
-    const [months, usage, priceList] = await Promise.all([
+    const [months, usage, priceList, keys] = await Promise.all([
       gateway.usageMonths(),
       gateway.monthUsage(month),
       gateway.priceList(),
+      gateway.appKeys(),
     ]);
     const trend = monthsUpTo(month, 6).map((m) => ({
       month: m,
@@ -477,6 +480,7 @@ export function createAdminApp(
           unpaid={ledger.unpaidInvoices()}
           waiting={ledger.waitingReports()}
           reportConflicts={ledger.reportConflicts().length}
+          keys={keys}
           priceCheck={dependencies.prices.lastCheck()}
           openDrafts={
             dependencies.prices
@@ -563,6 +567,13 @@ export function createAdminApp(
     }
     if (c.req.query("missing") !== undefined) {
       return { kind: "error", text: "Aucune clé active ne porte ce numéro." };
+    }
+    const limitsSet = c.req.query("limits-set");
+    if (limitsSet !== undefined && /^\d+$/.test(limitsSet)) {
+      return {
+        kind: "success",
+        text: `Limites de la clé n° ${limitsSet} enregistrées : la passerelle les applique dès maintenant.`,
+      };
     }
     const added = c.req.query("signing-key-added");
     if (added !== undefined && /^\d+$/.test(added)) {
@@ -682,6 +693,72 @@ export function createAdminApp(
     }
     auditLog.append("operator", "app_key.revoked", { keyId: id });
     return c.redirect(`/keys?revoked=${id}`, 303);
+  });
+
+  /** The active key of the path, or null. */
+  async function activeKeyOf(c: Context<AdminEnv>) {
+    const id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(id)) return null;
+    const keys = await gateway.appKeys();
+    return keys.find((key) => key.id === id && key.revokedAt === null) ?? null;
+  }
+
+  app.get("/keys/:id/limits", async (c) => {
+    const listing = await activeKeyOf(c);
+    if (listing === null || listing.limits === null) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    return c.html(
+      document(
+        <KeyLimitsView
+          session={pageSession(signedInSession(c))}
+          listing={listing}
+          fields={keyLimitsFieldsOf(listing.limits)}
+          errors={[]}
+        />,
+      ),
+    );
+  });
+
+  app.post("/keys/:id/limits", async (c) => {
+    const session = signedInSession(c);
+    const redirect = recentCheckRedirect(
+      c,
+      session,
+      `/keys/${c.req.param("id")}/limits`,
+    );
+    if (redirect !== null) return redirect;
+    const listing = await activeKeyOf(c);
+    if (listing === null) return c.redirect("/keys?missing=1", 303);
+    const form = parseKeyLimitsForm(await c.req.parseBody({ all: true }));
+    if (form.limits === null) {
+      return c.html(
+        document(
+          <KeyLimitsView
+            session={pageSession(session)}
+            listing={listing}
+            fields={form.fields}
+            errors={form.errors}
+          />,
+        ),
+        400,
+      );
+    }
+    if (!(await gateway.setAppKeyLimits(listing.id, form.limits))) {
+      return c.redirect("/keys?missing=1", 303);
+    }
+    const { limits } = form;
+    auditLog.append("operator", "app_key.limits_set", {
+      keyId: listing.id,
+      app: listing.app,
+      safetyCapPerDayMicroUsd: limits.safetyCapPerDayMicroUsd,
+      safetyCapPer30DaysMicroUsd: limits.safetyCapPer30DaysMicroUsd,
+      reservedCostPerCallMicroUsd: limits.reservedCostPerCallMicroUsd,
+      operations: limits.operations?.join(", ") ?? null,
+      models: limits.models?.join(", ") ?? null,
+      allowUnpricedModels: limits.allowUnpricedModels,
+    });
+    return c.redirect(`/keys?limits-set=${listing.id}`, 303);
   });
 
   app.get("/audit", (c) => {

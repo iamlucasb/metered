@@ -1,12 +1,13 @@
 /** @jsxImportSource hono/jsx */
-import type {
-  AppKeyListing,
-  AppSigningKeyListing,
-  NewAppKey,
+import {
+  type AppKeyListing,
+  type AppSigningKeyListing,
+  type NewAppKey,
+  PROVIDER_OPERATIONS,
 } from "@metered/protocol";
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
-import { formatDateTime } from "./format";
+import { formatDateTime, formatUsdShort } from "./format";
 import {
   ActionForm,
   type Notice,
@@ -81,6 +82,7 @@ export function KeysView(props: {
                 <th>App</th>
                 <th>Créée le</th>
                 <th>État</th>
+                <th>Limites et dépense</th>
                 <th />
               </tr>
             </thead>
@@ -102,7 +104,18 @@ export function KeysView(props: {
                       `révoquée le ${formatDateTime(key.revokedAt)}`
                     )}
                   </td>
+                  <td class="wrap">
+                    <KeyLimitsSummary listing={key} />
+                  </td>
                   <td class="actions">
+                    {key.revokedAt === null && (
+                      <a
+                        class="button secondary small"
+                        href={`/keys/${key.id}/limits`}
+                      >
+                        Limites
+                      </a>
+                    )}
                     {key.revokedAt === null && (
                       <ActionForm
                         action={`/keys/${key.id}/revoke`}
@@ -215,6 +228,183 @@ export function KeysView(props: {
   );
 }
 
+/** The cap window a key's next call would pass, as the gateway counts it. */
+export function capReached(listing: AppKeyListing): "24h" | "30d" | null {
+  const { limits, spend } = listing;
+  if (limits === null || spend === null) return null;
+  const next = limits.reservedCostPerCallMicroUsd;
+  if (spend.lastDayMicroUsd + next > limits.safetyCapPerDayMicroUsd) {
+    return "24h";
+  }
+  if (spend.last30DaysMicroUsd + next > limits.safetyCapPer30DaysMicroUsd) {
+    return "30d";
+  }
+  return null;
+}
+
+/** A key's caps and spend, its reserved cost and what it may call. */
+function KeyLimitsSummary(props: { listing: AppKeyListing }) {
+  const { limits, spend } = props.listing;
+  if (limits === null || spend === null) return <span class="dim">—</span>;
+  const reached = capReached(props.listing);
+  return (
+    <>
+      <span class="detail">
+        24 h : {formatUsdShort(spend.lastDayMicroUsd)} USD sur{" "}
+        {formatUsdShort(limits.safetyCapPerDayMicroUsd)} USD
+      </span>
+      <span class="detail">
+        30 jours : {formatUsdShort(spend.last30DaysMicroUsd)} USD sur{" "}
+        {formatUsdShort(limits.safetyCapPer30DaysMicroUsd)} USD
+      </span>
+      {reached !== null && (
+        <span class="badge badge-error">plafond atteint : appels refusés</span>
+      )}
+      <div class="hint">
+        réservé {formatUsdShort(limits.reservedCostPerCallMicroUsd)} USD par
+        appel ;{" "}
+        {limits.operations === null
+          ? "toutes les opérations"
+          : `opérations : ${limits.operations.join(", ") || "aucune"}`}{" "}
+        ;{" "}
+        {limits.models === null
+          ? "tous les modèles de la grille"
+          : `${limits.models.length} modèle${limits.models.length < 2 ? "" : "s"} autorisé${limits.models.length < 2 ? "" : "s"}`}
+        {limits.allowUnpricedModels && ", modèles sans prix acceptés"}
+      </div>
+    </>
+  );
+}
+
+/** What the limits form holds: as typed, so a refused form keeps it. */
+export type KeyLimitsFields = {
+  readonly safetyCapPerDay: string;
+  readonly safetyCapPer30Days: string;
+  readonly reservedCostPerCall: string;
+  readonly operationsMode: "all" | "listed";
+  readonly operations: readonly string[];
+  readonly models: string;
+  readonly allowUnpricedModels: boolean;
+};
+
+export function KeyLimitsView(props: {
+  session: PageSession;
+  listing: AppKeyListing;
+  fields: KeyLimitsFields;
+  errors: readonly string[];
+}) {
+  const { listing, fields } = props;
+  return (
+    <Page
+      title={`Limites de la clé n° ${listing.id}`}
+      screen="keys"
+      crumbs={[{ href: "/keys", label: "Clés d'app" }]}
+      session={props.session}
+      notice={
+        props.errors.length === 0
+          ? null
+          : { kind: "error", text: props.errors.join(" ") }
+      }
+    >
+      <RecentCheckHint session={props.session} />
+      <Panel title={`Limites de ${listing.app}`}>
+        <p class="panel-note hint">
+          Des garde-fous contre une boucle qui s'emballe ou une clé volée,
+          jamais une limite de facturation : la passerelle refuse un appel (429)
+          quand le coût de la clé sur la fenêtre, plus le coût réservé de chaque
+          appel en cours et du nouveau, dépasserait le plafond. Un appel sans
+          coût connu compte au coût réservé.
+        </p>
+        <ActionForm
+          action={`/keys/${listing.id}/limits`}
+          csrfToken={props.session.csrfToken}
+          needsRecentCheck
+          class="inline panel-body"
+        >
+          <label>
+            Plafond sur 24 h (USD)
+            <input
+              name="safetyCapPerDay"
+              required
+              inputmode="decimal"
+              value={fields.safetyCapPerDay}
+            />
+          </label>
+          <label>
+            Plafond sur 30 jours (USD)
+            <input
+              name="safetyCapPer30Days"
+              required
+              inputmode="decimal"
+              value={fields.safetyCapPer30Days}
+            />
+          </label>
+          <label>
+            Coût réservé par appel (USD)
+            <input
+              name="reservedCostPerCall"
+              required
+              inputmode="decimal"
+              value={fields.reservedCostPerCall}
+            />
+          </label>
+          <fieldset class="wide">
+            <legend>Opérations autorisées</legend>
+            <label class="checkbox">
+              <input
+                type="radio"
+                name="operationsMode"
+                value="all"
+                checked={fields.operationsMode === "all"}
+              />
+              Toutes
+            </label>
+            <label class="checkbox">
+              <input
+                type="radio"
+                name="operationsMode"
+                value="listed"
+                checked={fields.operationsMode === "listed"}
+              />
+              Seulement celles cochées :
+            </label>
+            {PROVIDER_OPERATIONS.map((operation) => (
+              <label class="checkbox">
+                <input
+                  type="checkbox"
+                  name="operation"
+                  value={operation}
+                  checked={fields.operations.includes(operation)}
+                />
+                <code>{operation}</code>
+              </label>
+            ))}
+          </fieldset>
+          <label class="wide">
+            Modèles autorisés, un par ligne, sous la forme{" "}
+            <code>fournisseur/modèle</code> (vide : tous les modèles de la
+            grille de prix)
+            <textarea name="models" rows={4} spellcheck={false}>
+              {fields.models}
+            </textarea>
+          </label>
+          <label class="checkbox wide">
+            <input
+              type="checkbox"
+              name="allowUnpricedModels"
+              value="yes"
+              checked={fields.allowUnpricedModels}
+            />
+            Accepter les modèles absents de la grille de prix (un essai) : leurs
+            appels comptent au coût réservé
+          </label>
+          <button type="submit">Enregistrer les limites</button>
+        </ActionForm>
+      </Panel>
+    </Page>
+  );
+}
+
 export function NewKeyView(props: {
   session: PageSession;
   created: NewAppKey;
@@ -251,6 +441,20 @@ export function NewKeyView(props: {
           </a>
         </p>
       </div>
+      <Panel title="Ensuite">
+        <ul class="panel-body">
+          <li>
+            <a href={`/keys/${props.created.id}/limits`}>
+              Réglez les limites de la clé
+            </a>{" "}
+            : plafonds de dépense, opérations et modèles autorisés.
+          </li>
+          <li>
+            <a href="/clients">Rattachez l'app à un client</a> : sans client,
+            ses copies ne sont pas débitées.
+          </li>
+        </ul>
+      </Panel>
     </Page>
   );
 }
@@ -273,6 +477,7 @@ const ACTION_LABELS: Record<string, string> = {
   "recovery_codes.regenerated": "Codes de secours renouvelés",
   "app_key.created": "Clé d'app créée",
   "app_key.revoked": "Clé d'app révoquée",
+  "app_key.limits_set": "Limites d'une clé d'app réglées",
   "usage.exported": "Export mensuel",
   "app_signing_key.added": "Clé de signature d'app ajoutée",
   "app_signing_key.revoked": "Clé de signature d'app révoquée",

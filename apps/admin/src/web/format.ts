@@ -29,6 +29,11 @@ export function formatUsdExact(microUsd: number): string {
   return dollars(microUsd, 6);
 }
 
+/** Micro-dollars as dollars without trailing zeros: `20`, `2,5`, `0,000001`. */
+export function formatUsdShort(microUsd: number): string {
+  return formatUsdExact(microUsd).replace(/,?0+$/, "");
+}
+
 /**
  * A price list amount (USD, at most six decimals) without trailing zeros:
  * `1`, `0,1`, `0,000001`.

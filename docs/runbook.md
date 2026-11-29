@@ -221,7 +221,9 @@ Then set the key's limits (ADR 0024): what it may spend over the last 24
 hours and the last 30 days, the worst-case cost reserved per call, and the
 operations and models the app uses. A key never given limits has the
 defaults (20 USD a day, 200 USD over 30 days, 1 USD reserved per call,
-every operation, every priced model); fit them to the app.
+every operation, every priced model); fit them to the app. The admin sets
+them in « Clés d'app », « Limites », after a passkey check, journaled; or
+from the console:
 
 ```sh
 docker exec <gateway-container> bun apps/gateway/src/key-cli.ts limits <id>
@@ -236,9 +238,10 @@ Amounts are USD, at most six decimals. `--operations all` and
 model missing from the price list (recorded without a cost, counted at the
 reserved cost). A call over a cap gets `429 safety_cap_reached` and leaves
 a `safety cap reached` line (app, key id, window) in the gateway's log;
-each change of limits leaves an `app key limits set` line. The admin has no
-screen for limits yet. Set budgets and limits at each provider as well:
-the safety cap is a guard, not the only one.
+each change of limits leaves an `app key limits set` line. « Clés d'app »
+shows each key's spend against its caps, and « À traiter » lists a key at
+its cap. Set budgets and limits at each provider as well: the safety cap is
+a guard, not the only one.
 
 Rotation, every 90 days and at once on any doubt: add a new key, set its
 limits, switch the app to it, then `revoke <id>` the old one. A revocation

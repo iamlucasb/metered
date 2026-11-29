@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type AppKeyLimits,
   appKeyLimitsSchema,
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
@@ -472,7 +473,7 @@ describe("internal API: app keys", () => {
 });
 
 describe("internal API: app key limits", () => {
-  const limits = {
+  const limits: AppKeyLimits = {
     ...DEFAULT_APP_KEY_LIMITS,
     safetyCapPerDayMicroUsd: 5_000_000,
     operations: ["mistral/ocr"],
@@ -531,6 +532,31 @@ describe("internal API: app key limits", () => {
       });
     }
     expect(store.appKeyLimits(id)).toEqual(DEFAULT_APP_KEY_LIMITS);
+  });
+
+  it("lists each active key with its limits and what it spent against its caps", async () => {
+    const { id: revoked } = store.addAppKey("old-app");
+    store.revokeAppKey(revoked);
+    const { id } = store.addAppKey("sample-app");
+    store.setAppKeyLimits(id, limits);
+    const hoursAgo = (hours: number) =>
+      new Date(Date.now() - hours * 3_600_000).toISOString();
+    store.recordUsage(
+      record(hoursAgo(1), { keyId: id, costMicroUsd: 400_000 }),
+    );
+    // Of unknown cost: counted at the reserved cost, as the caps count it.
+    store.recordUsage(record(hoursAgo(48), { keyId: id, costMicroUsd: null }));
+    const listed = appKeyListingsSchema.parse(
+      await (await call(INTERNAL_API_PATHS.appKeys)).json(),
+    );
+    expect(listed.find((key) => key.id === id)).toMatchObject({
+      limits,
+      spend: { lastDayMicroUsd: 400_000, last30DaysMicroUsd: 1_400_000 },
+    });
+    expect(listed.find((key) => key.id === revoked)).toMatchObject({
+      limits: null,
+      spend: null,
+    });
   });
 
   it("answers 404 for a revoked or unknown key", async () => {

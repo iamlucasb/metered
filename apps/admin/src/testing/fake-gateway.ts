@@ -1,6 +1,7 @@
 import {
   type AppKeyListing,
   type AppSigningKeyListing,
+  appKeyLimitsSchema,
   type ConsumptionDebits,
   type ConsumptionReportRecord,
   type CopyUsage,
@@ -8,6 +9,7 @@ import {
   consumptionDebitsSchema,
   createSignedRequestVerifier,
   creditBalancesSchema,
+  DEFAULT_APP_KEY_LIMITS,
   INTERNAL_API_PATHS,
   type MonthUsage,
   newAppKeyRequestSchema,
@@ -199,6 +201,8 @@ export function createFakeGateway(publicKey: string): FakeGateway {
       app: "sample-app-preprod",
       createdAt: "2030-01-01T09:00:00.000Z",
       revokedAt: null,
+      limits: DEFAULT_APP_KEY_LIMITS,
+      spend: { lastDayMicroUsd: 0, last30DaysMicroUsd: 0 },
     },
   ];
   const app = new Hono();
@@ -265,6 +269,8 @@ export function createFakeGateway(publicKey: string): FakeGateway {
       app: parsed.data.app,
       createdAt: "2030-01-15T09:00:00.000Z",
       revokedAt: null,
+      limits: DEFAULT_APP_KEY_LIMITS,
+      spend: { lastDayMicroUsd: 0, last30DaysMicroUsd: 0 },
     });
     return c.json(
       { id, app: parsed.data.app, key: `mtr_${"k".repeat(42)}${id}` },
@@ -276,8 +282,25 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     if (key === undefined || key.revokedAt !== null) {
       return c.json({ error: { type: "unknown_app_key", message: "" } }, 404);
     }
-    keys[keys.indexOf(key)] = { ...key, revokedAt: "2030-01-15T10:00:00.000Z" };
+    keys[keys.indexOf(key)] = {
+      ...key,
+      revokedAt: "2030-01-15T10:00:00.000Z",
+      limits: null,
+      spend: null,
+    };
     return c.json({ id: key.id, revoked: true });
+  });
+  app.put("/v1/app-keys/:id/limits", async (c) => {
+    const key = keys.find((k) => k.id === Number(c.req.param("id")));
+    if (key === undefined || key.revokedAt !== null) {
+      return c.json({ error: { type: "unknown_app_key", message: "" } }, 404);
+    }
+    const parsed = appKeyLimitsSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: { type: "invalid_limits", message: "" } }, 400);
+    }
+    keys[keys.indexOf(key)] = { ...key, limits: parsed.data };
+    return c.json(parsed.data);
   });
   app.get(INTERNAL_API_PATHS.priceList, (c) => c.json(fake.priceLists.at(-1)));
   app.post(INTERNAL_API_PATHS.priceList, async (c) => {

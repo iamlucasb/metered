@@ -1,4 +1,5 @@
 import {
+  type AppKeyLimits,
   type AppKeyListing,
   type AppSigningKeyListing,
   appKeyListingsSchema,
@@ -45,6 +46,8 @@ export type GatewayClient = {
   createAppKey(app: string): Promise<NewAppKey>;
   /** False when no active key has this id. */
   revokeAppKey(id: number): Promise<boolean>;
+  /** Replaces a key's limits (ADR 0024); false when no active key has this id. */
+  setAppKeyLimits(id: number, limits: AppKeyLimits): Promise<boolean>;
   /** The price list the gateway prices calls with now. */
   priceList(): Promise<PriceList>;
   /**
@@ -97,7 +100,7 @@ export function createGatewayClient(options: {
   const send = options.fetch ?? ((request: Request) => fetch(request));
 
   async function call(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT",
     path: string,
     body?: unknown,
   ): Promise<Response> {
@@ -117,7 +120,7 @@ export function createGatewayClient(options: {
         new Request(url, {
           method,
           headers,
-          ...(method === "POST" && { body: bytes }),
+          ...(method !== "GET" && { body: bytes }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         }),
       );
@@ -203,6 +206,18 @@ export function createGatewayClient(options: {
     },
     async revokeAppKey(id) {
       const response = await call("POST", INTERNAL_API_PATHS.revokeAppKey(id));
+      if (response.status === 404) return false;
+      if (!response.ok) {
+        throw new GatewayUnavailableError(`status ${response.status}`);
+      }
+      return true;
+    },
+    async setAppKeyLimits(id, limits) {
+      const response = await call(
+        "PUT",
+        INTERNAL_API_PATHS.appKeyLimits(id),
+        limits,
+      );
       if (response.status === 404) return false;
       if (!response.ok) {
         throw new GatewayUnavailableError(`status ${response.status}`);

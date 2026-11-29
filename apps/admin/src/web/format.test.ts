@@ -13,6 +13,7 @@ import {
   formatShare,
   formatUsd,
   formatUsdExact,
+  formatUsdShort,
   monthLabel,
   monthOf,
   monthsUpTo,
@@ -38,6 +39,13 @@ describe("formatUsd", () => {
   it("shows the exact amount with six decimals", () => {
     expect(formatUsdExact(12_345_678)).toBe("12,345678");
     expect(formatUsdExact(5)).toBe("0,000005");
+  });
+
+  it("shows a cap without trailing zeros", () => {
+    expect(formatUsdShort(20_000_000)).toBe("20");
+    expect(formatUsdShort(100_000_000)).toBe("100");
+    expect(formatUsdShort(2_500_000)).toBe("2,5");
+    expect(formatUsdShort(0)).toBe("0");
   });
 });
 

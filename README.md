@@ -109,10 +109,9 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   toward the copy ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
 - **An expensive copy alert**: a mail when a copy costs more than expected
   is not built.
-- **App key limits in the admin**: the gateway serves each key's safety
-  caps and allowed operations and models on its internal API
-  (`GET`/`PUT /v1/app-keys/{id}/limits`), and `key:limits` sets them; the
-  admin has no screen for them yet, nor a mail when a cap is reached
+- **A mail when a cap is reached**: the admin shows each key's limits and
+  spend, sets them, and lists a key at its cap under « À traiter », but
+  sends no mail
   ([ADR 0024](docs/adr/0024-safety-caps-and-allowed-operations-and-models-per-app-key.md)).
 - **Provider-side storage**: whether the gateway refuses OpenAI Responses
   calls that do not set `store: false`

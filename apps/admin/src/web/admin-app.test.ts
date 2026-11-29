@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
+  type AppKeyListing,
+  DEFAULT_APP_KEY_LIMITS,
   generateRequestSigningKeys,
   readRequestSigner,
 } from "@metered/protocol";
@@ -124,7 +126,7 @@ class Browser {
     init: {
       method?: string;
       json?: unknown;
-      form?: Record<string, string>;
+      form?: Record<string, string | readonly string[]>;
       origin?: string | null;
       headers?: Record<string, string>;
     } = {},
@@ -142,7 +144,14 @@ class Browser {
       body = JSON.stringify(init.json);
     } else if (init.form !== undefined) {
       headers.set("content-type", "application/x-www-form-urlencoded");
-      body = new URLSearchParams(init.form).toString();
+      body = new URLSearchParams(
+        Object.entries(init.form).flatMap(
+          ([name, value]): [string, string][] =>
+            typeof value === "string"
+              ? [[name, value]]
+              : value.map((one) => [name, one]),
+        ),
+      ).toString();
     }
     const response = await app.fetch(
       new Request(`${ORIGIN}${path}`, {
@@ -164,7 +173,7 @@ class Browser {
     return text;
   }
 
-  form(path: string, fields: Record<string, string> = {}) {
+  form(path: string, fields: Record<string, string | readonly string[]> = {}) {
     return this.request(path, {
       form: { csrf: this.csrf ?? "", ...fields },
     });
@@ -649,6 +658,96 @@ describe("admin: app keys", () => {
       action: "app_key.revoked",
       details: { keyId: 1 },
     });
+  });
+});
+
+describe("admin: app key limits", () => {
+  const limitsForm = {
+    safetyCapPerDay: "5",
+    safetyCapPer30Days: "50",
+    reservedCostPerCall: "0,25",
+    operationsMode: "listed",
+    operation: ["mistral/ocr", "openai/responses"],
+    models: "mistral/example-ocr-model\nopenai/example-model-a\n",
+    allowUnpricedModels: "yes",
+  };
+
+  it("shows each active key's limits and what it spent against its caps", async () => {
+    const browser = await signedInBrowser();
+    gateway.keys[0] = {
+      ...(gateway.keys[0] as AppKeyListing),
+      spend: { lastDayMicroUsd: 2_500_000, last30DaysMicroUsd: 12_000_000 },
+    };
+    const page = await browser.page("/keys");
+    expect(page).toContain("2,5 USD sur 20 USD");
+    expect(page).toContain("12 USD sur 200 USD");
+    expect(page).toContain("toutes les opérations");
+    expect(page).toContain("tous les modèles de la grille");
+    expect(page).toContain('href="/keys/1/limits"');
+  });
+
+  it("sets a key's limits after a recent passkey check, on the gateway, journaled", async () => {
+    const browser = await signedInBrowser();
+    const form = await browser.page("/keys/1/limits");
+    expect(form).toContain("Limites de la clé n° 1");
+    now += 16 * MINUTE;
+    await browser.page("/keys/1/limits");
+    expect(
+      (await browser.form("/keys/1/limits", limitsForm)).headers.get(
+        "location",
+      ),
+    ).toBe("/reauth?next=%2Fkeys%2F1%2Flimits");
+    now -= 16 * MINUTE;
+    await browser.page("/keys/1/limits");
+    const saved = await browser.form("/keys/1/limits", limitsForm);
+    expect(saved.headers.get("location")).toBe("/keys?limits-set=1");
+    expect(gateway.keys[0]?.limits).toEqual({
+      safetyCapPerDayMicroUsd: 5_000_000,
+      safetyCapPer30DaysMicroUsd: 50_000_000,
+      reservedCostPerCallMicroUsd: 250_000,
+      operations: ["openai/responses", "mistral/ocr"],
+      models: ["mistral/example-ocr-model", "openai/example-model-a"],
+      allowUnpricedModels: true,
+    });
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "app_key.limits_set",
+      details: {
+        keyId: 1,
+        app: "sample-app-preprod",
+        safetyCapPerDayMicroUsd: 5_000_000,
+        operations: "openai/responses, mistral/ocr",
+      },
+    });
+    expect(await browser.page("/keys?limits-set=1")).toContain(
+      "Limites de la clé n° 1 enregistrées",
+    );
+  });
+
+  it("refuses limits that do not hold together, and keeps what was typed", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/keys/1/limits");
+    const refused = await browser.form("/keys/1/limits", {
+      ...limitsForm,
+      safetyCapPerDay: "80",
+      models: "not a model",
+    });
+    expect(refused.status).toBe(400);
+    const page = await refused.text();
+    expect(page).toContain("not a model");
+    expect(page).toContain('value="80"');
+    expect(gateway.keys[0]?.limits).toEqual(DEFAULT_APP_KEY_LIMITS);
+  });
+
+  it("lists a key at its safety cap on the overview: its calls are refused", async () => {
+    const browser = await signedInBrowser();
+    gateway.keys[0] = {
+      ...(gateway.keys[0] as AppKeyListing),
+      spend: { lastDayMicroUsd: 19_500_000, last30DaysMicroUsd: 19_500_000 },
+    };
+    const page = await browser.page("/");
+    expect(page).toContain("sample-app-preprod : plafond de 24 h atteint");
+    expect(page).toContain('href="/keys/1/limits"');
   });
 });
 

@@ -80,5 +80,7 @@ Error messages name the rule, never an amount, a price or another key.
   provider-side budgets and limits as well.
 - Settles the open question of ADR 0006 on the cap's unit and window, and
   ADR 0011's: a missing price now refuses the call by default.
-- The admin has no screen for the limits yet: the internal API serves
-  them, and the command sets them meanwhile.
+- The admin shows and sets the limits in « Clés d'app », through the
+  internal API: the list of keys carries each active key's limits and its
+  spend over both windows, counted as the caps count it, and « À traiter »
+  lists a key whose next call would pass a cap. The command sets them too.

@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import type {
+  AppKeyListing,
   CopyUsageList,
   MonthUsage,
   PriceList,
@@ -21,10 +22,12 @@ import {
   formatShare,
   formatUsd,
   formatUsdExact,
+  formatUsdShort,
   monthLabel,
   shortMonthLabel,
 } from "./format";
 import { Page, type PageSession, Panel } from "./layout";
+import { capReached } from "./operation-views";
 import { PROVIDER_LABELS, totalOf, totalsBy } from "./usage-totals";
 
 function Usd(props: { microUsd: number }) {
@@ -138,6 +141,8 @@ function attentionItems(input: {
   waiting: readonly WaitingReports[];
   /** Reports of the gateway in conflict with the ledger's. */
   reportConflicts: number;
+  /** The app keys, with their limits and spend. */
+  keys: readonly AppKeyListing[];
   /** The last check of the price list against models.dev, or null. */
   priceCheck: DriftCheck | null;
   priceListVersion: string;
@@ -195,6 +200,19 @@ function attentionItems(input: {
       detail:
         "un id ou une copie déjà tenus, avec un autre contenu : rien n'est débité ; comparez les deux stockages (une restauration ?)",
       href: "/clients",
+    });
+  }
+  for (const key of input.keys) {
+    const reached = capReached(key);
+    if (reached === null || key.limits === null || key.spend === null) {
+      continue;
+    }
+    const day = reached === "24h";
+    items.push({
+      level: "urgent",
+      title: `${key.app} : plafond de ${day ? "24 h" : "30 jours"} atteint`,
+      detail: `clé n° ${key.id}, ses appels sont refusés (429) : ${formatUsdShort(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
+      href: `/keys/${key.id}/limits`,
     });
   }
   if (input.usageTotal.callsWithoutPrice > 0) {
@@ -299,6 +317,7 @@ export function OverviewView(props: {
   unpaid: readonly (Invoice & { readonly clientId: number })[];
   waiting: readonly WaitingReports[];
   reportConflicts: number;
+  keys: readonly AppKeyListing[];
   priceCheck: DriftCheck | null;
   openDrafts: number;
   today: string;
@@ -322,6 +341,7 @@ export function OverviewView(props: {
     unpaid: props.unpaid,
     waiting: props.waiting,
     reportConflicts: props.reportConflicts,
+    keys: props.keys,
     priceCheck: props.priceCheck,
     priceListVersion: props.priceList.version,
     openDrafts: props.openDrafts,
