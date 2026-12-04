@@ -5,11 +5,17 @@ import { migrateBilling } from "./billing-schema";
 import type { Clients } from "./clients";
 import { MailError, type Mailer, type OutgoingMail } from "./mailer";
 
+const BALANCE_ALERT_KINDS = [
+  "low_balance",
+  "threshold_reached",
+  "credits_restored",
+] as const;
+
 /** A balance crossing a client's thresholds (ADR 0033). */
-export type BalanceAlertKind =
-  | "low_balance"
-  | "threshold_reached"
-  | "credits_restored";
+export type BalanceAlertKind = (typeof BALANCE_ALERT_KINDS)[number];
+
+const isBalanceAlert = (kind: string): kind is BalanceAlertKind =>
+  (BALANCE_ALERT_KINDS as readonly string[]).includes(kind);
 
 export type ReminderKind =
   | "invoice_30"
@@ -129,8 +135,11 @@ type QueuedRow = {
   attempts: number;
   client_name: string;
   billing_email: string;
-  low_balance_threshold_hundredths: number;
-  blocking_threshold_hundredths: number;
+  /** The thresholds a balance alert crossed, as they were then. */
+  low_threshold_hundredths: number | null;
+  blocking_threshold_hundredths: number | null;
+  /** The client's low-balance threshold now: for the alerts queued before ADR 0033. */
+  client_low_threshold_hundredths: number;
   invoice_number: string | null;
   issued_on: string | null;
   amount_cents: number | null;
@@ -213,17 +222,15 @@ function mailOf(
   signature: string | null,
 ): Omit<OutgoingMail, "cc"> {
   const to = row.billing_email;
-  if (
-    row.kind === "low_balance" ||
-    row.kind === "threshold_reached" ||
-    row.kind === "credits_restored"
-  ) {
+  if (isBalanceAlert(row.kind)) {
+    // A low balance queued before ADR 0033 holds no thresholds: the
+    // client's alert threshold now, and a blocking threshold of 0.
     const alert = balanceAlertOf(
       row.kind,
       row.client_name,
       row.balance_hundredths ?? 0,
-      row.low_balance_threshold_hundredths,
-      row.blocking_threshold_hundredths,
+      row.low_threshold_hundredths ?? row.client_low_threshold_hundredths,
+      row.blocking_threshold_hundredths ?? 0,
     );
     return {
       to,
@@ -245,7 +252,7 @@ function mailOf(
         "Bonjour,",
         "",
         balance < 0
-          ? `Le solde de crédits de ${row.client_name} est épuisé, avec un dépassement de ${formatCreditsOf(-balance)}, déduit de la prochaine recharge.`
+          ? `${balanceSentence(row.client_name, balance)}, déduit de la prochaine recharge.`
           : `Le solde de crédits de ${row.client_name} est épuisé.`,
         "",
         RECHARGE,
@@ -298,7 +305,7 @@ export function createReminders(dependencies: {
   );
   const queued = db.query<QueuedRow, []>(
     `SELECT r.*, c.name AS client_name, c.billing_email,
-       c.low_balance_threshold_hundredths, c.blocking_threshold_hundredths,
+       c.low_balance_threshold_hundredths AS client_low_threshold_hundredths,
        i.number AS invoice_number,
        i.issued_on, i.amount_cents, ${CANCELLED_CENTS} AS cancelled_cents
      FROM reminders r
@@ -365,6 +372,11 @@ export function createReminders(dependencies: {
     { low_balance_threshold_hundredths: number },
     [number]
   >("SELECT low_balance_threshold_hundredths FROM clients WHERE id = ?");
+  const insertAlert = db.query(
+    `INSERT INTO reminders (client_id, kind, balance_hundredths,
+       low_threshold_hundredths, blocking_threshold_hundredths, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
   const setLevel = db.query(
     `INSERT INTO balance_levels (client_id, level, changed_at) VALUES (?1, ?2, ?3)
      ON CONFLICT (client_id) DO UPDATE SET level = ?2, changed_at = ?3`,
@@ -374,19 +386,22 @@ export function createReminders(dependencies: {
     for (const balance of held) {
       const client = lowThresholdOf.get(balance.clientId);
       if (client === null) continue;
-      const level = levelFor(balance, client.low_balance_threshold_hundredths);
+      const lowThreshold = client.low_balance_threshold_hundredths;
+      const level = levelFor(balance, lowThreshold);
       const before = levelOf.get(balance.clientId)?.level ?? null;
       if (before === level) continue;
-      setLevel.run(balance.clientId, level, isoNow());
+      const at = isoNow();
+      setLevel.run(balance.clientId, level, at);
       // A client's first level is a starting point, not a crossing.
       const kind = before === null ? null : ALERT_ON_CHANGE[before][level];
       if (kind === null) continue;
-      insert.run(
+      insertAlert.run(
         balance.clientId,
         kind,
-        null,
         balance.balanceHundredths,
-        isoNow(),
+        lowThreshold,
+        balance.blockingThresholdHundredths,
+        at,
       );
       count += 1;
     }

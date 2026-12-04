@@ -71,7 +71,9 @@ under ADR 0021 (`low_balance`, `zero_balance`) are still sent; no new
 ## Consequences
 
 - The admin's file keeps each client's last level; the reminders accept two
-  new kinds, `threshold_reached` and `credits_restored`.
+  new kinds, `threshold_reached` and `credits_restored`, and a balance
+  alert keeps the thresholds it crossed, so its mail says them even if the
+  operator changes them before it goes.
 - The ledger no longer announces crossings; the sync does, after sending
   the clients' states.
 - A client blocked only by calls not yet debited (its live balance under

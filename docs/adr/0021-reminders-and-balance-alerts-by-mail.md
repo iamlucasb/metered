@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, balance alerts replaced by ADR 0033
 
 # Reminders and balance alerts by mail, never a cut-off
 

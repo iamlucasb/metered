@@ -312,10 +312,23 @@ describe("balance alerts", () => {
     expect(reminders.list(1)[0]?.kind).toBe("credits_restored");
   });
 
-  it("counts a blocking threshold the operator raised like a movement", () => {
+  it("counts a blocking threshold the operator raised like a movement, and mails the thresholds it crossed", async () => {
     reminders.checkBalances(held(500, 0));
+    const client = clients.get(1);
+    if (client === null) throw new Error("no client");
+    clients.update(1, { ...client, blockingThresholdHundredths: 600 });
     expect(reminders.checkBalances(held(500, 600))).toBe(1);
     expect(reminders.list(1)[0]?.kind).toBe("threshold_reached");
+    // Changed again before the mail goes: it still says what was crossed.
+    clients.update(1, {
+      ...client,
+      lowBalanceThresholdHundredths: 200,
+      blockingThresholdHundredths: 100,
+    });
+    await reminders.deliver();
+    expect(textOf(smtp.received[0]?.data ?? "")).toContain(
+      "est de 5,00 crédits, sous le seuil de blocage de 6,00 crédits.",
+    );
   });
 
   it("puts no copy data in an alert, only the client's name, balance and thresholds", async () => {

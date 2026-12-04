@@ -291,9 +291,15 @@ _Avoid_: Dunning, notification
 **Balance alert**:
 A reminder sent when the balance of the client's state the gateway holds
 crosses a threshold: under the low-balance threshold (low balance), under
-the blocking threshold (threshold reached: calls refused), or back above
-it (credits restored: calls accepted again); once per crossing.
+the blocking threshold (threshold reached: calls refused), or back at or
+above it (credits restored: calls accepted again); once per crossing.
 _Avoid_: Credit alert, notification
+
+**Balance level**:
+Where a client's balance stands against its thresholds: blocked (under the
+blocking threshold), low (under the low-balance threshold) or clear; a
+balance alert goes when it changes.
+_Avoid_: Balance state, status
 
 **Statement**:
 A client's debited copies of a month, each with its real cost and credits.

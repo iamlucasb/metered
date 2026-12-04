@@ -181,8 +181,9 @@ ALTER TABLE reminders ADD COLUMN withdrawn_at TEXT;`,
   gateway_version INTEGER
 ) STRICT`,
   // Balance alerts follow the blocking threshold (ADR 0033): two new kinds
-  // of reminder, and each client's last balance level, which a mail goes
-  // out on changing. `zero_balance` stays for the reminders queued before.
+  // of reminder, the thresholds a balance alert crossed, and each client's
+  // last balance level, which a mail goes out on changing. `zero_balance`
+  // stays for the reminders queued before.
   `CREATE TABLE reminders_new (
   id INTEGER PRIMARY KEY,
   client_id INTEGER NOT NULL REFERENCES clients (id),
@@ -195,7 +196,9 @@ ALTER TABLE reminders ADD COLUMN withdrawn_at TEXT;`,
   sent_at TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
-  withdrawn_at TEXT
+  withdrawn_at TEXT,
+  low_threshold_hundredths INTEGER,
+  blocking_threshold_hundredths INTEGER
 ) STRICT;
 INSERT INTO reminders_new (id, client_id, kind, invoice_id,
     balance_hundredths, created_at, sent_at, attempts, last_error,
