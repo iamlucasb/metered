@@ -729,6 +729,11 @@ invoice, an adjustment or a lower threshold, and wait for « À jour sur la
 passerelle ». `balance_unknown` (`503`): no state of the app's client has
 reached the gateway yet (no price, no exchange rate, or the admin has not
 synced). `app_not_attached` (`403`): attach the app to its client.
+While the admin is down, the gateway sums at each call every call of the
+client since its last confirmed state: a long outage, with apps still
+calling, makes each call's check a little slower (watch the latency the
+apps see; `durationMs` of the `call` lines starts after the check). Bring the admin back; its first sync confirms new
+states and the sums start again from them.
 
 Copies « au coût incomplet » on a client's page: some of their calls used
 a model missing from the price list. Add the model to the price list (the

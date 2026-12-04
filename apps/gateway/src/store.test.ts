@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DEFAULT_APP_KEY_LIMITS } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NO_USAGE } from "./pricing";
-import { openStore } from "./store";
+import { CLIENT_SPEND_SQL, CLIENT_STATE_OF_APP_SQL, openStore } from "./store";
 
 let dir: string;
 
@@ -216,6 +216,38 @@ describe("client spend", () => {
       spentMicroUsd: 0,
     });
     store.close();
+  });
+});
+
+describe("the live balance's queries", () => {
+  // They run before every call; with the admin's sync interrupted, the calls
+  // since the last state pile up: each step must be an index search.
+  it("search indexes, scanning no table, on a store written before those indexes", () => {
+    const path = join(dir, "gateway.sqlite");
+    openStore(path).close();
+    const old = new Database(path, { strict: true });
+    old.run("DROP INDEX usage_records_by_app");
+    old.run("DROP INDEX IF EXISTS client_state_apps_by_app");
+    old.close();
+    openStore(path).close();
+
+    const db = new Database(path, { strict: true });
+    const plan = (sql: string, ...params: (string | number)[]) =>
+      db
+        .query<{ detail: string }, (string | number)[]>(
+          `EXPLAIN QUERY PLAN ${sql}`,
+        )
+        .all(...params)
+        .map((row) => row.detail);
+    const spend = plan(CLIENT_SPEND_SQL, 1, 0, 1_000_000);
+    expect(spend).toContain(
+      "SEARCH u USING INDEX usage_records_by_app (app=? AND rowid>?)",
+    );
+    const state = plan(CLIENT_STATE_OF_APP_SQL, "sample-app");
+    for (const detail of [...spend, ...state]) {
+      expect(detail).not.toMatch(/^SCAN /);
+    }
+    db.close();
   });
 });
 

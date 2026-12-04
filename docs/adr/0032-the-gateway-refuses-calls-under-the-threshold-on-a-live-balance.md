@@ -109,7 +109,16 @@ safety caps. The threshold is an overdraft meant to absorb it.
   live balance only goes down; a blocked client stays blocked until the
   admin is back and a grant, an adjustment or a new threshold is confirmed.
 - The gateway's file keeps, with each state, the last usage record written
-  before it; usage records get an index by app.
+  before it; usage records and the states' apps get an index by app, so
+  the check before each call searches indexes only (a test reads its query
+  plan).
+- No running counter: the check sums the client's calls since its last
+  confirmed state at each call, so its cost grows with those calls. The
+  admin's sync (every 30 seconds, and after each change) normally keeps
+  them few: each sync that debits copies confirms a new state. A long
+  admin outage, with apps still calling, is the case to watch (runbook,
+  "Refused calls"): the sum stays an index range, but a longer one at
+  each call until the admin is back.
 - A leaked app key alone now reads its client's balance from the headers
   of any call it makes: numbers only, no name; it could already spend.
 

@@ -376,6 +376,8 @@ CREATE TABLE IF NOT EXISTS client_state_apps (
   app TEXT NOT NULL,
   PRIMARY KEY (client_id, app)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS client_state_apps_by_app
+  ON client_state_apps (app, client_id);
 `;
 
 type AppKeyLimitsRow = {
@@ -462,6 +464,44 @@ function addUsageUnknownColumn(db: Database): void {
     );
   }).immediate();
 }
+
+// The order states were received in: by the last usage record before
+// each, which a clock set back does not change, then by time.
+const receivedOrder = (alias: string) =>
+  `(${alias}.last_usage_id, ${alias}.received_at, ${alias}.client_id)`;
+
+/**
+ * The state of an app's client: the one whose state named it last. Run
+ * before every call, by index only (`client_state_apps_by_app`).
+ */
+export const CLIENT_STATE_OF_APP_SQL = `SELECT s.* FROM client_states s
+  JOIN client_state_apps a ON a.client_id = s.client_id
+  WHERE a.app = ?
+  ORDER BY s.last_usage_id DESC, s.received_at DESC, s.client_id DESC
+  LIMIT 1`;
+
+/**
+ * What a client's apps spent since its state (?1 the client, ?2 the last
+ * usage record before the state, ?3 the default reserved cost): the calls
+ * of the apps whose last state is the client's, so that an app moving to
+ * another client counts for the one whose state named it last. A call
+ * recorded without a cost (unknown usage, no price) counts at its key's
+ * reserved cost, as against the safety caps (ADR 0024). Run before every
+ * call: it searches `usage_records_by_app` from the state's record on, so
+ * its cost grows with the calls since the last state (ADR 0032).
+ */
+export const CLIENT_SPEND_SQL = `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
+    l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
+  FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
+  WHERE u.id > ?2
+    AND u.app IN (
+      SELECT a.app FROM client_state_apps a
+      JOIN client_states s ON s.client_id = a.client_id
+      WHERE a.client_id = ?1 AND NOT EXISTS (
+        SELECT 1 FROM client_state_apps b
+        JOIN client_states t ON t.client_id = b.client_id
+        WHERE b.app = a.app AND b.client_id <> a.client_id
+          AND ${receivedOrder("t")} > ${receivedOrder("s")}))`;
 
 /**
  * A file written before the live balance gets the last usage record of each
@@ -755,37 +795,12 @@ export function openStore(path: string): Store {
     },
   );
 
-  // The order states were received in: by the last usage record before
-  // each, which a clock set back does not change, then by time.
-  const receivedOrder = (alias: string) =>
-    `(${alias}.last_usage_id, ${alias}.received_at, ${alias}.client_id)`;
   const stateOfApp = db.query<
     ClientStateRow & { received_at: string; last_usage_id: number },
     [string]
-  >(
-    `SELECT s.* FROM client_states s
-     JOIN client_state_apps a ON a.client_id = s.client_id
-     WHERE a.app = ?
-     ORDER BY s.last_usage_id DESC, s.received_at DESC, s.client_id DESC
-     LIMIT 1`,
-  );
-  // The calls of the apps whose last state is the client's: an app moving
-  // to another client counts for the one whose state named it last. A call
-  // recorded without a cost (unknown usage, no price) counts at its key's
-  // reserved cost, as against the safety caps (ADR 0024).
+  >(CLIENT_STATE_OF_APP_SQL);
   const spentSince = db.query<{ spent: number }, [number, number, number]>(
-    `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
-         l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
-     FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
-     WHERE u.id > ?2
-       AND u.app IN (
-         SELECT a.app FROM client_state_apps a
-         JOIN client_states s ON s.client_id = a.client_id
-         WHERE a.client_id = ?1 AND NOT EXISTS (
-           SELECT 1 FROM client_state_apps b
-           JOIN client_states t ON t.client_id = b.client_id
-           WHERE b.app = a.app AND b.client_id <> a.client_id
-             AND ${receivedOrder("t")} > ${receivedOrder("s")}))`,
+    CLIENT_SPEND_SQL,
   );
   const attachedInBalances = db.query<{ app: string }, [string]>(
     "SELECT app FROM credit_balances WHERE app = ?",
