@@ -6,10 +6,18 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
-## [Unreleased]
+## [0.3.0] - Unreleased
 
 ### Needs a gateway after 0.1.0, not released yet
 
+- `/v1/balance` always holds `thresholdHundredths`, `version` and
+  `blocked`: `creditBalanceSchema` refuses a balance without them, as a
+  gateway 0.1.0 sends it. `balanceHundredths` is the client's live balance,
+  the same as the `X-Metered-Balance` header, and `asOf` when the gateway
+  received the client state it starts from
+  ([ADR 0032](../../docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
+  Take this version once the gateway that refuses calls is deployed; 0.2.0
+  reads its balances too.
 - The client state the admin sends the gateway's internal API
   (`clientStateSchema`, `clientStatesSchema`, `ClientState`,
   `INTERNAL_API_PATHS.clientStates`): each client's balance, blocking

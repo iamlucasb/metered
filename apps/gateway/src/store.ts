@@ -11,7 +11,6 @@ import {
   type ConsumptionReport,
   type ConsumptionReportPage,
   type CopyUsageList,
-  type CreditBalance,
   type CreditBalances,
   DEFAULT_APP_KEY_LIMITS,
   type Provider,
@@ -122,6 +121,39 @@ export type ClientStateAcceptance =
   /** Its blocking threshold is under the floor. */
   | { readonly kind: "under_floor"; readonly held: ClientState | null };
 
+/** An app's balance as the admin last sent it with every app's (ADR 0019). */
+export type AdminAppBalance = {
+  readonly balanceHundredths: number;
+  readonly lowBalanceThresholdHundredths: number;
+  readonly asOf: string;
+};
+
+/**
+ * What the live balance of an app's client starts from (ADR 0032): the
+ * client state the gateway holds, and the cost of the client's calls ended
+ * since it was received.
+ */
+export type ClientSpend =
+  | {
+      readonly kind: "state";
+      readonly state: ClientState;
+      /** When the gateway accepted the state, UTC. */
+      readonly receivedAt: string;
+      /**
+       * The cost of the calls of the client's apps recorded since, in
+       * micro-dollars; a call without a cost counts at its key's reserved
+       * cost, never 0.
+       */
+      readonly spentMicroUsd: number;
+    }
+  /**
+   * No state names the app, but the admin may yet send one: it attaches the
+   * app to a client in its last balances, or it has sent none yet.
+   */
+  | { readonly kind: "no_state" }
+  /** The admin's last balances leave the app out: it is in no client. */
+  | { readonly kind: "not_attached" };
+
 /**
  * The gateway's SQLite file (ADR 0007): the app keys, as hashes, and the
  * usage records. Several processes may open it (the gateway and the key
@@ -212,7 +244,9 @@ export type Store = {
    */
   replaceCreditBalances(balances: CreditBalances): boolean;
   /** An app's last balance from the admin, or null if it never sent one. */
-  creditBalance(app: string): CreditBalance | null;
+  creditBalance(app: string): AdminAppBalance | null;
+  /** The reports of `app` the admin has not debited yet. */
+  pendingReports(app: string): number;
   /**
    * Keeps a client's state, as sent, if it follows the rules: its version
    * above the one held, by at most the step, and its blocking threshold not
@@ -225,6 +259,12 @@ export type Store = {
   ): ClientStateAcceptance;
   /** The state held for each client, by client id. */
   clientStates(): ClientState[];
+  /**
+   * The state of `app`'s client and what its apps spent since (ADR 0032).
+   * While an app moves to another client, two states may name it: the one
+   * received last is its client's, and its calls count for that one only.
+   */
+  clientSpend(app: string): ClientSpend;
   /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
   statement(app: string, month: string): Statement;
   close(): void;
@@ -272,6 +312,7 @@ CREATE INDEX IF NOT EXISTS usage_records_by_attempt
 CREATE INDEX IF NOT EXISTS usage_records_by_time ON usage_records (at);
 CREATE INDEX IF NOT EXISTS usage_records_by_key_time
   ON usage_records (key_id, at, cost_micro_usd);
+CREATE INDEX IF NOT EXISTS usage_records_by_app ON usage_records (app);
 CREATE TABLE IF NOT EXISTS app_key_limits (
   key_id INTEGER PRIMARY KEY REFERENCES app_keys (id),
   safety_cap_per_day_micro_usd INTEGER NOT NULL,
@@ -325,13 +366,18 @@ CREATE TABLE IF NOT EXISTS client_states (
   balance_hundredths INTEGER NOT NULL,
   blocking_threshold_hundredths INTEGER NOT NULL,
   rate_hundredths_per_million_usd INTEGER NOT NULL,
-  received_at TEXT NOT NULL
+  received_at TEXT NOT NULL,
+  -- The last usage record written before the state was received: the live
+  -- balance deducts the records after it (ADR 0032).
+  last_usage_id INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE TABLE IF NOT EXISTS client_state_apps (
   client_id INTEGER NOT NULL REFERENCES client_states (client_id),
   app TEXT NOT NULL,
   PRIMARY KEY (client_id, app)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS client_state_apps_by_app
+  ON client_state_apps (app, client_id);
 `;
 
 type AppKeyLimitsRow = {
@@ -419,6 +465,64 @@ function addUsageUnknownColumn(db: Database): void {
   }).immediate();
 }
 
+// The order states were received in: by the last usage record before
+// each, which a clock set back does not change, then by time.
+const receivedOrder = (alias: string) =>
+  `(${alias}.last_usage_id, ${alias}.received_at, ${alias}.client_id)`;
+
+/**
+ * The state of an app's client: the one whose state named it last. Run
+ * before every call, by index only (`client_state_apps_by_app`).
+ */
+export const CLIENT_STATE_OF_APP_SQL = `SELECT s.* FROM client_states s
+  JOIN client_state_apps a ON a.client_id = s.client_id
+  WHERE a.app = ?
+  ORDER BY s.last_usage_id DESC, s.received_at DESC, s.client_id DESC
+  LIMIT 1`;
+
+/**
+ * What a client's apps spent since its state (?1 the client, ?2 the last
+ * usage record before the state, ?3 the default reserved cost): the calls
+ * of the apps whose last state is the client's, so that an app moving to
+ * another client counts for the one whose state named it last. A call
+ * recorded without a cost (unknown usage, no price) counts at its key's
+ * reserved cost, as against the safety caps (ADR 0024). Run before every
+ * call: it searches `usage_records_by_app` from the state's record on, so
+ * its cost grows with the calls since the last state (ADR 0032).
+ */
+export const CLIENT_SPEND_SQL = `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
+    l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
+  FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
+  WHERE u.id > ?2
+    AND u.app IN (
+      SELECT a.app FROM client_state_apps a
+      JOIN client_states s ON s.client_id = a.client_id
+      WHERE a.client_id = ?1 AND NOT EXISTS (
+        SELECT 1 FROM client_state_apps b
+        JOIN client_states t ON t.client_id = b.client_id
+        WHERE b.app = a.app AND b.client_id <> a.client_id
+          AND ${receivedOrder("t")} > ${receivedOrder("s")}))`;
+
+/**
+ * A file written before the live balance gets the last usage record of each
+ * client state: the last one written before the state was received.
+ */
+function addLastUsageIdColumn(db: Database): void {
+  db.transaction(() => {
+    const columns = db
+      .query<{ name: string }, []>("PRAGMA table_info(client_states)")
+      .all();
+    if (columns.some((column) => column.name === "last_usage_id")) return;
+    db.run(
+      "ALTER TABLE client_states ADD COLUMN last_usage_id INTEGER NOT NULL DEFAULT 0",
+    );
+    db.run(
+      `UPDATE client_states SET last_usage_id = (SELECT COALESCE(MAX(id), 0)
+         FROM usage_records WHERE at < client_states.received_at)`,
+    );
+  }).immediate();
+}
+
 export function openStore(path: string): Store {
   const db = new Database(path, { create: true, strict: true });
   db.run("PRAGMA journal_mode = WAL");
@@ -426,6 +530,7 @@ export function openStore(path: string): Store {
   db.run("PRAGMA busy_timeout = 5000");
   db.run(SCHEMA);
   addUsageUnknownColumn(db);
+  addLastUsageIdColumn(db);
 
   const insertKey = db.query<{ id: number }, [string, Uint8Array, string]>(
     "INSERT INTO app_keys (app, key_hash, created_at) VALUES (?, ?, ?) RETURNING id",
@@ -663,11 +768,14 @@ export function openStore(path: string): Store {
       }
       db.query(
         `INSERT INTO client_states (client_id, version, balance_hundredths,
-           blocking_threshold_hundredths, rate_hundredths_per_million_usd, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+           blocking_threshold_hundredths, rate_hundredths_per_million_usd,
+           received_at, last_usage_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+           (SELECT COALESCE(MAX(id), 0) FROM usage_records))
          ON CONFLICT (client_id) DO UPDATE SET version = ?2,
            balance_hundredths = ?3, blocking_threshold_hundredths = ?4,
-           rate_hundredths_per_million_usd = ?5, received_at = ?6`,
+           rate_hundredths_per_million_usd = ?5, received_at = ?6,
+           last_usage_id = excluded.last_usage_id`,
       ).run(
         state.clientId,
         state.version,
@@ -685,6 +793,17 @@ export function openStore(path: string): Store {
       for (const app of state.apps) addApp.run(state.clientId, app);
       return { kind: "accepted" } as const;
     },
+  );
+
+  const stateOfApp = db.query<
+    ClientStateRow & { received_at: string; last_usage_id: number },
+    [string]
+  >(CLIENT_STATE_OF_APP_SQL);
+  const spentSince = db.query<{ spent: number }, [number, number, number]>(
+    CLIENT_SPEND_SQL,
+  );
+  const attachedInBalances = db.query<{ app: string }, [string]>(
+    "SELECT app FROM credit_balances WHERE app = ?",
   );
 
   return {
@@ -1056,24 +1175,29 @@ export function openStore(path: string): Store {
             balance_hundredths: number;
             low_balance_threshold_hundredths: number;
             as_of: string;
-            pending: number;
           },
           [string]
         >(
-          `SELECT balance_hundredths, low_balance_threshold_hundredths, as_of,
-             (SELECT COUNT(*) FROM consumption_reports
-              WHERE app = ?1 AND debited_hundredths IS NULL) AS pending
-           FROM credit_balances WHERE app = ?1`,
+          `SELECT balance_hundredths, low_balance_threshold_hundredths, as_of
+           FROM credit_balances WHERE app = ?`,
         )
         .get(app);
       if (row === null) return null;
       return {
-        app,
         balanceHundredths: row.balance_hundredths,
         lowBalanceThresholdHundredths: row.low_balance_threshold_hundredths,
         asOf: row.as_of,
-        pendingReports: row.pending,
       };
+    },
+    pendingReports(app) {
+      return (
+        db
+          .query<{ pending: number }, [string]>(
+            `SELECT COUNT(*) AS pending FROM consumption_reports
+             WHERE app = ? AND debited_hundredths IS NULL`,
+          )
+          .get(app)?.pending ?? 0
+      );
     },
     acceptClientState(state, rules, receivedAt) {
       return acceptClientState.immediate(state, rules, receivedAt);
@@ -1085,6 +1209,26 @@ export function openStore(path: string): Store {
         )
         .all()
         .map(clientStateOf);
+    },
+    clientSpend(app) {
+      const row = stateOfApp.get(app);
+      if (row === null) {
+        // Until the admin has sent its balances, an app may be attached.
+        const attached =
+          balancesAsOf.get() === null || attachedInBalances.get(app) !== null;
+        return { kind: attached ? "no_state" : "not_attached" };
+      }
+      return {
+        kind: "state",
+        state: clientStateOf(row),
+        receivedAt: row.received_at,
+        spentMicroUsd:
+          spentSince.get(
+            row.client_id,
+            row.last_usage_id,
+            DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
+          )?.spent ?? 0,
+      };
     },
     statement(app, month) {
       const rows = db
