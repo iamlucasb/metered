@@ -14,7 +14,7 @@
     "usage:summary": "bun src/usage-cli.ts"
   },
   "dependencies": {
-    "@metered/protocol": "workspace:*",
+    "@iamlucasb/metered-protocol": "workspace:*",
     "hono": "4.13.23",
     "zod": "4.6.7"
   }

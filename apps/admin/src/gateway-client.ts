@@ -25,7 +25,7 @@ import {
   type UsageMonth,
   usageDaysSchema,
   usageMonthsSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 
 /**

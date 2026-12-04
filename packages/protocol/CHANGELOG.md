@@ -1,0 +1,54 @@
+# Changelog of `@iamlucasb/metered-protocol`
+
+The notable changes of each version of the package. It follows
+[Semantic Versioning](https://semver.org) on its own, apart from the
+services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to-github-packages.md)):
+each entry says which gateway version its contracts need. Before 1.0.0, a
+minor version may change a contract.
+
+## [Unreleased]
+
+### Needs a gateway after 0.1.0, not released yet
+
+- The client state the admin sends the gateway's internal API
+  (`clientStateSchema`, `clientStatesSchema`, `ClientState`,
+  `INTERNAL_API_PATHS.clientStates`): each client's balance, blocking
+  threshold (`blockingThresholdHundredths`), client rate
+  (`rateHundredthsPerMillionUsd`) and apps, under a version
+  ([ADR 0031](../../docs/adr/0031-versioned-client-states-sent-to-the-gateway.md)).
+  For the admin; a consuming app has no use for it.
+
+## [0.2.0] - 2026-12-04
+
+The first published version.
+
+### Works with the gateway 0.1.0
+
+- Ed25519 request signing (`readRequestSigner`,
+  `generateRequestSigningKeys`, `createSignedRequestVerifier`), tagged per
+  API.
+- The consumption API: `CONSUMPTION_API_PATHS`, `IDEMPOTENCY_KEY_HEADER`,
+  the schemas of `/v1/consumptions` (report and receipt), `/v1/balance`
+  and `/v1/statement`.
+- The usage refs: `USAGE_REF_HEADERS` (`X-Copy-Ref`, `X-Attempt-Ref`),
+  `usageRefSchema`, `readUsageRefs`.
+- `METERED_ERROR_STATUS` and `meteredErrorSchema`: the error types the
+  gateway 0.1.0 already answers, with their status, in the body
+  `{ "error": { "type", "message" } }`, `balance_unknown` (503) of
+  `/v1/balance` included.
+
+### Needs a gateway after 0.1.0, not released yet
+
+- `METERED_HEADERS.balance`, `threshold`, `version`, `asOf`
+  (`X-Metered-Balance`, `X-Metered-Threshold`, `X-Metered-Version`,
+  `X-Metered-As-Of`) and `readBalanceHeaders`: the live balance on each
+  relayed response. A gateway 0.1.0 does not send them;
+  `readBalanceHeaders` finds nothing.
+- `METERED_HEADERS.error` and `requestId` (`X-Metered-Error`,
+  `X-Metered-Request-Id`) and `readMeteredError`: a gateway 0.1.0 does not
+  send them; `readMeteredError` finds no metered error without them.
+- The error types `credits_exhausted` (402, with `balanceHundredths`,
+  `thresholdHundredths` and `version`), `app_not_attached` (403), and
+  `balance_unknown` (503) on AI calls.
+- The fields `thresholdHundredths`, `version` and `blocked` of
+  `/v1/balance`, optional until then.

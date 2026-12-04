@@ -27,6 +27,18 @@ contracts: read the upgrade notes of each version
   confirmed it. After a restore, « Reprendre au-dessus de la passerelle »
   restarts the versions above the gateway's (runbook, ADR 0031).
 
+### Protocol
+
+- Published as `@iamlucasb/metered-protocol` on GitHub Packages, built to
+  ES modules with type declarations, with its own version and changelog
+  ([ADR 0030](docs/adr/0030-protocol-package-published-to-github-packages.md),
+  [`packages/protocol/CHANGELOG.md`](packages/protocol/CHANGELOG.md)).
+- The `X-Metered-*` header names, every error type the gateway answers with
+  its status and body schema, `credits_exhausted`, `balance_unknown` and
+  `app_not_attached` included, and the threshold, version and blocked
+  state of `/v1/balance`; the gateway does not send the new ones yet.
+- The client state the admin sends the gateway, versioned (ADR 0031).
+
 ## [0.1.0] - 2026-11-29
 
 The first version: the gateway, the admin and the protocol, deployable

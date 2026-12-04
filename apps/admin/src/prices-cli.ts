@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readRequestSigner } from "@metered/protocol";
+import { readRequestSigner } from "@iamlucasb/metered-protocol";
 import { openAdminDatabase } from "./admin-database";
 import { createAuditLog } from "./audit-log";
 import { loadConfig } from "./config";

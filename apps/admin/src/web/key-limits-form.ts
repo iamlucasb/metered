@@ -3,7 +3,7 @@ import {
   appKeyLimitsSchema,
   PROVIDER_OPERATIONS,
   providerModelSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { formatUsdShort, parseDecimal } from "./format";
 import type { KeyLimitsFields } from "./operation-views";
 

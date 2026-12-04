@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { ClientState } from "@metered/protocol";
+import type { ClientState } from "@iamlucasb/metered-protocol";
 import type { AuditLog } from "../audit-log";
 import type { GatewayClient } from "../gateway-client";
 import { migrateBilling } from "./billing-schema";

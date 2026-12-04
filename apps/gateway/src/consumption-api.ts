@@ -7,7 +7,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   monthSchema,
   type Statement,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 import type { LogLine } from "./gateway";
 import type { KeyOwner, Store } from "./store";

@@ -3,7 +3,7 @@ import type {
   ConsumptionDebits,
   ConsumptionReportRecord,
   CreditBalances,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import type { AuditLog } from "../audit-log";
 import { migrateBilling } from "./billing-schema";
 import type { Clients } from "./clients";

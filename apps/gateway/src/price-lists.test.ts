@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type PriceList, priceListSchema } from "@metered/protocol";
+import { type PriceList, priceListSchema } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openPriceLists } from "./price-lists";
 import { NO_USAGE } from "./pricing";

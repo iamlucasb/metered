@@ -20,7 +20,7 @@ import {
   readRequestSigner,
   usageDaysSchema,
   usageMonthsSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LogLine } from "./gateway";
 import { createInternalApi, type InternalApi } from "./internal-api";

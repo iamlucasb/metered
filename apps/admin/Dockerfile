@@ -13,6 +13,10 @@ COPY package.json bun.lock ./
 COPY apps/admin/package.json apps/admin/
 COPY packages/protocol/package.json packages/protocol/
 RUN bun install --frozen-lockfile --production --ignore-scripts
+# Bun resolves the protocol package to its sources by the `paths` of
+# tsconfig.base.json; the package's `exports` name a build the image has not.
+COPY tsconfig.base.json ./
+COPY apps/admin/tsconfig.json apps/admin/
 COPY packages/protocol/src packages/protocol/src
 COPY apps/admin/src apps/admin/src
 RUN rm -rf apps/admin/src/testing && find . -path ./node_modules -prune -o -name '*.test.ts' -exec rm {} + \

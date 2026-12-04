@@ -23,7 +23,7 @@ import {
   type SignedRequestVerifier,
   type UsageDay,
   type UsageMonth,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
 import { appKeyLimitsSetLine } from "./key-command";

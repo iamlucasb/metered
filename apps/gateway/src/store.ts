@@ -18,7 +18,7 @@ import {
   type Statement,
   type UsageDay,
   type UsageMonth,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import type { Usage } from "./pricing";
 
 /** The app an app key belongs to. */

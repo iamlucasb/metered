@@ -11,7 +11,7 @@ export {
   type StatementLine,
   statementLineSchema,
   statementSchema,
-} from "./consumption-api";
+} from "./consumption-api.ts";
 export {
   type AppKeyLimits,
   type AppKeyListing,
@@ -60,7 +60,19 @@ export {
   usageDaysSchema,
   usageMonthSchema,
   usageMonthsSchema,
-} from "./internal-api";
+} from "./internal-api.ts";
+export {
+  METERED_ERROR_STATUS,
+  type MeteredError,
+  type MeteredErrorType,
+  meteredErrorSchema,
+  readMeteredError,
+} from "./metered-errors.ts";
+export {
+  type BalanceHeaders,
+  METERED_HEADERS,
+  readBalanceHeaders,
+} from "./metered-headers.ts";
 export {
   commitSchema,
   type ModelPrice,
@@ -70,7 +82,7 @@ export {
   priceListSchema,
   regionSchema,
   type TokenPrices,
-} from "./price-list";
+} from "./price-list.ts";
 export {
   ADMIN_KEY_ID,
   createMemorySignatureNonces,
@@ -84,11 +96,11 @@ export {
   type SignedRequestParts,
   type SignedRequestVerifier,
   type SignedRequestVerifierOptions,
-} from "./signed-request";
+} from "./signed-request.ts";
 export {
   INTERNAL_USAGE_REF,
   readUsageRefs,
   type UsageRefs,
   usageRefSchema,
-} from "./usage-ref";
-export { USAGE_REF_HEADERS } from "./usage-ref-headers";
+} from "./usage-ref.ts";
+export { USAGE_REF_HEADERS } from "./usage-ref-headers.ts";

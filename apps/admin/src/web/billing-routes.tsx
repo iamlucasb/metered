@@ -1,6 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { randomBytes } from "node:crypto";
-import { appNameSchema, type MonthUsage } from "@metered/protocol";
+import { appNameSchema, type MonthUsage } from "@iamlucasb/metered-protocol";
 import type { Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { z } from "zod";

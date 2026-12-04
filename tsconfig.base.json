@@ -16,6 +16,10 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@iamlucasb/metered-protocol": ["./packages/protocol/src/index.ts"]
+    },
     "noEmit": true
   }
 }

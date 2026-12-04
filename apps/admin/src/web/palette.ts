@@ -1,4 +1,4 @@
-import { refSearchSchema } from "@metered/protocol";
+import { refSearchSchema } from "@iamlucasb/metered-protocol";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import { formatCredits } from "./format";
 import { SCREENS, type SidebarClient } from "./layout";

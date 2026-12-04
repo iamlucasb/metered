@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createSignedRequestVerifier } from "@metered/protocol";
+import { createSignedRequestVerifier } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import type { ClientStateRules } from "./store";
 

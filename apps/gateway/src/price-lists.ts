@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { type PriceList, priceListSchema } from "@metered/protocol";
+import { type PriceList, priceListSchema } from "@iamlucasb/metered-protocol";
 import { type ActivePricer, createActivePricer } from "./pricing";
 
 /**

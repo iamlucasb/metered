@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateRequestSigningKeys } from "@metered/protocol";
+import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "./config";
 

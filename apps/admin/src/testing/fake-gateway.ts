@@ -20,7 +20,7 @@ import {
   priceListSchema,
   type UsageDay,
   type UsageMonth,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 
 // Test support: the gateway's internal API as the admin sees it, in memory,

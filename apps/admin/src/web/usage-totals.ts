@@ -1,4 +1,4 @@
-import type { AppModelUsage, Provider } from "@metered/protocol";
+import type { AppModelUsage, Provider } from "@iamlucasb/metered-protocol";
 
 /** Totals of a group of a month's usage rows. */
 export type UsageTotals = {

@@ -1,5 +1,9 @@
 /** @jsxImportSource hono/jsx */
-import { commitSchema, PROVIDERS, type Provider } from "@metered/protocol";
+import {
+  commitSchema,
+  PROVIDERS,
+  type Provider,
+} from "@iamlucasb/metered-protocol";
 import type { Context, Hono } from "hono";
 import type { GatewayClient } from "../gateway-client";
 import { CatalogUnavailableError } from "../prices/models-dev";

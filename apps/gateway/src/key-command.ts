@@ -2,7 +2,7 @@ import {
   type AppKeyLimits,
   appKeyLimitsSchema,
   appNameSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import type { LogLine } from "./gateway";
 import type { Store } from "./store";
 
