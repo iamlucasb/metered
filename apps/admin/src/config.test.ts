@@ -22,12 +22,23 @@ describe("loadConfig", () => {
       signingKey: privateKey,
       mail: null,
       maxMovementHundredths: 1_000_000,
+      thresholdFloorHundredths: -5_000,
       modelsDev: {
         rawBaseUrl: "https://raw.githubusercontent.com",
         apiBaseUrl: "https://api.github.com",
       },
       timeZone: "Europe/Paris",
     });
+  });
+
+  it("reads the floor of the blocking thresholds, in whole credits", () => {
+    expect(
+      loadConfig({ ...minimal, THRESHOLD_FLOOR_CREDITS: "-20" })
+        .thresholdFloorHundredths,
+    ).toBe(-2_000);
+    expect(() =>
+      loadConfig({ ...minimal, THRESHOLD_FLOOR_CREDITS: "-0.5" }),
+    ).toThrow("THRESHOLD_FLOOR_CREDITS");
   });
 
   it("reads the operator's time zone, and refuses one that is not", () => {

@@ -6,6 +6,8 @@ import {
   appKeyLimitsSchema,
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
+  type ClientState,
+  clientStatesSchema,
   consumptionReportPageSchema,
   copyUsageListSchema,
   createSignedRequestVerifier,
@@ -31,6 +33,12 @@ const COPY_A = "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c";
 const COPY_B = "Zx3_kQ-9mP2rT7vWaaaa";
 const ATTEMPT_1 = "a1a1a1a1a1a1a1a1a1a1";
 const ATTEMPT_2 = "a2a2a2a2a2a2a2a2a2a2";
+
+/** A floor of −50 credits, and versions at most 1 000 above the one held. */
+const CLIENT_STATE_RULES = {
+  thresholdFloorHundredths: -5_000,
+  maxVersionStep: 1_000,
+};
 
 const keys = generateRequestSigningKeys();
 const signer = readRequestSigner(keys.privateKey);
@@ -77,6 +85,7 @@ beforeEach(() => {
     store,
     priceLists,
     verifier: createSignedRequestVerifier(keys.publicKey),
+    clientStateRules: CLIENT_STATE_RULES,
     log: (line) => logs.push(line),
   });
   store.recordUsage(
@@ -190,6 +199,7 @@ describe("internal API: rate limit", () => {
       store,
       priceLists,
       verifier: createSignedRequestVerifier(keys.publicKey),
+      clientStateRules: CLIENT_STATE_RULES,
       log: (line) => logs.push(line),
       requestsPerMinute: 3,
       now: () => now,
@@ -877,5 +887,184 @@ describe("internal API: app signing keys", () => {
       expect(response.status).toBe(400);
     }
     expect(store.listAppSigningKeys()).toEqual([]);
+  });
+});
+
+describe("internal API: client states", () => {
+  const state = (fields: Partial<ClientState> = {}): ClientState => ({
+    clientId: 1,
+    version: 1,
+    balanceHundredths: 10_000,
+    blockingThresholdHundredths: -500,
+    rateHundredthsPerMillionUsd: 400_000_000,
+    apps: ["sample-app"],
+    ...fields,
+  });
+  const send = (body: unknown) =>
+    call(INTERNAL_API_PATHS.clientStates, { method: "POST", body });
+
+  it("keeps each client's state, serves them, and logs each one received with its version only", async () => {
+    const first = await send(state());
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ clientId: 1, version: 1 });
+    await send(state({ clientId: 2, apps: ["other-app"], version: 3 }));
+    const held = clientStatesSchema.parse(
+      await (await call(INTERNAL_API_PATHS.clientStates)).json(),
+    );
+    expect(held).toEqual([
+      state(),
+      state({ clientId: 2, apps: ["other-app"], version: 3 }),
+    ]);
+    expect(logs).toEqual([
+      {
+        level: "info",
+        msg: "client state received",
+        clientId: 1,
+        version: 1,
+      },
+      {
+        level: "info",
+        msg: "client state received",
+        clientId: 2,
+        version: 3,
+      },
+    ]);
+  });
+
+  it("refuses an older or an equal version, keeps the state held, and answers with it", async () => {
+    await send(state({ version: 4, balanceHundredths: 200 }));
+    logs.length = 0;
+    // A delayed send, then a replay of the same version with another body.
+    for (const version of [3, 4]) {
+      const refused = await send(state({ version, balanceHundredths: 900 }));
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({
+        error: {
+          type: "stale_client_state",
+          message: "The gateway holds this version or a newer one.",
+        },
+        held: state({ version: 4, balanceHundredths: 200 }),
+      });
+    }
+    expect(store.clientStates()).toEqual([
+      state({ version: 4, balanceHundredths: 200 }),
+    ]);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "client state refused",
+        clientId: 1,
+        version: 3,
+        heldVersion: 4,
+        reason: "stale version",
+      },
+      {
+        level: "warn",
+        msg: "client state refused",
+        clientId: 1,
+        version: 4,
+        heldVersion: 4,
+        reason: "stale version",
+      },
+    ]);
+  });
+
+  it("refuses a version too far above the one held, and logs it, so a forged one cannot lock the admin out", async () => {
+    await send(state({ version: 10 }));
+    logs.length = 0;
+    const forged = await send(state({ version: 10 + 1_001 }));
+    expect(forged.status).toBe(409);
+    expect(await forged.json()).toEqual({
+      error: {
+        type: "version_step_too_large",
+        message: "The version is too far above the one the gateway holds.",
+      },
+      held: state({ version: 10 }),
+    });
+    // A first state counts from 0.
+    const first = await send(state({ clientId: 2, version: 1_001 }));
+    expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({ held: null });
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "client state refused",
+        clientId: 1,
+        version: 1_011,
+        heldVersion: 10,
+        reason: "version step too large",
+      },
+      {
+        level: "warn",
+        msg: "client state refused",
+        clientId: 2,
+        version: 1_001,
+        heldVersion: null,
+        reason: "version step too large",
+      },
+    ]);
+    expect((await send(state({ version: 10 + 1_000 }))).status).toBe(200);
+    expect(store.clientStates()).toEqual([state({ version: 1_010 })]);
+  });
+
+  it("refuses a threshold under the floor, and logs it, keeping the state held", async () => {
+    await send(state({ blockingThresholdHundredths: -5_000 }));
+    logs.length = 0;
+    const refused = await send(
+      state({ version: 2, blockingThresholdHundredths: -5_001 }),
+    );
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toEqual({
+      error: {
+        type: "threshold_under_floor",
+        message: "The threshold is under the gateway's floor.",
+      },
+      thresholdFloorHundredths: -5_000,
+    });
+    expect(store.clientStates()).toEqual([
+      state({ blockingThresholdHundredths: -5_000 }),
+    ]);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        msg: "client state refused",
+        clientId: 1,
+        version: 2,
+        heldVersion: 1,
+        reason: "threshold under floor",
+      },
+    ]);
+  });
+
+  it("keeps each state as sent, an app named by two clients included", async () => {
+    // An app moving from one client to another, the second state first.
+    await send(state({ clientId: 2, apps: ["other-app"] }));
+    await send(state({ apps: ["other-app", "sample-app"] }));
+    expect(store.clientStates()).toEqual([
+      state({ apps: ["other-app", "sample-app"] }),
+      state({ clientId: 2, apps: ["other-app"] }),
+    ]);
+  });
+
+  it("refuses an old state as stale, whatever its threshold", async () => {
+    await send(state({ version: 2 }));
+    const replayed = await send(
+      state({ version: 1, blockingThresholdHundredths: -9_000 }),
+    );
+    expect(replayed.status).toBe(409);
+  });
+
+  it("refuses a state that does not follow the schema", async () => {
+    for (const body of [
+      { ...state(), rateHundredthsPerMillionUsd: 0 },
+      { ...state(), version: 0 },
+      { ...state(), balanceHundredths: 1.5 },
+      { ...state(), apps: ["admin"] },
+      { ...state(), apps: ["sample-app", "sample-app"] },
+      { ...state(), note: "anything" },
+    ]) {
+      expect((await send(body)).status).toBe(400);
+    }
+    expect(store.clientStates()).toEqual([]);
   });
 });

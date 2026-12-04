@@ -11,6 +11,10 @@ import { createAcknowledgements } from "../acknowledgements";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";
 import { type Auth, createAuth } from "../auth";
+import {
+  type ClientStates,
+  createClientStates,
+} from "../billing/client-states";
 import { type Clients, createClients } from "../billing/clients";
 import { createLedger, type Ledger } from "../billing/ledger";
 import { createReminders, type Reminders } from "../billing/reminders";
@@ -56,6 +60,7 @@ let logs: AdminLogLine[];
 let clients: Clients;
 let ledger: Ledger;
 let reminders: Reminders;
+let clientStates: ClientStates;
 let syncs: number;
 let catalog: FakeModelsDev;
 let prices: PriceBook;
@@ -91,6 +96,14 @@ beforeEach(() => {
     signer: readRequestSigner(keys.privateKey),
     fetch: gateway.fetch,
   });
+  clientStates = createClientStates({
+    db,
+    clients,
+    ledger,
+    gateway: gatewayClient,
+    auditLog,
+    now: () => now,
+  });
   catalog = createFakeModelsDev(recordedCatalogFiles());
   prices = createPriceBook({
     db,
@@ -111,6 +124,8 @@ beforeEach(() => {
       clients,
       ledger,
       reminders,
+      clientStates,
+      thresholdFloorHundredths: -5_000,
       syncSoon: () => {
         syncs += 1;
       },
@@ -519,6 +534,7 @@ describe("admin: overview and usage", () => {
       billingEmail: "billing@client.example",
       notes: "",
       lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
       active: true,
     });
     clients.attachApp(1, "sample-app-prod");
@@ -911,6 +927,7 @@ describe("admin: price list, audit log, security", () => {
       billingEmail: "billing@client.example",
       notes: "",
       lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
       active: true,
     });
     clients.setPrice(1, {
@@ -1233,6 +1250,7 @@ describe("admin: clients", () => {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
       lowBalanceThreshold: "10",
+      blockingThreshold: "0",
       notes: "",
     });
     expect(created.status).toBe(303);
@@ -1708,11 +1726,119 @@ describe("admin: clients", () => {
       name: "<script>alert(1)</script>",
       billingEmail: "billing@client.example",
       lowBalanceThreshold: "0",
+      blockingThreshold: "0",
       notes: "",
     });
     const page = await browser.page("/clients");
     expect(page).not.toContain("<script>alert(1)</script>");
     expect(page).toContain("&lt;script&gt;");
+  });
+
+  it("sets a blocking threshold per client, possibly negative, never under the floor", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const fields = {
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      lowBalanceThreshold: "10",
+      notes: "",
+      active: "yes",
+    };
+    const set = await browser.form(base, {
+      ...fields,
+      blockingThreshold: "-5",
+    });
+    expect(set.headers.get("location")).toBe(`${base}?ok=client-updated`);
+    expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
+    const page = await browser.page(base);
+    expect(page).toContain("Seuil de blocage");
+    expect(page).toContain("plancher : -50,00");
+    const under = await browser.form(base, {
+      ...fields,
+      blockingThreshold: "-50,01",
+    });
+    expect(under.headers.get("location")).toBe(
+      `${base}?error=threshold-under-floor`,
+    );
+    expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
+  });
+
+  it("shows a change as pending until the gateway confirmed its version", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    expect(await browser.page(base)).toContain(
+      "Aucun état envoyé à la passerelle",
+    );
+    clients.setExchangeRate(800_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    await clientStates.sync();
+    expect(await browser.page(base)).toContain(
+      "À jour sur la passerelle (version 1)",
+    );
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "100",
+    });
+    expect(await browser.page(base)).toContain("En attente de la passerelle");
+    gateway.failWith = 503;
+    await clientStates.sync().catch(() => undefined);
+    expect(await browser.page(base)).toContain("En attente de la passerelle");
+    gateway.failWith = null;
+    await clientStates.sync();
+    expect(await browser.page(base)).toContain(
+      "À jour sur la passerelle (version 2)",
+    );
+    expect(gateway.clientStates).toMatchObject([
+      { clientId: 1, version: 2, balanceHundredths: 10_000 },
+    ]);
+  });
+
+  it("restarts the versions above the gateway's after a passkey check, once the operator checked them", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setExchangeRate(800_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    // The admin was restored from a backup older than the gateway's state.
+    gateway.clientStates = [
+      {
+        clientId: 1,
+        version: 7,
+        balanceHundredths: 2_000,
+        blockingThresholdHundredths: 0,
+        rateHundredthsPerMillionUsd: 400_000_000,
+        apps: [],
+      },
+    ];
+    await clientStates.sync();
+    const page = await browser.page(base);
+    expect(page).toContain("La passerelle détient la version 7");
+    expect(page).toContain("Reprendre au-dessus de la passerelle");
+    now += 16 * MINUTE;
+    const stale = await browser.form("/client-states/restart", {});
+    expect(stale.headers.get("location")).toBe("/reauth?next=%2Fclients");
+    now -= 16 * MINUTE;
+    const restarted = await browser.form("/client-states/restart", {});
+    expect(restarted.headers.get("location")).toBe(
+      "/clients?ok=client-states-restarted",
+    );
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "client_states.restarted",
+      details: { clients: 1 },
+    });
+    expect(syncs).toBeGreaterThan(0);
+    await clientStates.sync();
+    expect(gateway.clientStates).toMatchObject([
+      { clientId: 1, version: 8, balanceHundredths: 0 },
+    ]);
   });
 
   it("answers 404 for a client that does not exist", async () => {
@@ -1815,6 +1941,7 @@ describe("admin: ledger safeguards", () => {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
       lowBalanceThreshold: "0",
+      blockingThreshold: "0",
       notes: "",
     });
     await browser.page("/clients/1");
@@ -1837,6 +1964,7 @@ describe("admin: ledger safeguards", () => {
       billingEmail: "billing@client.example",
       notes: "",
       lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
       active: true,
     });
     clients.setExchangeRate(800_000);
@@ -1895,6 +2023,7 @@ describe("admin: command palette", () => {
       billingEmail: "billing@client.example",
       notes: "",
       lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
       active: true,
     });
   });

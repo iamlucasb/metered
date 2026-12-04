@@ -5,6 +5,7 @@ import {
   type AppModelUsage,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
+  type ClientState,
   type ConsumptionDebits,
   type ConsumptionReceipt,
   type ConsumptionReport,
@@ -100,6 +101,27 @@ export type ConsumptionReportResult =
   /** The reported attempt has no call: nothing to debit, a wrong ref. */
   | { readonly kind: "no_calls" };
 
+/** What a client state must respect to be kept (ADR 0031). */
+export type ClientStateRules = {
+  /** The lowest blocking threshold a client may have, in hundredths. */
+  readonly thresholdFloorHundredths: number;
+  /** How far above the version held a new one may be. */
+  readonly maxVersionStep: number;
+};
+
+/**
+ * What the gateway did with a client state the admin sent (ADR 0031); a
+ * refused one leaves the state held as it was.
+ */
+export type ClientStateAcceptance =
+  | { readonly kind: "accepted" }
+  /** Its version is not above the one held. */
+  | { readonly kind: "stale"; readonly held: ClientState }
+  /** Its version is too far above the one held (or above 0, for a first one). */
+  | { readonly kind: "too_far"; readonly held: ClientState | null }
+  /** Its blocking threshold is under the floor. */
+  | { readonly kind: "under_floor"; readonly held: ClientState | null };
+
 /**
  * The gateway's SQLite file (ADR 0007): the app keys, as hashes, and the
  * usage records. Several processes may open it (the gateway and the key
@@ -191,6 +213,18 @@ export type Store = {
   replaceCreditBalances(balances: CreditBalances): boolean;
   /** An app's last balance from the admin, or null if it never sent one. */
   creditBalance(app: string): CreditBalance | null;
+  /**
+   * Keeps a client's state, as sent, if it follows the rules: its version
+   * above the one held, by at most the step, and its blocking threshold not
+   * under the floor.
+   */
+  acceptClientState(
+    state: ClientState,
+    rules: ClientStateRules,
+    receivedAt: string,
+  ): ClientStateAcceptance;
+  /** The state held for each client, by client id. */
+  clientStates(): ClientState[];
   /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
   statement(app: string, month: string): Statement;
   close(): void;
@@ -284,6 +318,19 @@ CREATE TABLE IF NOT EXISTS credit_balances (
 CREATE TABLE IF NOT EXISTS credit_balances_as_of (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   as_of TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS client_states (
+  client_id INTEGER PRIMARY KEY,
+  version INTEGER NOT NULL,
+  balance_hundredths INTEGER NOT NULL,
+  blocking_threshold_hundredths INTEGER NOT NULL,
+  rate_hundredths_per_million_usd INTEGER NOT NULL,
+  received_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS client_state_apps (
+  client_id INTEGER NOT NULL REFERENCES client_states (client_id),
+  app TEXT NOT NULL,
+  PRIMARY KEY (client_id, app)
 ) STRICT;
 `;
 
@@ -576,6 +623,69 @@ export function openStore(path: string): Store {
     }
     return true;
   });
+
+  type ClientStateRow = {
+    client_id: number;
+    version: number;
+    balance_hundredths: number;
+    blocking_threshold_hundredths: number;
+    rate_hundredths_per_million_usd: number;
+  };
+  const appsOfClient = db.query<{ app: string }, [number]>(
+    "SELECT app FROM client_state_apps WHERE client_id = ? ORDER BY app",
+  );
+  const clientStateOf = (row: ClientStateRow): ClientState => ({
+    clientId: row.client_id,
+    version: row.version,
+    balanceHundredths: row.balance_hundredths,
+    blockingThresholdHundredths: row.blocking_threshold_hundredths,
+    rateHundredthsPerMillionUsd: row.rate_hundredths_per_million_usd,
+    apps: appsOfClient.all(row.client_id).map((app) => app.app),
+  });
+  const heldClientState = db.query<ClientStateRow, [number]>(
+    "SELECT * FROM client_states WHERE client_id = ?",
+  );
+  const acceptClientState = db.transaction(
+    (state: ClientState, rules: ClientStateRules, receivedAt: string) => {
+      const row = heldClientState.get(state.clientId);
+      const held = row === null ? null : clientStateOf(row);
+      const heldVersion = held?.version ?? 0;
+      if (held !== null && state.version <= heldVersion) {
+        return { kind: "stale", held } as const;
+      }
+      // A forged huge version would lock the admin out.
+      if (state.version - heldVersion > rules.maxVersionStep) {
+        return { kind: "too_far", held } as const;
+      }
+      // A typo or a leaked signing key must not open a large overdraft.
+      if (state.blockingThresholdHundredths < rules.thresholdFloorHundredths) {
+        return { kind: "under_floor", held } as const;
+      }
+      db.query(
+        `INSERT INTO client_states (client_id, version, balance_hundredths,
+           blocking_threshold_hundredths, rate_hundredths_per_million_usd, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (client_id) DO UPDATE SET version = ?2,
+           balance_hundredths = ?3, blocking_threshold_hundredths = ?4,
+           rate_hundredths_per_million_usd = ?5, received_at = ?6`,
+      ).run(
+        state.clientId,
+        state.version,
+        state.balanceHundredths,
+        state.blockingThresholdHundredths,
+        state.rateHundredthsPerMillionUsd,
+        receivedAt,
+      );
+      db.query("DELETE FROM client_state_apps WHERE client_id = ?").run(
+        state.clientId,
+      );
+      const addApp = db.query(
+        "INSERT INTO client_state_apps (client_id, app) VALUES (?, ?)",
+      );
+      for (const app of state.apps) addApp.run(state.clientId, app);
+      return { kind: "accepted" } as const;
+    },
+  );
 
   return {
     addAppKey(app) {
@@ -964,6 +1074,17 @@ export function openStore(path: string): Store {
         asOf: row.as_of,
         pendingReports: row.pending,
       };
+    },
+    acceptClientState(state, rules, receivedAt) {
+      return acceptClientState.immediate(state, rules, receivedAt);
+    },
+    clientStates() {
+      return db
+        .query<ClientStateRow, []>(
+          "SELECT * FROM client_states ORDER BY client_id",
+        )
+        .all()
+        .map(clientStateOf);
     },
     statement(app, month) {
       const rows = db

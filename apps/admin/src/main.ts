@@ -4,6 +4,7 @@ import { createAcknowledgements } from "./acknowledgements";
 import { openAdminDatabase } from "./admin-database";
 import { createAuditLog } from "./audit-log";
 import { createAuth } from "./auth";
+import { createClientStates } from "./billing/client-states";
 import { createClients } from "./billing/clients";
 import { createLedger } from "./billing/ledger";
 import { createLedgerSync } from "./billing/ledger-sync";
@@ -20,7 +21,7 @@ import { setDisplayTimeZone } from "./web/format";
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
 // pulls the gateway's consumption reports into the ledger, sends back the
-// balances, and sends the reminders due; once a day it checks the price list
+// balances and the clients' states, and sends the reminders due; once a day it checks the price list
 // against models.dev, an alert only. Any setup error stops it at once.
 // Logs are JSON lines: no session token, no key, no content.
 
@@ -73,7 +74,14 @@ const ledger = createLedger({
   balanceAlerts: reminders,
   maxMovementHundredths: config.maxMovementHundredths,
 });
-const sync = createLedgerSync({ gateway, ledger });
+const clientStates = createClientStates({
+  db,
+  clients,
+  ledger,
+  gateway,
+  auditLog,
+});
+const sync = createLedgerSync({ gateway, ledger, clientStates });
 const prices = createPriceBook({
   db,
   auditLog,
@@ -103,6 +111,15 @@ async function billingTick(scheduleReminders: boolean) {
         level: "error",
         msg: "gateway reports in conflict",
         conflicts: outcome.conflicts,
+      });
+    }
+    if (outcome.clientStates.refused > 0) {
+      // A threshold under the gateway's floor, or versions the admin cannot
+      // follow (one side restored from a backup): the client pages say which.
+      log({
+        level: "error",
+        msg: "client states refused by the gateway",
+        refused: outcome.clientStates.refused,
       });
     }
     if (outcome.refusedDebits > 0) {
@@ -164,6 +181,8 @@ const app = createAdminApp({
     clients,
     ledger,
     reminders,
+    clientStates,
+    thresholdFloorHundredths: config.thresholdFloorHundredths,
     syncSoon: () => void billingTick(false),
   },
   origin: config.origin,

@@ -244,7 +244,33 @@ _Avoid_: Credit count, remaining credits
 
 **Low-balance threshold**:
 The balance under which the client and the operator are alerted.
-_Avoid_: Limit, floor, blocking threshold (that is the app's)
+_Avoid_: Limit, floor, blocking threshold
+
+**Blocking threshold**:
+The balance under which the gateway refuses every new call of a client's
+apps; it may be negative, an overdraft.
+_Avoid_: Credit limit, low-balance threshold (that is the alert)
+
+**Threshold floor**:
+The lowest blocking threshold a client may be given, the same for every
+client of an instance.
+_Avoid_: Minimum threshold, overdraft limit
+
+**Client rate**:
+What a dollar of real cost is worth in a client's credits: the exchange
+rate times its cost multiple, divided by its credit price.
+_Avoid_: Conversion rate, FX rate (that is the exchange rate)
+
+**Client state**:
+What the admin tells the gateway about a client: its balance, blocking
+threshold, client rate and apps, under a version that goes up at each
+change.
+_Avoid_: Snapshot, balance update, delta
+
+**Pending change**:
+A change of a client whose state the gateway has not confirmed yet; it
+applies on the gateway only once confirmed.
+_Avoid_: Unsynced change, draft
 
 **Invoice reference**:
 What the admin keeps of an invoice issued in the e-invoicing platform: its

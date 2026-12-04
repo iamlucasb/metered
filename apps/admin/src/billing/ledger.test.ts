@@ -41,6 +41,7 @@ beforeEach(() => {
     billingEmail: "billing@client.example",
     notes: "",
     lowBalanceThresholdHundredths: 1_000,
+    blockingThresholdHundredths: 0,
     active: true,
   });
   // Fictitious: 0.80 EUR per USD, × 2.5, 0.50 EUR a credit.

@@ -505,6 +505,9 @@ The admin's store goes back the same way: stop the admin, and use
 `admin.sqlite` instead of `gateway.sqlite`. Then open « Journal »: the
 chain must hold. Passkeys enrolled and actions taken after the backup are
 lost from it.
+The gateway then holds client states of versions the restored admin never
+gave: the admin sends none of them until you resynchronise
+([Resynchronising the client states](#resynchronising-the-client-states)).
 
 Usage records written after the backup are lost; the `call` lines of the
 gateway's logs for that window still hold their metadata, so they can be
@@ -517,6 +520,9 @@ If the overview lists « rapport(s) de la passerelle en conflit » (`gateway
 reports in conflict` in the admin's log), the two stores disagree on some
 reports: none of them is debited; compare the gateway's and the admin's
 `consumption_reports` before going on.
+A gateway put back alone holds older client states: the admin sends the
+current ones again at its next sync, unless its versions are now more than
+`MAX_CLIENT_STATE_VERSION_STEP` ahead; then resynchronise as below.
 
 ## Upgrading
 
@@ -663,7 +669,10 @@ references.
    copies reported from then on; change it when you decide to, the history
    stays.
 3. **Client.** In « Clients », create the client (name, billing address,
-   low-balance threshold). On its page, set its price (multiple of real
+   low-balance threshold, blocking threshold). The blocking threshold may
+   be negative, an overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50
+   credits by default; set the same value in `admin.env` and
+   `gateway.env`). On its page, set its price (multiple of real
    cost, credit price) and attach its apps: a report of an app with no
    client, or with no price or rate in force at its time, waits and is
    shown at the top of the page.
@@ -687,6 +696,21 @@ references.
    real cost in euros and credits, exportable as CSV; « Clients » shows the
    margin of the month.
 
+**The client's state on the gateway**
+([ADR 0031](adr/0031-versioned-client-states-sent-to-the-gateway.md)).
+Each change of a client (an invoice, a debit, a refund, an adjustment, a
+credit note, its blocking threshold, its price, the exchange rate, its
+apps) gives its state a new version, sent to the gateway at the next sync.
+The client's page says « En attente de la passerelle » until the gateway
+confirmed that version: the change applies on the gateway only then. A
+client without a price, or before the first exchange rate, has no state.
+`client states refused by the gateway` in the admin's logs, and on the
+client's page: either the blocking threshold is under the gateway's floor
+(correct it, or align `THRESHOLD_FLOOR_CREDITS` on both services), or the
+gateway holds versions the admin cannot follow (resynchronise, below). The
+gateway logs each refusal (`client state refused`, with the versions and
+a reason).
+
 Copies « au coût incomplet » on a client's page: some of their calls used
 a model missing from the price list. Add the model to the price list (the
 next copies are priced), then either « Débiter au coût connu » (the unknown
@@ -698,6 +722,26 @@ balance. `debits refused by the gateway`: the gateway already holds other
 amounts for some reports (one side restored from a backup, most likely);
 nothing was overwritten, compare the two stores before going on. `mail not sent` with a code: the SMTP server refused or was out of
 reach; the reminder is retried every 30 seconds.
+
+### Resynchronising the client states
+
+After the admin was put back from a backup, its client states are older
+than those the gateway holds, and a client's page says « La passerelle
+détient la version … »: the admin sends nothing for that client until you
+resynchronise. The same happens after a gateway put back from a backup far
+older than the admin, or if a version was forged with the admin's key.
+
+1. Find out why. A restore you made: go on. Neither side restored: treat
+   the admin's signing key as leaked first (rotate it, below), then go on.
+2. Check the balances the admin will send: the restored ledger lacks the
+   movements recorded after its backup. Record again the invoices, credit
+   notes and adjustments made since (from the e-invoicing platform and
+   your notes); debits come back from the gateway's reports by themselves.
+3. On the client's page, « Reprendre au-dessus de la passerelle », after
+   a passkey check: every client's version restarts one above the
+   gateway's, the restart is journaled (« Versions des clients reprises au-
+   dessus de la passerelle »), and the next sync sends every state. Check
+   that each client's page then says « À jour sur la passerelle ».
 
 ### Rotating the admin's key pair
 

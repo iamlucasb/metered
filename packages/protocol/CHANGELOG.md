@@ -6,7 +6,19 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
-## [0.2.0] - Unreleased
+## [Unreleased]
+
+### Needs a gateway after 0.1.0, not released yet
+
+- The client state the admin sends the gateway's internal API
+  (`clientStateSchema`, `clientStatesSchema`, `ClientState`,
+  `INTERNAL_API_PATHS.clientStates`): each client's balance, blocking
+  threshold (`blockingThresholdHundredths`), client rate
+  (`rateHundredthsPerMillionUsd`) and apps, under a version
+  ([ADR 0031](../../docs/adr/0031-versioned-client-states-sent-to-the-gateway.md)).
+  For the admin; a consuming app has no use for it.
+
+## [0.2.0] - 2026-12-04
 
 The first published version.
 

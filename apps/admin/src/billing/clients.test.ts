@@ -12,6 +12,7 @@ const SAMPLE: ClientInput = {
   billingEmail: "billing@client.example",
   notes: "",
   lowBalanceThresholdHundredths: 5_000,
+  blockingThresholdHundredths: -500,
   active: true,
 };
 
@@ -64,6 +65,16 @@ describe("clients", () => {
     });
     expect(clients.update(2, SAMPLE)).toBe("unknown");
     expect(actions()).toEqual(["client.updated", "client.created"]);
+  });
+
+  it("keeps a blocking threshold per client, possibly negative, and journals its changes", () => {
+    clients.create(SAMPLE);
+    expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
+    clients.update(1, { ...SAMPLE, blockingThresholdHundredths: 0 });
+    expect(clients.get(1)?.blockingThresholdHundredths).toBe(0);
+    expect(auditLog.entries()[0]?.details).toMatchObject({
+      blockingThresholdHundredths: 0,
+    });
   });
 
   it("gives an app to one client only", () => {

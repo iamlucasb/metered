@@ -70,6 +70,13 @@ const envSchema = z.object({
   MAX_MOVEMENT_CREDITS: optional(
     z.coerce.number().int().positive().max(1_000_000_000),
   ).transform((value) => value ?? 10_000),
+  /**
+   * The lowest blocking threshold a client may be given, in whole credits;
+   * the gateway refuses a state under its own (ADR 0031).
+   */
+  THRESHOLD_FLOOR_CREDITS: optional(
+    z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000),
+  ).transform((value) => value ?? -50),
   /** The time zone the admin shows times in, such as `Europe/Paris`. */
   OPERATOR_TIME_ZONE: optional(
     z.string().refine((zone) => {
@@ -94,6 +101,8 @@ export type Config = {
   readonly mail: MailSettings | null;
   /** The ceiling of one grant, adjustment or credit note, in hundredths. */
   readonly maxMovementHundredths: number;
+  /** The lowest blocking threshold a client may be given, in hundredths. */
+  readonly thresholdFloorHundredths: number;
   /** Where models.dev is read from: GitHub, or a local mirror. */
   readonly modelsDev: {
     readonly rawBaseUrl: string;
@@ -162,6 +171,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     signingKey: e.ADMIN_SIGNING_KEY,
     mail,
     maxMovementHundredths: e.MAX_MOVEMENT_CREDITS * 100,
+    thresholdFloorHundredths: e.THRESHOLD_FLOOR_CREDITS * 100,
     modelsDev:
       e.MODELS_DEV_MIRROR_URL === undefined
         ? {

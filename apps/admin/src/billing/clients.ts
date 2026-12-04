@@ -11,6 +11,11 @@ export type ClientInput = {
   readonly notes: string;
   /** A balance alert goes out when the balance falls under it. */
   readonly lowBalanceThresholdHundredths: number;
+  /**
+   * The gateway refuses the client's calls under it (ADR 0031); it may be
+   * negative, an overdraft, down to the configured floor.
+   */
+  readonly blockingThresholdHundredths: number;
   readonly active: boolean;
 };
 
@@ -79,6 +84,7 @@ type ClientRow = {
   notes: string;
   active: number;
   low_balance_threshold_hundredths: number;
+  blocking_threshold_hundredths: number;
   created_at: string;
 };
 
@@ -101,6 +107,7 @@ export function createClients(dependencies: {
     billingEmail: row.billing_email,
     notes: row.notes,
     lowBalanceThresholdHundredths: row.low_balance_threshold_hundredths,
+    blockingThresholdHundredths: row.blocking_threshold_hundredths,
     active: row.active === 1,
     apps: appsOf.all(row.id).map((r) => r.app),
     createdAt: row.created_at,
@@ -129,10 +136,14 @@ export function createClients(dependencies: {
       return { kind: "name_taken" } as const;
     }
     const row = db
-      .query<{ id: number }, [string, string, string, number, number, string]>(
+      .query<
+        { id: number },
+        [string, string, string, number, number, number, string]
+      >(
         `INSERT INTO clients (name, billing_email, notes, active,
-           low_balance_threshold_hundredths, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+           low_balance_threshold_hundredths, blocking_threshold_hundredths,
+           created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
       .get(
         input.name,
@@ -140,12 +151,14 @@ export function createClients(dependencies: {
         input.notes,
         input.active ? 1 : 0,
         input.lowBalanceThresholdHundredths,
+        input.blockingThresholdHundredths,
         isoNow(),
       );
     if (row === null) throw new Error("the client was not stored");
     auditLog.append("operator", "client.created", {
       clientId: row.id,
       name: input.name,
+      blockingThresholdHundredths: input.blockingThresholdHundredths,
     });
     return { kind: "created", id: row.id } as const;
   });
@@ -156,13 +169,15 @@ export function createClients(dependencies: {
     if (other !== null && other.id !== id) return "name_taken" as const;
     db.query(
       `UPDATE clients SET name = ?, billing_email = ?, notes = ?, active = ?,
-         low_balance_threshold_hundredths = ? WHERE id = ?`,
+         low_balance_threshold_hundredths = ?,
+         blocking_threshold_hundredths = ? WHERE id = ?`,
     ).run(
       input.name,
       input.billingEmail,
       input.notes,
       input.active ? 1 : 0,
       input.lowBalanceThresholdHundredths,
+      input.blockingThresholdHundredths,
       id,
     );
     auditLog.append("operator", "client.updated", {
@@ -170,6 +185,7 @@ export function createClients(dependencies: {
       name: input.name,
       active: input.active,
       lowBalanceThresholdHundredths: input.lowBalanceThresholdHundredths,
+      blockingThresholdHundredths: input.blockingThresholdHundredths,
     });
     return "updated" as const;
   });

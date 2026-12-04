@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createSignedRequestVerifier } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
+import type { ClientStateRules } from "./store";
 
 /** The fields of a Google service account key the gateway uses. */
 const serviceAccountSchema = z.object({
@@ -62,6 +63,15 @@ const envSchema = z.object({
    * rotation; absent: no internal API.
    */
   ADMIN_PUBLIC_KEY: optional(z.string()),
+  /**
+   * The lowest blocking threshold a client state may carry, in whole
+   * credits, against a typo or a leaked admin key (ADR 0031).
+   */
+  THRESHOLD_FLOOR_CREDITS: optional(
+    z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000),
+  ).transform((value) => value ?? -50),
+  /** How far above the version held a client state's version may be. */
+  MAX_CLIENT_STATE_VERSION_STEP: positiveInt(1_000),
 });
 
 /**
@@ -101,6 +111,8 @@ export type Config = {
     /** One key, or two during a rotation. */
     readonly adminPublicKeys: readonly string[];
   } | null;
+  /** What a client state the admin sends must respect (ADR 0031). */
+  readonly clientStateRules: ClientStateRules;
 };
 
 /**
@@ -243,6 +255,10 @@ export function loadConfig(
             host: e.INTERNAL_HOST ?? null,
             adminPublicKeys,
           },
+    clientStateRules: {
+      thresholdFloorHundredths: e.THRESHOLD_FLOOR_CREDITS * 100,
+      maxVersionStep: e.MAX_CLIENT_STATE_VERSION_STEP,
+    },
   };
   if (
     config.openai === null &&

@@ -12,6 +12,7 @@ import {
   GatewayUnavailableError,
 } from "../gateway-client";
 import { createFakeGateway, type FakeGateway } from "../testing/fake-gateway";
+import { createClientStates } from "./client-states";
 import { createClients } from "./clients";
 import { createLedger, type Ledger } from "./ledger";
 import { createLedgerSync, type LedgerSync } from "./ledger-sync";
@@ -54,6 +55,7 @@ beforeEach(() => {
     billingEmail: "billing@client.example",
     notes: "",
     lowBalanceThresholdHundredths: 1_000,
+    blockingThresholdHundredths: 0,
     active: true,
   });
   clients.setExchangeRate(800_000);
@@ -75,13 +77,22 @@ beforeEach(() => {
     amountCents: 5_000,
     creditsHundredths: 10_000,
   });
+  const gatewayClient = createGatewayClient({
+    baseUrl: "http://gateway.example:8081",
+    signer: readRequestSigner(keys.privateKey),
+    fetch: gateway.fetch,
+  });
   sync = createLedgerSync({
-    gateway: createGatewayClient({
-      baseUrl: "http://gateway.example:8081",
-      signer: readRequestSigner(keys.privateKey),
-      fetch: gateway.fetch,
-    }),
+    gateway: gatewayClient,
     ledger,
+    clientStates: createClientStates({
+      db,
+      clients,
+      ledger,
+      gateway: gatewayClient,
+      auditLog,
+      now: () => now,
+    }),
     now: () => now,
   });
 });
@@ -104,8 +115,13 @@ describe("ledger sync", () => {
       refusedDebits: 0,
       conflicts: 0,
       staleBalances: false,
+      clientStates: { sent: 1, confirmed: 1, refused: 0 },
     });
     expect(ledger.balance(1)).toBe(10_000 - 3 * 500);
+    // The client's state, sent after its debits: one version for them all.
+    expect(gateway.clientStates).toMatchObject([
+      { clientId: 1, version: 1, balanceHundredths: 8_500 },
+    ]);
     expect(gateway.debits).toEqual([
       [
         { reportId: 1, debitedHundredths: 500, refunded: false },
@@ -136,6 +152,7 @@ describe("ledger sync", () => {
       refusedDebits: 0,
       conflicts: 0,
       staleBalances: false,
+      clientStates: { sent: 0, confirmed: 0, refused: 0 },
     });
     expect(gateway.debits).toHaveLength(1);
     expect(gateway.balances).not.toBeNull();

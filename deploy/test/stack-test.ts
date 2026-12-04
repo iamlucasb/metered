@@ -1020,6 +1020,7 @@ async function operatorConfiguration(
     name: "Client fictif",
     billingEmail: "billing@client.example",
     lowBalanceThreshold: "100",
+    blockingThreshold: "0",
     notes: "",
   });
   const clientId = Number(

@@ -9,6 +9,24 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Gateway
+
+- Keeps the state each client's admin sends (balance, blocking threshold,
+  client rate, apps) under a version: an older or equal version is refused
+  (`409`), and so is a version too far ahead (`MAX_CLIENT_STATE_VERSION_STEP`,
+  1 000 by default) or a threshold under the floor
+  (`THRESHOLD_FLOOR_CREDITS`, −50 by default), each refusal logged
+  (ADR 0031). Nothing is refused on it yet.
+
+### Admin
+
+- A blocking threshold per client, possibly negative, never under
+  `THRESHOLD_FLOOR_CREDITS`; the clients created before get 0.
+- Sends each client's state to the gateway at each sync, under a version
+  that goes up at each change; a change shows as pending until the gateway
+  confirmed it. After a restore, « Reprendre au-dessus de la passerelle »
+  restarts the versions above the gateway's (runbook, ADR 0031).
+
 ### Protocol
 
 - Published as `@iamlucasb/metered-protocol` on GitHub Packages, built to
@@ -19,6 +37,7 @@ contracts: read the upgrade notes of each version
   its status and body schema, `credits_exhausted`, `balance_unknown` and
   `app_not_attached` included, and the threshold, version and blocked
   state of `/v1/balance`; the gateway does not send the new ones yet.
+- The client state the admin sends the gateway, versioned (ADR 0031).
 
 ## [0.1.0] - 2026-11-29
 
