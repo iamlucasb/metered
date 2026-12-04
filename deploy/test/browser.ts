@@ -96,7 +96,8 @@ export async function launchBrowser(chrome: string): Promise<Browser> {
   };
   try {
     let port = "";
-    // A cold runner can take more than ten seconds to start Chrome.
+    // A fresh CI runner takes eight to ten seconds and more to start Chrome:
+    // the former ten-second limit failed the journey now and then.
     for (
       let i = 0;
       i < START_TIMEOUT_MS / 100 && port === "" && process_.exitCode === null;
