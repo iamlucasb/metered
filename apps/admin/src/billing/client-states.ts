@@ -57,6 +57,7 @@ export type ClientStates = {
   /**
    * After the operator's check (an admin restored from a backup): every
    * client's version restarts one above the gateway's, and is sent again.
+   * It waits for a sync under way, and syncs wait for it.
    */
   restartAboveGateway(): Promise<{ readonly restarted: number }>;
 };
@@ -190,55 +191,64 @@ export function createClientStates(dependencies: {
     return rows.length;
   });
 
-  return {
-    async sync() {
-      refresh.immediate();
-      const held = new Map(
-        (await gateway.clientStates()).map((state) => [state.clientId, state]),
-      );
-      let sent = 0;
-      let confirmed = 0;
-      let refused = 0;
-      for (const row of allRows.all()) {
-        if (row.refusal === "needs_restart") continue;
-        const state = stateOf(row);
-        const gatewayState = held.get(row.client_id);
-        if (gatewayState !== undefined && sameState(gatewayState, state)) {
-          if (row.confirmed_at === null) {
-            confirm(state);
-            confirmed += 1;
-          }
-          continue;
-        }
-        if (
-          gatewayState !== undefined &&
-          gatewayState.version >= state.version
-        ) {
-          refuse(state, "needs_restart", gatewayState.version);
-          refused += 1;
-          continue;
-        }
-        if (row.refusal === "under_floor") continue;
-        unconfirm(state);
-        sent += 1;
-        const answer = await gateway.sendClientState(state);
-        if (answer.kind === "accepted") {
+  // A sync and a restart never overlap: a restart reads the gateway's
+  // versions and restarts above them with no send in between, which would
+  // leave it behind.
+  let lastRun: Promise<unknown> = Promise.resolve();
+  function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
+    const result = lastRun.then(run, run);
+    lastRun = result.catch(() => undefined);
+    return result;
+  }
+
+  async function sync(): Promise<ClientStateSyncOutcome> {
+    refresh.immediate();
+    const held = new Map(
+      (await gateway.clientStates()).map((state) => [state.clientId, state]),
+    );
+    let sent = 0;
+    let confirmed = 0;
+    let refused = 0;
+    for (const row of allRows.all()) {
+      if (row.refusal === "needs_restart") continue;
+      const state = stateOf(row);
+      const gatewayState = held.get(row.client_id);
+      if (gatewayState !== undefined && sameState(gatewayState, state)) {
+        if (row.confirmed_at === null) {
           confirm(state);
           confirmed += 1;
-        } else if (answer.kind === "under_floor") {
-          refuse(state, "under_floor", gatewayState?.version ?? null);
-          refused += 1;
-        } else if (answer.held !== null && sameState(answer.held, state)) {
-          // The gateway got it already: its answer was lost.
-          confirm(state);
-          confirmed += 1;
-        } else {
-          refuse(state, "needs_restart", answer.held?.version ?? null);
-          refused += 1;
         }
+        continue;
       }
-      return { sent, confirmed, refused };
-    },
+      if (gatewayState !== undefined && gatewayState.version >= state.version) {
+        refuse(state, "needs_restart", gatewayState.version);
+        refused += 1;
+        continue;
+      }
+      if (row.refusal === "under_floor") continue;
+      unconfirm(state);
+      sent += 1;
+      const answer = await gateway.sendClientState(state);
+      if (answer.kind === "accepted") {
+        confirm(state);
+        confirmed += 1;
+      } else if (answer.kind === "under_floor") {
+        refuse(state, "under_floor", gatewayState?.version ?? null);
+        refused += 1;
+      } else if (answer.held !== null && sameState(answer.held, state)) {
+        // The gateway got it already: its answer was lost.
+        confirm(state);
+        confirmed += 1;
+      } else {
+        refuse(state, "needs_restart", answer.held?.version ?? null);
+        refused += 1;
+      }
+    }
+    return { sent, confirmed, refused };
+  }
+
+  return {
+    sync: () => oneAtATime(sync),
 
     status(clientId) {
       const content = contentOf(clientId);
@@ -264,9 +274,10 @@ export function createClientStates(dependencies: {
       return { kind: "pending", version: row.version };
     },
 
-    async restartAboveGateway() {
-      const held = await gateway.clientStates();
-      return { restarted: restart.immediate(held) };
-    },
+    restartAboveGateway: () =>
+      oneAtATime(async () => {
+        const held = await gateway.clientStates();
+        return { restarted: restart.immediate(held) };
+      }),
   };
 }

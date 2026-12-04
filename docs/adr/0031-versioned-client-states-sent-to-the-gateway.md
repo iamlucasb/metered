@@ -57,7 +57,9 @@ and two changes may share a second.
   balances (runbook, "Resynchronising the client states"), the operator
   restarts every client's version one above the gateway's, after a passkey
   check younger than 15 minutes; the restart is in the audit log, and the
-  next sync sends every state again.
+  next sync sends every state again. No sync runs during a restart: a send
+  accepted between reading the gateway's versions and restarting above them
+  would leave the restart behind.
 
 ## Considered options
 

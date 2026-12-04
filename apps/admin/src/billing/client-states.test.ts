@@ -37,6 +37,8 @@ let gateway: FakeGateway;
 let clients: Clients;
 let ledger: Ledger;
 let states: ClientStates;
+/** While set, the next read of the gateway's states answers only once it resolves. */
+let heldStatesGate: Promise<void> | null;
 
 /** The state the admin should send for client 1, at `version`. */
 function expected(
@@ -84,6 +86,7 @@ beforeEach(() => {
     now: () => NOW,
   });
   grant("INV-2030-0001", 10_000);
+  heldStatesGate = null;
   states = createClientStates({
     db,
     clients,
@@ -91,7 +94,14 @@ beforeEach(() => {
     gateway: createGatewayClient({
       baseUrl: "http://gateway.example:8081",
       signer: readRequestSigner(keys.privateKey),
-      fetch: gateway.fetch,
+      // The answer is what the gateway held when asked, however late.
+      fetch: async (request) => {
+        const answer = await gateway.fetch(request);
+        const gate = request.method === "GET" ? heldStatesGate : null;
+        heldStatesGate = null;
+        if (gate !== null) await gate;
+        return answer;
+      },
     }),
     auditLog,
     now: () => NOW,
@@ -196,6 +206,33 @@ describe("client states", () => {
     expect(await states.sync()).toEqual({ sent: 1, confirmed: 1, refused: 0 });
     expect(gateway.clientStates).toEqual([
       expected(8, { balanceHundredths: 10_500 }),
+    ]);
+  });
+
+  it("lets no sync run while it restarts, so the restart never starts from versions the gateway left behind", async () => {
+    await states.sync();
+    let answer = () => {};
+    heldStatesGate = new Promise((resolve) => {
+      answer = resolve;
+    });
+    // The operator restarts; the gateway's answer is slow to come back.
+    const restarting = states.restartAboveGateway();
+    const settled = (run: Promise<unknown>) =>
+      Promise.race([run, Bun.sleep(20)]);
+    grant("INV-2030-0002", 500);
+    const first = states.sync();
+    await settled(first);
+    grant("INV-2030-0003", 500);
+    const second = states.sync();
+    await settled(second);
+    answer();
+    await restarting;
+    await first;
+    await second;
+    await states.sync();
+    expect(states.status(1)).toEqual({ kind: "confirmed", version: 3 });
+    expect(gateway.clientStates).toEqual([
+      expected(3, { balanceHundredths: 11_000 }),
     ]);
   });
 
