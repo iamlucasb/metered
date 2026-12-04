@@ -624,18 +624,19 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   });
   app.all("*", () => {
     const requestId = newRequestId();
-    log({
-      level: "warn",
-      msg: "request refused",
-      status: 404,
-      reason: "unknown_route",
-      requestId,
-    });
-    return meteredError(
+    const response = meteredError(
       "unknown_route",
       "No such route on the gateway.",
       requestId,
     );
+    log({
+      level: "warn",
+      msg: "request refused",
+      status: response.status,
+      reason: "unknown_route",
+      requestId,
+    });
+    return response;
   });
   return app;
 }

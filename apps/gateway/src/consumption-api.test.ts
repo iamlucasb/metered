@@ -244,6 +244,7 @@ describe("consumption reports", () => {
       "invalid_consumption_report",
     );
     expect(JSON.stringify(body)).not.toContain("learner");
+    expect(JSON.stringify(gateway.logs)).not.toContain("learner");
     expect(
       gateway.store.consumptionReports({ after: 0, limit: 10 }).reports,
     ).toEqual([]);

@@ -1018,6 +1018,16 @@ describe("requests that would hide the usage or be billed apart", () => {
     );
   });
 
+  it("refuses a body that is not a JSON object", async () => {
+    await expectRefused(
+      await gateway.post("/openai/responses", {
+        headers: REFS,
+        body: "[]",
+      }),
+      "unsupported_body",
+    );
+  });
+
   it("refuses a field mask header, which strips the usage from the response", async () => {
     await expectRefused(
       await gateway.post(gemini, {
