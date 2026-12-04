@@ -1,4 +1,5 @@
 import type { GatewayClient } from "../gateway-client";
+import type { ClientStateSyncOutcome, ClientStates } from "./client-states";
 import type { Ledger } from "./ledger";
 
 export type SyncOutcome = {
@@ -16,14 +17,17 @@ export type SyncOutcome = {
   readonly conflicts: number;
   /** The gateway already held newer balances (another run won the race). */
   readonly staleBalances: boolean;
+  /** The clients' states, sent once the debits are in the balances. */
+  readonly clientStates: ClientStateSyncOutcome;
 };
 
 /**
  * The link between the gateway's consumption reports and the admin's ledger
  * (ADR 0019): the admin pulls the new reports through the gateway's internal
  * API, debits them, then sends back each debit and every app's balance, which
- * the gateway serves to the apps. The gateway never calls the admin. A run
- * asked for during another one runs once after it.
+ * the gateway serves to the apps, and the clients' states (ADR 0030). The
+ * gateway never calls the admin. A run asked for during another one runs
+ * once after it.
  */
 export type LedgerSync = {
   run(): Promise<SyncOutcome>;
@@ -43,11 +47,12 @@ export function createLedgerSync(dependencies: {
     | "markDebitsPushed"
     | "appBalances"
   >;
+  readonly clientStates: Pick<ClientStates, "sync">;
   /** Debits sent per request; the gateway takes at most 1000. */
   readonly debitBatchSize?: number;
   readonly now?: () => number;
 }): LedgerSync {
-  const { gateway, ledger } = dependencies;
+  const { gateway, ledger, clientStates } = dependencies;
   const now = dependencies.now ?? Date.now;
   const debitBatchSize = dependencies.debitBatchSize ?? 500;
 
@@ -84,6 +89,7 @@ export function createLedgerSync(dependencies: {
       refusedDebits,
       conflicts,
       staleBalances: balances === "stale",
+      clientStates: await clientStates.sync(),
     };
   }
 

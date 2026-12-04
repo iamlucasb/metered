@@ -154,6 +154,37 @@ describe("gateway client: consumption and signing keys", () => {
     expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
   });
 
+  it("sends client states, and reads why the gateway refuses one", async () => {
+    const state = {
+      clientId: 1,
+      version: 2,
+      balanceHundredths: 10_000,
+      thresholdHundredths: 0,
+      rateHundredthsPerMillionUsd: 400_000_000,
+      apps: ["sample-app-prod"],
+    };
+    expect(await client.sendClientState(state)).toEqual({ kind: "accepted" });
+    expect(await client.clientStates()).toEqual([state]);
+    expect(await client.sendClientState({ ...state, version: 1 })).toEqual({
+      kind: "stale",
+      held: state,
+    });
+    expect(
+      await client.sendClientState({ ...state, version: 2 + 1_001 }),
+    ).toEqual({ kind: "too_far", held: state });
+    expect(
+      await client.sendClientState({
+        ...state,
+        version: 3,
+        thresholdHundredths: -5_001,
+      }),
+    ).toEqual({ kind: "under_floor" });
+    gateway.failWith = 503;
+    await expect(client.sendClientState(state)).rejects.toThrow(
+      GatewayUnavailableError,
+    );
+  });
+
   it("registers, lists and revokes an app's signing key", async () => {
     const publicKey = generateRequestSigningKeys().publicKey;
     expect(await client.addAppSigningKey("sample-app-prod", publicKey)).toEqual(

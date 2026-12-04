@@ -4,10 +4,13 @@ import {
   type AppSigningKeyListing,
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
+  type ClientState,
   type ConsumptionDebits,
   type ConsumptionReportPage,
   type CopyUsageList,
   type CreditBalances,
+  clientStateSchema,
+  clientStatesSchema,
   consumptionReportPageSchema,
   copyUsageListSchema,
   INTERNAL_API_PATHS,
@@ -66,6 +69,10 @@ export type GatewayClient = {
   replaceCreditBalances(
     balances: CreditBalances,
   ): Promise<"replaced" | "stale">;
+  /** The state the gateway holds for each client. */
+  clientStates(): Promise<ClientState[]>;
+  /** Sends a client's full state; the gateway keeps it or says why not. */
+  sendClientState(state: ClientState): Promise<ClientStateAnswer>;
   appSigningKeys(): Promise<AppSigningKeyListing[]>;
   /** Null when the gateway refuses the key (not an Ed25519 public key). */
   addAppSigningKey(
@@ -75,6 +82,30 @@ export type GatewayClient = {
   /** False when no active signing key has this id. */
   revokeAppSigningKey(id: number): Promise<boolean>;
 };
+
+/** What the gateway did with a client state (ADR 0030). */
+export type ClientStateAnswer =
+  | { readonly kind: "accepted" }
+  /**
+   * It holds this version or a newer one (`stale`), or one too far below
+   * (`too_far`): `held`, kept as it was.
+   */
+  | {
+      readonly kind: "stale" | "too_far";
+      readonly held: ClientState | null;
+    }
+  /** The threshold is under the gateway's floor. */
+  | { readonly kind: "under_floor" };
+
+const clientStateRefusalSchema = z.union([
+  z.object({
+    error: z.object({
+      type: z.enum(["stale_client_state", "version_step_too_large"]),
+    }),
+    held: clientStateSchema.nullable(),
+  }),
+  z.object({ error: z.object({ type: z.literal("threshold_under_floor") }) }),
+]);
 
 const recordedSchema = z.object({
   recorded: z.number().int(),
@@ -264,6 +295,37 @@ export function createGatewayClient(options: {
         throw new GatewayUnavailableError(`status ${response.status}`);
       }
       return "replaced";
+    },
+    async clientStates() {
+      return read(
+        await call("GET", INTERNAL_API_PATHS.clientStates),
+        clientStatesSchema,
+      );
+    },
+    async sendClientState(state) {
+      const response = await call(
+        "POST",
+        INTERNAL_API_PATHS.clientStates,
+        state,
+      );
+      if (response.status !== 409 && response.status !== 422) {
+        await read(response, z.unknown());
+        return { kind: "accepted" };
+      }
+      const refusal = clientStateRefusalSchema.safeParse(
+        await response.json().catch(() => null),
+      );
+      if (!refusal.success) {
+        throw new GatewayUnavailableError("unexpected answer");
+      }
+      if (!("held" in refusal.data)) return { kind: "under_floor" };
+      return {
+        kind:
+          refusal.data.error.type === "stale_client_state"
+            ? "stale"
+            : "too_far",
+        held: refusal.data.held,
+      };
     },
     async appSigningKeys() {
       return read(

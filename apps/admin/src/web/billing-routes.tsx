@@ -6,6 +6,7 @@ import type { Child } from "hono/jsx";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import { projectBalance } from "../billing/balance-projection";
+import type { ClientStates } from "../billing/client-states";
 import type { ClientInput, ClientRecord, Clients } from "../billing/clients";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
@@ -38,6 +39,10 @@ export type Billing = {
   readonly clients: Clients;
   readonly ledger: Ledger;
   readonly reminders: Reminders;
+  /** The clients' states on the gateway, and the restart above its versions. */
+  readonly clientStates: Pick<ClientStates, "status" | "restartAboveGateway">;
+  /** The lowest blocking threshold a client may be given, in hundredths. */
+  readonly thresholdFloorHundredths: number;
   /** Asks for a sync with the gateway soon, after a change of balances. */
   readonly syncSoon: () => void;
 };
@@ -66,7 +71,19 @@ const NOTICES: Record<string, Notice> = {
   "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
   "invalid-client": {
     kind: "error",
-    text: "Vérifiez le nom, le mail et le seuil (un nombre de crédits positif, deux décimales au plus).",
+    text: "Vérifiez le nom, le mail et les seuils (en crédits, deux décimales au plus ; le seuil d'alerte positif).",
+  },
+  "threshold-under-floor": {
+    kind: "error",
+    text: "Le seuil de blocage est sous le plancher configuré (THRESHOLD_FLOOR_CREDITS) : la passerelle le refuserait.",
+  },
+  "gateway-unreachable": {
+    kind: "error",
+    text: "La passerelle ne répond pas : rien n'a changé. Réessayez.",
+  },
+  "client-states-restarted": {
+    kind: "success",
+    text: "Versions reprises au-dessus de celles de la passerelle : les états des clients lui sont renvoyés.",
   },
   "app-attached": { kind: "success", text: "App rattachée." },
   "app-detached": { kind: "success", text: "App détachée." },
@@ -206,6 +223,7 @@ const clientFormSchema = z.object({
   name: text(120).pipe(z.string().min(1)),
   billingEmail: text(254).pipe(z.email()),
   lowBalanceThreshold: decimal(2).pipe(z.number().nonnegative()),
+  blockingThreshold: decimal(2),
   notes: text(1000),
   active: z
     .unknown()
@@ -240,7 +258,27 @@ export function addBillingRoutes(
   tools: BillingRouteTools,
 ): void {
   const { billing, gateway, auditLog, operatorSettings } = dependencies;
-  const { clients, ledger, reminders } = billing;
+  const { clients, ledger, reminders, clientStates } = billing;
+
+  /** The client form as a client, or the notice that refuses it. */
+  function clientInputOf(
+    fields: Record<string, unknown>,
+    active: (typed: boolean) => boolean,
+  ): ClientInput | "error=invalid-client" | "error=threshold-under-floor" {
+    const parsed = clientFormSchema.safeParse(fields);
+    if (!parsed.success) return "error=invalid-client";
+    if (parsed.data.blockingThreshold < billing.thresholdFloorHundredths) {
+      return "error=threshold-under-floor";
+    }
+    return {
+      name: parsed.data.name,
+      billingEmail: parsed.data.billingEmail,
+      notes: parsed.data.notes,
+      lowBalanceThresholdHundredths: parsed.data.lowBalanceThreshold,
+      blockingThresholdHundredths: parsed.data.blockingThreshold,
+      active: active(parsed.data.active),
+    };
+  }
 
   /** The month of the query, or this month. */
   const monthParam = (c: Context) => {
@@ -377,6 +415,7 @@ export function addBillingRoutes(
         currentMonth={current}
         waiting={ledger.waitingReports()}
         usageMissing={usage === null}
+        thresholdFloorHundredths={billing.thresholdFloorHundredths}
         notice={noticeOf(c)}
       />,
     );
@@ -385,17 +424,10 @@ export function addBillingRoutes(
   routes.post("/clients", async (c) => {
     const redirect = tools.recentCheckRedirect(c, "/clients");
     if (redirect !== null) return redirect;
-    const parsed = clientFormSchema.safeParse(await form(c));
-    if (!parsed.success) {
-      return c.redirect("/clients?error=invalid-client", 303);
+    const input = clientInputOf(await form(c), () => true);
+    if (typeof input === "string") {
+      return c.redirect(`/clients?${input}`, 303);
     }
-    const input: ClientInput = {
-      name: parsed.data.name,
-      billingEmail: parsed.data.billingEmail,
-      notes: parsed.data.notes,
-      lowBalanceThresholdHundredths: parsed.data.lowBalanceThreshold,
-      active: true,
-    };
     const created = clients.create(input);
     if (created.kind === "name_taken") {
       return c.redirect("/clients?error=name-taken", 303);
@@ -467,6 +499,8 @@ export function addBillingRoutes(
         notice={shown.notice ?? noticeOf(c)}
         confirmation={shown.confirmation ?? null}
         priceForm={shown.priceForm ?? null}
+        stateStatus={clientStates.status(client.id)}
+        thresholdFloorHundredths={billing.thresholdFloorHundredths}
       />,
       shown.status ?? 200,
     );
@@ -479,15 +513,9 @@ export function addBillingRoutes(
   });
 
   clientChange("/clients/:id", (_c, clientId, fields) => {
-    const parsed = clientFormSchema.safeParse(fields);
-    if (!parsed.success) return "error=invalid-client";
-    const outcome = clients.update(clientId, {
-      name: parsed.data.name,
-      billingEmail: parsed.data.billingEmail,
-      notes: parsed.data.notes,
-      lowBalanceThresholdHundredths: parsed.data.lowBalanceThreshold,
-      active: parsed.data.active,
-    });
+    const input = clientInputOf(fields, (typed) => typed);
+    if (typeof input === "string") return input;
+    const outcome = clients.update(clientId, input);
     if (outcome === "name_taken") return "error=name-taken";
     billing.syncSoon();
     return "ok=client-updated";
@@ -836,6 +864,22 @@ export function addBillingRoutes(
     clients.setExchangeRate(parsed.data.rate);
     billing.syncSoon();
     return c.redirect("/settings?ok=rate-set", 303);
+  });
+
+  // After a restore of the admin from a backup (runbook): the operator has
+  // checked the balances, and restarts every client's version above the
+  // gateway's.
+  routes.post("/client-states/restart", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/clients");
+    if (redirect !== null) return redirect;
+    try {
+      await clientStates.restartAboveGateway();
+    } catch (error) {
+      if (!(error instanceof GatewayUnavailableError)) throw error;
+      return c.redirect("/clients?error=gateway-unreachable", 303);
+    }
+    billing.syncSoon();
+    return c.redirect("/clients?ok=client-states-restarted", 303);
   });
 
   routes.post("/settings/operator", async (c) => {

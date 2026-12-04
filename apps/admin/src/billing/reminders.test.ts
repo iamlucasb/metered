@@ -67,6 +67,7 @@ beforeEach(() => {
     billingEmail: "billing@client.example",
     notes: "",
     lowBalanceThresholdHundredths: 1_000,
+    blockingThresholdHundredths: 0,
     active: true,
   });
   clients.setExchangeRate(800_000);

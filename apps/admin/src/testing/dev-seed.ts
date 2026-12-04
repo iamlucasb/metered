@@ -41,6 +41,8 @@ export function seedDevBilling(db: Database, now: number): boolean {
     billingEmail: "facturation@atelier.example",
     notes: "Client fictif du jeu de démonstration.",
     lowBalanceThresholdHundredths: 5_000,
+    // An overdraft of 5 credits, a fictitious one.
+    blockingThresholdHundredths: -500,
     active: true,
   });
   const demo = clients.create({
@@ -48,6 +50,7 @@ export function seedDevBilling(db: Database, now: number): boolean {
     billingEmail: "compta@demo-formation.example",
     notes: "",
     lowBalanceThresholdHundredths: 2_000,
+    blockingThresholdHundredths: 0,
     active: true,
   });
   if (atelier.kind !== "created" || demo.kind !== "created") return false;

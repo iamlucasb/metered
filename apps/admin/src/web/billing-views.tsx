@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 
 import type { BalanceProjection } from "../billing/balance-projection";
+import type { ClientStateStatus } from "../billing/client-states";
 import type {
   ClientPrice,
   ClientRecord,
@@ -180,7 +181,11 @@ function WaitingNotice(props: {
   );
 }
 
-function ClientFields(props: { client?: ClientRecord }) {
+function ClientFields(props: {
+  client?: ClientRecord;
+  /** The lowest blocking threshold allowed, in hundredths. */
+  thresholdFloorHundredths: number;
+}) {
   const client = props.client;
   return (
     <>
@@ -212,6 +217,20 @@ function ClientFields(props: { client?: ClientRecord }) {
           }
         />
       </label>
+      <label>
+        Seuil de blocage (crédits, plancher :{" "}
+        {formatCredits(props.thresholdFloorHundredths)})
+        <input
+          name="blockingThreshold"
+          required
+          inputmode="decimal"
+          value={
+            client === undefined
+              ? "0"
+              : formatCredits(client.blockingThresholdHundredths)
+          }
+        />
+      </label>
       <label class="wide">
         Notes
         <input name="notes" maxlength={1000} value={client?.notes} />
@@ -230,6 +249,8 @@ export function ClientsView(props: {
   waiting: readonly WaitingReports[];
   /** The gateway could not be read: no real cost, no margin. */
   usageMissing: boolean;
+  /** The lowest blocking threshold allowed, in hundredths. */
+  thresholdFloorHundredths: number;
   notice?: Notice | null;
 }) {
   return (
@@ -364,7 +385,9 @@ export function ClientsView(props: {
             needsRecentCheck
             class="inline"
           >
-            <ClientFields />
+            <ClientFields
+              thresholdFloorHundredths={props.thresholdFloorHundredths}
+            />
             <button type="submit">Créer le client</button>
           </ActionForm>
         </div>
@@ -658,6 +681,72 @@ function CancelInvoiceForm(props: {
   );
 }
 
+/**
+ * Where the client's state stands on the gateway: a change is applied only
+ * once the gateway confirmed its version (ADR 0030).
+ */
+function ClientStatePanel(props: {
+  status: ClientStateStatus;
+  csrfToken: string;
+}) {
+  const { status } = props;
+  switch (status.kind) {
+    case "confirmed":
+      return (
+        <p class="hint" role="status">
+          À jour sur la passerelle (version {status.version}).
+        </p>
+      );
+    case "pending":
+      return (
+        <div class="notice notice-warn" role="status">
+          <strong>En attente de la passerelle.</strong> La dernière modification
+          ne s'applique qu'une fois sa version confirmée par la passerelle ;
+          l'admin la renvoie à chaque synchronisation (toutes les 30 secondes).
+        </div>
+      );
+    case "unpriced":
+      return (
+        <div class="notice notice-warn" role="status">
+          <strong>Aucun état envoyé à la passerelle.</strong> Fixez le tarif du
+          client et le taux de change : sans eux, la passerelle ne connaît ni
+          son solde ni son seuil.
+        </div>
+      );
+    case "under_floor":
+      return (
+        <div class="notice notice-error" role="status">
+          <strong>La passerelle refuse la version {status.version}</strong> : le
+          seuil de blocage est sous son plancher. Corrigez le seuil dans les
+          coordonnées.
+        </div>
+      );
+    case "needs_restart":
+      return (
+        <div class="notice notice-error" role="status">
+          <strong>
+            La passerelle détient la version {status.gatewayVersion ?? "—"}
+          </strong>
+          , que l'admin ne peut pas suivre (version {status.version} ici) : un
+          admin ou une passerelle restauré d'une sauvegarde ? Rien n'est envoyé
+          tant que vous n'avez pas vérifié les soldes (runbook, « Resynchroniser
+          les états des clients ») puis repris au-dessus de la passerelle.
+          <ActionForm
+            action="/client-states/restart"
+            csrfToken={props.csrfToken}
+            needsRecentCheck
+            confirm="Reprendre les versions de tous les clients au-dessus de celles de la passerelle ? Les états de l'admin remplaceront ceux qu'elle détient."
+            class="inline"
+          >
+            <button type="submit" class="danger">
+              Reprendre au-dessus de la passerelle
+            </button>
+          </ActionForm>
+        </div>
+      );
+  }
+}
+
 export function ClientView(props: {
   session: PageSession;
   client: ClientRecord;
@@ -683,6 +772,10 @@ export function ClientView(props: {
   confirmation?: Confirmation | null;
   /** A refused tariff, as typed: its form opens with it. */
   priceForm?: PriceFormValues | null;
+  /** Where the client's state stands on the gateway (ADR 0030). */
+  stateStatus: ClientStateStatus;
+  /** The lowest blocking threshold allowed, in hundredths. */
+  thresholdFloorHundredths: number;
 }) {
   const { client, session } = props;
   const base = `/clients/${client.id}`;
@@ -715,6 +808,10 @@ export function ClientView(props: {
             <dt>Seuil d'alerte</dt>
             <dd class="num">
               {formatCredits(client.lowBalanceThresholdHundredths)}
+            </dd>
+            <dt>Seuil de blocage</dt>
+            <dd class="num">
+              {formatCredits(client.blockingThresholdHundredths)}
             </dd>
             <dt>Tarif</dt>
             <dd class="num">
@@ -751,6 +848,10 @@ export function ClientView(props: {
         </aside>
 
         <div class="split-main">
+          <ClientStatePanel
+            status={props.stateStatus}
+            csrfToken={session.csrfToken}
+          />
           {props.confirmation != null && (
             <ConfirmationPanel
               confirmation={props.confirmation}
@@ -1257,7 +1358,10 @@ export function ClientView(props: {
                 needsRecentCheck
                 class="inline"
               >
-                <ClientFields client={client} />
+                <ClientFields
+                  client={client}
+                  thresholdFloorHundredths={props.thresholdFloorHundredths}
+                />
                 <label class="checkbox">
                   <input
                     type="checkbox"

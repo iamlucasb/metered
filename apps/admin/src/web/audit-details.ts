@@ -47,6 +47,8 @@ const FIELDS: Readonly<Record<string, [string, Formatter]>> = {
   hundredths: ["crédits", number(formatCredits)],
   creditsHundredths: ["crédits", number(formatCredits)],
   lowBalanceThresholdHundredths: ["seuil d'alerte", number(formatCredits)],
+  blockingThresholdHundredths: ["seuil de blocage", number(formatCredits)],
+  clients: ["clients", number(formatCount)],
   amountCents: ["montant", number(formatCents)],
   costMultipleThousandths: ["multiple", number(formatMultiple)],
   creditPriceMicroEur: ["prix du crédit", number(formatEuros)],

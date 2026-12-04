@@ -2,10 +2,12 @@ import {
   type AppKeyListing,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
+  type ClientState,
   type ConsumptionDebits,
   type ConsumptionReportRecord,
   type CopyUsage,
   type CreditBalances,
+  clientStateSchema,
   consumptionDebitsSchema,
   createSignedRequestVerifier,
   creditBalancesSchema,
@@ -185,6 +187,10 @@ export type FakeGateway = {
   readonly debits: ConsumptionDebits["debits"][];
   /** The last balances the admin sent. */
   balances: CreditBalances | null;
+  /** The client states held, as the gateway keeps them (ADR 0030). */
+  clientStates: ClientState[];
+  /** Every client state the admin sent, kept or not. */
+  readonly sentClientStates: ClientState[];
   /** The most reports a page holds. */
   reportPageSize: number;
   /** Answers every request with this status instead, while set. */
@@ -214,6 +220,8 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     reports: [],
     debits: [],
     balances: null,
+    clientStates: [],
+    sentClientStates: [],
     reportPageSize: 500,
     failWith: null,
     priceLists: [FAKE_PRICE_LIST],
@@ -360,6 +368,44 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     }
     fake.balances = parsed.data;
     return c.json({ apps: parsed.data.balances.length });
+  });
+  app.get(INTERNAL_API_PATHS.clientStates, (c) => c.json(fake.clientStates));
+  app.post(INTERNAL_API_PATHS.clientStates, async (c) => {
+    const parsed = clientStateSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json(
+        { error: { type: "invalid_client_state", message: "" } },
+        400,
+      );
+    }
+    const state = parsed.data;
+    fake.sentClientStates.push(state);
+    // The gateway's defaults: a floor of −50 credits, a step of 1 000.
+    if (state.thresholdHundredths < -5_000) {
+      return c.json(
+        { error: { type: "threshold_under_floor", message: "" } },
+        422,
+      );
+    }
+    const held =
+      fake.clientStates.find((h) => h.clientId === state.clientId) ?? null;
+    if (held !== null && state.version <= held.version) {
+      return c.json(
+        { error: { type: "stale_client_state", message: "" }, held },
+        409,
+      );
+    }
+    if (state.version - (held?.version ?? 0) > 1_000) {
+      return c.json(
+        { error: { type: "version_step_too_large", message: "" }, held },
+        409,
+      );
+    }
+    fake.clientStates = [
+      ...fake.clientStates.filter((h) => h.clientId !== state.clientId),
+      state,
+    ].sort((a, b) => a.clientId - b.clientId);
+    return c.json({ clientId: state.clientId, version: state.version });
   });
   app.get(INTERNAL_API_PATHS.appSigningKeys, (c) => c.json(fake.signingKeys));
   app.post(INTERNAL_API_PATHS.appSigningKeys, async (c) => {

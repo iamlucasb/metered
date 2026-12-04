@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { debitOf, eurosOfCredits, eurosOfUsd } from "./credit-math";
+import {
+  clientRateOf,
+  debitOf,
+  eurosOfCredits,
+  eurosOfUsd,
+} from "./credit-math";
 
 // Fictitious rates and prices: 0.80 EUR per USD, a multiple of 2.5, a credit
 // at 0.50 EUR.
@@ -63,5 +68,30 @@ describe("eurosOfCredits", () => {
     expect(eurosOfCredits(500, 500_000)).toBe(2_500_000);
     expect(eurosOfCredits(-150, 1_000_000)).toBe(-1_500_000);
     expect(eurosOfCredits(1, 333_333)).toBe(3_333);
+  });
+});
+
+describe("clientRateOf", () => {
+  it("gives the hundredths of a credit a million dollars of real cost is worth", () => {
+    // 1 USD → 0.80 EUR × 2.5 = 2.00 EUR ÷ 0.50 EUR = 4 credits = 400 hundredths.
+    expect(clientRateOf(PRICING)).toBe(400_000_000);
+  });
+
+  it("keeps six decimals of a hundredth a dollar, half up, and never 0", () => {
+    // 1 USD → 0.923456 EUR × 1.234 ÷ 7.00 EUR = 0.1627921… credit.
+    expect(
+      clientRateOf({
+        microEurPerUsd: 923_456,
+        costMultipleThousandths: 1_234,
+        creditPriceMicroEur: 7_000_000,
+      }),
+    ).toBe(16_279_210);
+    expect(
+      clientRateOf({
+        microEurPerUsd: 1,
+        costMultipleThousandths: 1,
+        creditPriceMicroEur: 1_000_000_000_000,
+      }),
+    ).toBe(1);
   });
 });

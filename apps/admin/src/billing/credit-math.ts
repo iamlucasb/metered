@@ -42,6 +42,22 @@ export function debitOf(costMicroUsd: number, pricing: DebitPricing): number {
   return Number(roundHalfUp(numerator, denominator));
 }
 
+/**
+ * The client rate the gateway turns real costs into credits with
+ * (ADR 0030): hundredths of a credit for a million dollars, the same
+ * rate × multiple ÷ credit price as {@link debitOf}, half up, at least 1.
+ */
+export function clientRateOf(pricing: DebitPricing): number {
+  // rate (µ€ / 10⁶) × multiple (/ 10³) ÷ price (µ€ / 10⁶) × 100 hundredths
+  // × 10⁶ dollars = rate × multiple × 10⁵ / price.
+  const numerator =
+    BigInt(pricing.microEurPerUsd) *
+    BigInt(pricing.costMultipleThousandths) *
+    100_000n;
+  const rate = roundHalfUp(numerator, BigInt(pricing.creditPriceMicroEur));
+  return Number(rate > 0n ? rate : 1n);
+}
+
 /** Micro-dollars in micro-euros at a rate, half up. */
 export function eurosOfUsd(
   costMicroUsd: number,
