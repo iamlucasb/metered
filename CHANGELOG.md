@@ -16,7 +16,22 @@ contracts: read the upgrade notes of each version
   (`409`), and so is a version too far ahead (`MAX_CLIENT_STATE_VERSION_STEP`,
   1 000 by default) or a threshold under the floor
   (`THRESHOLD_FLOOR_CREDITS`, −50 by default), each refusal logged
-  (ADR 0031). Nothing is refused on it yet.
+  (ADR 0031).
+- Computes each client's live balance before each call: its last state
+  less the cost of its apps' calls ended since, at its client rate, a call
+  without a cost at its key's reserved cost. Strictly under the client's
+  blocking threshold, every new call of its apps is refused with
+  `402 credits_exhausted`, `internal` calls included; calls in flight
+  finish. Without a state of the app's client, `503 balance_unknown`; an
+  app attached to no client, `403 app_not_attached` (ADR 0032).
+- Every relayed response carries the live balance in `X-Metered-Balance`,
+  `X-Metered-Threshold`, `X-Metered-Version` and `X-Metered-As-Of`, its
+  body unchanged; `GET /v1/balance` answers the same, with `blocked`.
+- Upgrading: an app's calls are refused until the admin has sent its
+  client's state. Before upgrading, give each client a price and attach
+  its apps; deploy the gateway and the admin together, then check that
+  each client's page says « À jour sur la passerelle » (runbook,
+  "Upgrading").
 
 ### Admin
 
@@ -38,6 +53,8 @@ contracts: read the upgrade notes of each version
   `app_not_attached` included, and the threshold, version and blocked
   state of `/v1/balance`; the gateway does not send the new ones yet.
 - The client state the admin sends the gateway, versioned (ADR 0031).
+- 0.3.0, not published yet: `/v1/balance` always holds its threshold,
+  version and blocked state.
 
 ## [0.1.0] - 2026-11-29
 

@@ -547,6 +547,13 @@ A version that changes the signed requests (ADR 0026) needs the gateway and
 the admin deployed together, and the consuming apps' signer updated before
 they report to the new gateway.
 
+From a gateway that does not refuse calls on the live balance (0.1.0) to
+one that does (ADR 0032): the gateway refuses every app whose client has
+no state yet (`503 balance_unknown`). Before upgrading, give each client a
+price and attach its apps in the admin. Deploy the gateway and the admin
+together: the admin sends the states at its first sync, within 30 seconds;
+check that each client's page says « À jour sur la passerelle ».
+
 ## Releasing
 
 Only version tags publish images (ADR 0027). Once, in the repository's
@@ -675,7 +682,8 @@ references.
    `gateway.env`). On its page, set its price (multiple of real
    cost, credit price) and attach its apps: a report of an app with no
    client, or with no price or rate in force at its time, waits and is
-   shown at the top of the page.
+   shown at the top of the page. An app's AI calls are refused until its
+   client's state, with its price, reaches the gateway.
 4. **The app's signing key.** The consuming app makes an Ed25519 key pair
    and keeps the private half; in « Clés d'app », « Clés de signature des
    apps », register its public half under the app's name. Then the app
@@ -710,6 +718,17 @@ client's page: either the blocking threshold is under the gateway's floor
 gateway holds versions the admin cannot follow (resynchronise, below). The
 gateway logs each refusal (`client state refused`, with the versions and
 a reason).
+
+**Refused calls**
+([ADR 0032](adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
+The gateway refuses every new AI call of a client's apps once its live
+balance (its last state, less the cost of its apps' calls since) is under
+its blocking threshold: `call refused` with `credits_exhausted` in the
+gateway's logs, `402` to the app. To let them through again, record an
+invoice, an adjustment or a lower threshold, and wait for « À jour sur la
+passerelle ». `balance_unknown` (`503`): no state of the app's client has
+reached the gateway yet (no price, no exchange rate, or the admin has not
+synced). `app_not_attached` (`403`): attach the app to its client.
 
 Copies « au coût incomplet » on a client's page: some of their calls used
 a model missing from the price list. Add the model to the price list (the

@@ -247,8 +247,8 @@ The balance under which the client and the operator are alerted.
 _Avoid_: Limit, floor, blocking threshold
 
 **Blocking threshold**:
-The balance under which the gateway refuses every new call of a client's
-apps; it may be negative, an overdraft.
+The live balance under which, strictly, the gateway refuses every new call
+of a client's apps; it may be negative, an overdraft.
 _Avoid_: Credit limit, low-balance threshold (that is the alert)
 
 **Threshold floor**:
@@ -266,6 +266,18 @@ What the admin tells the gateway about a client: its balance, blocking
 threshold, client rate and apps, under a version that goes up at each
 change.
 _Avoid_: Snapshot, balance update, delta
+
+**Live balance**:
+A client's balance as the gateway counts it before each call: its last
+client state less the cost of its apps' calls ended since, in credits at
+its client rate.
+_Avoid_: Real-time balance, current balance, estimated balance
+
+**Balance headers**:
+The `X-Metered-Balance`, `X-Metered-Threshold`, `X-Metered-Version` and
+`X-Metered-As-Of` headers the gateway adds to every relayed response: the
+client's live balance, never in the body.
+_Avoid_: Credit headers, balance metadata
 
 **Pending change**:
 A change of a client whose state the gateway has not confirmed yet; it
