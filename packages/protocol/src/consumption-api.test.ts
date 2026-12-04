@@ -41,22 +41,26 @@ const balance = {
   lowBalanceThresholdHundredths: 5000,
   asOf: "2030-01-15T10:30:00.000Z",
   pendingReports: 1,
+  thresholdHundredths: -500,
+  version: 41,
+  blocked: false,
 };
 
 describe("credit balance", () => {
-  it("reads the balance of a gateway that does not enforce thresholds yet", () => {
+  it("reads the live balance, the threshold, the client state's version and whether the app is blocked", () => {
     expect(creditBalanceSchema.parse(balance)).toEqual(balance);
-  });
-
-  it("reads the threshold, the client state's version and whether the app is blocked", () => {
     const blocked = {
       ...balance,
       balanceHundredths: -510,
-      thresholdHundredths: -500,
       version: 42,
       blocked: true,
     };
     expect(creditBalanceSchema.parse(blocked)).toEqual(blocked);
+  });
+
+  it("refuses the balance of a gateway that does not refuse calls on it", () => {
+    const { thresholdHundredths, version, blocked, ...older } = balance;
+    expect(creditBalanceSchema.safeParse(older).success).toBe(false);
   });
 
   it("refuses a decimal amount, a negative version or anything else", () => {

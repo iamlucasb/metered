@@ -8,7 +8,8 @@ here changes the AI calls themselves (see
 [ADR 0012](adr/0012-usage-ref-format.md),
 [ADR 0018](adr/0018-credits-priced-from-real-cost.md),
 [ADR 0019](adr/0019-consumption-reported-to-the-gateway.md),
-[ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md).
+[ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md),
+[ADR 0032](adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md).
 
 The schemas and the signer are in `packages/protocol` (Apache-2.0),
 published as `@iamlucasb/metered-protocol` on GitHub Packages
@@ -128,11 +129,69 @@ Idempotency-Key: <copyRef>
 
 ## 5. Read the balance
 
+The gateway is the authority on credits (ADR 0032): before each AI call it
+computes the client's **live balance**, the last state the admin sent it
+less the cost of the client's calls ended since, and refuses the call when
+that balance is **strictly under the client's blocking threshold**.
+
+### On every AI call
+
+Every response the gateway relays from a provider, an error included,
+carries the live balance in headers; the body is the provider's, unchanged:
+
+```
+X-Metered-Balance: 12345
+X-Metered-Threshold: -500
+X-Metered-Version: 42
+X-Metered-As-Of: 2030-01-15T10:30:00.000Z
+```
+
+The balance and threshold are hundredths of a credit; the version is the
+client state's the balance starts from, received by the gateway at
+`As-Of`. The balance is counted as the response starts: the call answered
+is not deducted yet. `readBalanceHeaders` of the package reads them.
+
+A new call is refused, before it reaches the provider, with a metered error
+(`X-Metered-Error`):
+
+- **`402 credits_exhausted`**: the live balance is under the threshold. The
+  body holds the numbers:
+
+  ```json
+  {
+    "error": {
+      "type": "credits_exhausted",
+      "message": "The client's credits are under its threshold.",
+      "balanceHundredths": -510,
+      "thresholdHundredths": -500,
+      "version": 42
+    }
+  }
+  ```
+
+  Every new call of the client's apps is refused, `internal` calls
+  included, whether or not the copy made calls before: stop starting
+  copies, show the balance, and resume a stopped copy later at its step,
+  with the same attempt ref. Calls already in flight finish normally, so a
+  client may end under its threshold by the cost of its calls in flight.
+  Calls pass again once the operator's grant, adjustment or new threshold
+  reaches the gateway; do not retry in a loop.
+- **`503 balance_unknown`**: the gateway has no state of the app's client
+  yet (the admin has not synced, or the client has no price). Retry later.
+- **`403 app_not_attached`**: the app is attached to no client in the
+  admin. The operator's setting; do not retry.
+
+Consumption reports and the reads of the balance and statement are never
+refused for credits: report the copies that finished.
+
+### When the app makes no calls
+
 ```
 GET /v1/balance
 ```
 
-`200` with:
+`200` with the same live balance as the headers, and whether the app is
+blocked:
 
 ```json
 {
@@ -140,25 +199,27 @@ GET /v1/balance
   "balanceHundredths": 12345,
   "lowBalanceThresholdHundredths": 5000,
   "asOf": "2030-01-15T10:30:00.000Z",
-  "pendingReports": 1
+  "pendingReports": 1,
+  "thresholdHundredths": -500,
+  "version": 42,
+  "blocked": false
 }
 ```
 
 - Amounts are integer **hundredths of a credit** (12345 = 123,45 credits);
-  the balance may be negative.
-- It is the client's balance as the admin last computed it (`asOf`,
-  normally under a minute old). Copies reported since are not deducted yet:
-  `pendingReports` counts them.
-- **`503 balance_unknown`** until the admin has sent a first balance for the
-  app (the app is not attached to a client yet, or the admin has not
-  synced).
-- **Keep the last answer** as the app's local copy, with its `asOf`, and
-  use it when the gateway does not answer.
-- **Blocking stays in the app.** metered never refuses a call or a report
-  for a low balance; the app decides its own blocking threshold (refusing
-  new copies below it), shows its own banner, and may deduct its own pending
-  copies from the cached balance. Low-balance and zero-balance mails go to
-  the client from metered (ADR 0021): the app does not send its own.
+  the balance and the threshold may be negative.
+- `blocked` is true when `balanceHundredths` is under
+  `thresholdHundredths`: the app's AI calls get `402`.
+- `asOf` is when the gateway received the client state the balance starts
+  from (normally under a minute after the admin's last change);
+  `pendingReports` counts the copies reported and not debited yet.
+- `lowBalanceThresholdHundredths` is the alert threshold: low-balance and
+  zero-balance mails go to the client from metered (ADR 0021); the app does
+  not send its own.
+- **`503 balance_unknown`** and **`403 app_not_attached`**: as on AI calls.
+- **Keep the last answer**, or the last headers, as the app's local copy,
+  and read it again every minute or so while the app makes no calls. Use it
+  to show the balance and to warn before a copy starts; the gateway decides.
 
 ## 6. Read the statement
 

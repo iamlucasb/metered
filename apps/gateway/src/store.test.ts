@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DEFAULT_APP_KEY_LIMITS } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NO_USAGE } from "./pricing";
-import { openStore } from "./store";
+import { CLIENT_SPEND_SQL, CLIENT_STATE_OF_APP_SQL, openStore } from "./store";
 
 let dir: string;
 
@@ -133,6 +133,121 @@ describe("app key limits", () => {
       store.keySpend(1, Date.parse("2030-01-15T12:00:00.000Z"), 1000),
     ).toEqual({ lastDayMicroUsd: 1300, last30DaysMicroUsd: 1320 });
     store.close();
+  });
+});
+
+describe("a store written before the live balance", () => {
+  it("counts, for a client state it held, only the calls ended after it was received", () => {
+    const path = join(dir, "gateway.sqlite");
+    const old = openStore(path);
+    old.recordUsage(call("2030-01-15T09:00:00.000Z", 1, 1_000_000));
+    old.recordUsage(call("2030-01-15T11:00:00.000Z", 1, 2_000_000));
+    old.close();
+    // The state as a store before the live balance held it.
+    const db = new Database(path, { strict: true });
+    db.run("DROP TABLE client_states");
+    db.run(`CREATE TABLE client_states (
+      client_id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
+      balance_hundredths INTEGER NOT NULL,
+      blocking_threshold_hundredths INTEGER NOT NULL,
+      rate_hundredths_per_million_usd INTEGER NOT NULL,
+      received_at TEXT NOT NULL) STRICT`);
+    db.run(`INSERT INTO client_states VALUES
+      (1, 3, 10000, 0, 2300000000, '2030-01-15T10:00:00.000Z')`);
+    db.run("INSERT INTO client_state_apps VALUES (1, 'sample-app')");
+    db.close();
+
+    const store = openStore(path);
+    expect(store.clientSpend("sample-app")).toEqual({
+      kind: "state",
+      state: {
+        clientId: 1,
+        version: 3,
+        balanceHundredths: 10_000,
+        blockingThresholdHundredths: 0,
+        rateHundredthsPerMillionUsd: 2_300_000_000,
+        apps: ["sample-app"],
+      },
+      receivedAt: "2030-01-15T10:00:00.000Z",
+      spentMicroUsd: 2_000_000,
+    });
+    store.close();
+  });
+});
+
+describe("client spend", () => {
+  const RULES = { thresholdFloorHundredths: -5_000, maxVersionStep: 1_000 };
+  const state = (clientId: number, version: number, apps: string[]) => ({
+    clientId,
+    version,
+    balanceHundredths: 10_000,
+    blockingThresholdHundredths: 0,
+    rateHundredthsPerMillionUsd: 2_300_000_000,
+    apps,
+  });
+
+  it("counts a moving app's calls for the client whose state named it last, not for both, whatever the clock", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.acceptClientState(
+      state(1, 1, ["sample-app", "moving-app"]),
+      RULES,
+      "2030-01-15T10:00:00.000Z",
+    );
+    store.recordUsage({
+      ...call("2030-01-15T10:01:00.000Z", 1, 1_000),
+      app: "moving-app",
+    });
+    // The new client's state comes later, under a clock set back.
+    store.acceptClientState(
+      state(2, 1, ["moving-app"]),
+      RULES,
+      "2030-01-15T09:00:00.000Z",
+    );
+    store.recordUsage({
+      ...call("2030-01-15T10:02:00.000Z", 1, 2_000),
+      app: "moving-app",
+    });
+    expect(store.clientSpend("moving-app")).toMatchObject({
+      state: { clientId: 2 },
+      spentMicroUsd: 2_000,
+    });
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      state: { clientId: 1 },
+      spentMicroUsd: 0,
+    });
+    store.close();
+  });
+});
+
+describe("the live balance's queries", () => {
+  // They run before every call; with the admin's sync interrupted, the calls
+  // since the last state pile up: each step must be an index search.
+  it("search indexes, scanning no table, on a store written before those indexes", () => {
+    const path = join(dir, "gateway.sqlite");
+    openStore(path).close();
+    const old = new Database(path, { strict: true });
+    old.run("DROP INDEX usage_records_by_app");
+    old.run("DROP INDEX IF EXISTS client_state_apps_by_app");
+    old.close();
+    openStore(path).close();
+
+    const db = new Database(path, { strict: true });
+    const plan = (sql: string, ...params: (string | number)[]) =>
+      db
+        .query<{ detail: string }, (string | number)[]>(
+          `EXPLAIN QUERY PLAN ${sql}`,
+        )
+        .all(...params)
+        .map((row) => row.detail);
+    const spend = plan(CLIENT_SPEND_SQL, 1, 0, 1_000_000);
+    expect(spend).toContain(
+      "SEARCH u USING INDEX usage_records_by_app (app=? AND rowid>?)",
+    );
+    const state = plan(CLIENT_STATE_OF_APP_SQL, "sample-app");
+    for (const detail of [...spend, ...state]) {
+      expect(detail).not.toMatch(/^SCAN /);
+    }
+    db.close();
   });
 });
 

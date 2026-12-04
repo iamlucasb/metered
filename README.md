@@ -32,7 +32,9 @@ commit, the operator's own prices win, only the operator's approval
 activates a version, and a daily check alerts on a drift
 ([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)). It holds the clients and their credit ledger: a
 consuming app reports each finished copy to the gateway, the admin debits
-it at the client's price and sends the balance back for the app to read.
+it at the client's price and sends the client's state back; the gateway
+refuses the client's calls once its live balance is under its threshold
+([ADR 0032](docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
 See [`apps/admin/README.md`](apps/admin/README.md), and
 [`docs/consuming-apps.md`](docs/consuming-apps.md) for what a consuming app
 implements.

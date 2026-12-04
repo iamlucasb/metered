@@ -13,7 +13,7 @@ import { usageRefSchema } from "./usage-ref.ts";
 export const CONSUMPTION_API_PATHS = {
   /** POST a {@link ConsumptionReport}, with `Idempotency-Key: <copyRef>`. */
   consumptions: "/v1/consumptions",
-  /** GET: the client's balance as the admin last sent it. */
+  /** GET: the client's live balance, and whether the app is blocked. */
   balance: "/v1/balance",
   /** GET `?month=YYYY-MM`: the copies reported that month and their debits. */
   statement: "/v1/statement",
@@ -52,27 +52,27 @@ export const consumptionReceiptSchema = z.strictObject({
 export type ConsumptionReceipt = z.infer<typeof consumptionReceiptSchema>;
 
 /**
- * The client's balance, as the admin last sent it to the gateway (`asOf`):
- * reports received since are not in it yet (`pendingReports`). The app
- * keeps it as its local copy.
- *
- * `thresholdHundredths`, `version` and `blocked` come with a gateway that
- * refuses an app's calls under its client's threshold; a gateway
- * without it does not send them, and the app decides itself when to block.
+ * The client's live balance, as the gateway computes it before each call:
+ * the last client state the admin sent (`version`, received at `asOf`) less
+ * the cost of the client's calls ended since. The same as the
+ * `X-Metered-*` headers of a relayed response. The app keeps it as its
+ * local copy.
  */
 export const creditBalanceSchema = z.strictObject({
   app: z.string(),
   balanceHundredths: z.number().int(),
+  /** The balance under which the client is alerted by mail. */
   lowBalanceThresholdHundredths: count,
+  /** When the gateway received the client state the balance starts from. */
   asOf: utcTimeSchema,
   /** Reports of this app the admin has not debited yet. */
   pendingReports: count,
   /** The balance under which the client's apps are refused; may be negative. */
-  thresholdHundredths: z.number().int().optional(),
+  thresholdHundredths: z.number().int(),
   /** The version of the client state the balance starts from. */
-  version: count.optional(),
+  version: count,
   /** The balance is under the threshold: the gateway refuses new calls. */
-  blocked: z.boolean().optional(),
+  blocked: z.boolean(),
 });
 export type CreditBalance = z.infer<typeof creditBalanceSchema>;
 

@@ -12,7 +12,7 @@ export const METERED_HEADERS = {
   threshold: "X-Metered-Threshold",
   /** The version of the client state the live balance starts from. */
   version: "X-Metered-Version",
-  /** When the admin sent that client state, UTC. */
+  /** When the gateway received that client state, UTC. */
   asOf: "X-Metered-As-Of",
   /** The error type, on an error metered produces itself, never a provider's. */
   error: "X-Metered-Error",

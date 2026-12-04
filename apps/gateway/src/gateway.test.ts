@@ -5,6 +5,7 @@ import {
   DEFAULT_APP_KEY_LIMITS,
   INTERNAL_USAGE_REF,
   type MeteredErrorType,
+  readBalanceHeaders,
 } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -13,6 +14,7 @@ import {
   fixture,
   PROVIDER_KEYS,
   startGateway,
+  TEST_CLIENT_STATE,
   type TestGateway,
   VERTEX_ACCESS_TOKEN,
 } from "./testing/harness";
@@ -889,6 +891,222 @@ describe("app key limits", () => {
     expect(
       (await gateway.post("/openai/responses", { headers: REFS })).status,
     ).toBe(429);
+  });
+});
+
+describe("credits: the client's live balance", () => {
+  const sse = { "content-type": "text/event-stream; charset=utf-8" };
+
+  /** A call of the test client's app that ended, at its cost. */
+  function ended(costMicroUsd: number | null): void {
+    gateway.store.recordUsage({
+      at: new Date().toISOString(),
+      app: "sample-app",
+      keyId: gateway.store.listAppKeys()[0]?.id ?? 0,
+      copyRef: REFS["X-Copy-Ref"],
+      attemptRef: REFS["X-Attempt-Ref"],
+      provider: "openai",
+      operation: "responses",
+      model: "example-openai-text-model",
+      status: 200,
+      outcome: "completed",
+      durationMs: 900,
+      usage: {
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        units: 0,
+      },
+      usageUnknown: costMicroUsd === null,
+      costMicroUsd,
+      priceListVersion: "test-2030-01-01",
+    });
+  }
+
+  it("refuses every new call of the client's apps with 402 once its live balance is under the threshold, copy or internal", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    gateway.sendClientState({
+      balanceHundredths: 1_000,
+      blockingThresholdHundredths: -500,
+    });
+    // 1 USD at 23 credits a dollar: 2 300 hundredths.
+    ended(1_000_000);
+    const [held] = gateway.store.clientStates();
+    for (const headers of [REFS, {}]) {
+      const response = await gateway.post("/openai/responses", { headers });
+      expect(
+        await expectMeteredError(
+          response,
+          gateway.logs,
+          402,
+          "credits_exhausted",
+        ),
+      ).toEqual({
+        error: {
+          type: "credits_exhausted",
+          message: "The client's credits are under its threshold.",
+          balanceHundredths: -1_300,
+          thresholdHundredths: -500,
+          version: held?.version,
+        },
+      });
+    }
+    expect(gateway.provider.received).toHaveLength(0);
+    expect(gateway.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "call refused",
+        status: 402,
+        reason: "credits_exhausted",
+      }),
+    );
+  });
+
+  it("relays a call while the live balance is at the threshold, not under it", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    gateway.sendClientState({
+      balanceHundredths: 2_300,
+      blockingThresholdHundredths: 0,
+    });
+    ended(1_000_000);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it("refuses a call once an earlier call of unknown usage took the balance under the threshold", async () => {
+    gateway.sendClientState({
+      balanceHundredths: 2_000,
+      blockingThresholdHundredths: 0,
+    });
+    // Counted at the key's reserved cost, 1 USD by default.
+    ended(null);
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    await expectMeteredError(response, gateway.logs, 402, "credits_exhausted");
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("lets a call in flight finish when the balance falls under the threshold, and refuses the next", async () => {
+    const stream = fixture("openai-responses-stream.sse");
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, { size: 64, delayMs: 20, headers: sse });
+    gateway.sendClientState({ balanceHundredths: 1_000 });
+    const inFlight = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(inFlight.status).toBe(200);
+    // Another call of the client ends meanwhile, past its credits.
+    ended(1_000_000);
+    const next = await gateway.post("/openai/responses", { headers: REFS });
+    await expectMeteredError(next, gateway.logs, 402, "credits_exhausted");
+    expect(await bytesOf(inFlight)).toEqual(stream);
+    // The call that ended meanwhile, then the one in flight, metered.
+    await eventually(() => gateway.store.usageRecords().length === 2);
+    expect(gateway.store.usageRecords()[1]).toMatchObject({
+      costMicroUsd: 3526,
+      status: 200,
+      outcome: "completed",
+    });
+  });
+
+  it("refuses with 503 balance_unknown until a state of the app's client arrives", async () => {
+    gateway.stop();
+    gateway = startGateway({ clientState: false });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const unknown = await gateway.post("/openai/responses", { headers: REFS });
+    await expectMeteredError(unknown, gateway.logs, 503, "balance_unknown");
+    expect(gateway.provider.received).toHaveLength(0);
+    gateway.sendClientState();
+    const known = await gateway.post("/openai/responses", { headers: REFS });
+    expect(known.status).toBe(200);
+  });
+
+  it("refuses with 403 app_not_attached an app the admin attaches to no client", async () => {
+    gateway.stop();
+    gateway = startGateway({ clientState: false });
+    gateway.store.replaceCreditBalances({
+      asOf: "2030-01-15T10:30:00.000Z",
+      balances: [
+        {
+          app: "other-app",
+          balanceHundredths: 100,
+          lowBalanceThresholdHundredths: 0,
+        },
+      ],
+    });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    await expectMeteredError(response, gateway.logs, 403, "app_not_attached");
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("puts the live balance in the headers of every relayed response, body unchanged", async () => {
+    gateway.sendClientState({
+      balanceHundredths: 10_000,
+      blockingThresholdHundredths: -500,
+    });
+    const [held] = gateway.store.clientStates();
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const success = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(readBalanceHeaders(success.headers)).toEqual({
+      balanceHundredths: 10_000,
+      thresholdHundredths: -500,
+      version: held?.version,
+      asOf: expect.any(String),
+    });
+    expect(await bytesOf(success)).toEqual(fixture("openai-responses.json"));
+    // The next response deducts the call that ended: 9 470 µ$ at 23
+    // credits a dollar is 21.781 hundredths, rounded up.
+    await recordsOnceWritten();
+    gateway.provider.respond = () =>
+      jsonResponse("openai-error-rate-limit.json", 429);
+    const providerError = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(providerError.status).toBe(429);
+    expectNoMeteredErrorHeaders(providerError);
+    expect(readBalanceHeaders(providerError.headers)).toMatchObject({
+      balanceHundredths: 10_000 - 22,
+    });
+    expect(await bytesOf(providerError)).toEqual(
+      fixture("openai-error-rate-limit.json"),
+    );
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 64,
+        headers: sse,
+      });
+    const streamed = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(readBalanceHeaders(streamed.headers)).not.toBeNull();
+    expect(await bytesOf(streamed)).toEqual(
+      fixture("openai-responses-stream.sse"),
+    );
+  });
+
+  it("never relays a provider's own X-Metered headers", async () => {
+    gateway.provider.respond = () =>
+      new Response(fixture("openai-responses.json"), {
+        headers: {
+          "content-type": "application/json",
+          "x-metered-balance": "999999999",
+          "x-metered-error": "credits_exhausted",
+        },
+      });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+    });
+    expect(response.headers.get("x-metered-balance")).toBe(
+      String(TEST_CLIENT_STATE.balanceHundredths),
+    );
+    expectNoMeteredErrorHeaders(response);
   });
 });
 

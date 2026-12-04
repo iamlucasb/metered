@@ -1,5 +1,6 @@
 import {
   type AppKeyLimits,
+  type MeteredErrorType,
   type Provider,
   readUsageRefs,
 } from "@iamlucasb/metered-protocol";
@@ -11,6 +12,13 @@ import {
   createConsumptionApi,
 } from "./consumption-api";
 import {
+  balanceHeaders,
+  type LiveBalance,
+  liveBalanceOf,
+  NO_LIVE_BALANCE,
+} from "./live-balance";
+import {
+  creditsExhausted,
   meteredError,
   newRequestId,
   type PlainMeteredErrorType,
@@ -39,7 +47,7 @@ export type GatewayDependencies = {
   readonly config: Config;
   readonly store: Pick<
     Store,
-    "appOfKey" | "appKeyLimits" | "keySpend" | "recordUsage"
+    "appOfKey" | "appKeyLimits" | "keySpend" | "recordUsage" | "clientSpend"
   > &
     ConsumptionApiDependencies["store"];
   readonly pricer: Pricer;
@@ -90,11 +98,21 @@ function forwardedRequestHeaders(
   return forwarded;
 }
 
-function relayedResponseHeaders(headers: Headers): Headers {
+/**
+ * The provider's allowed headers, and the client's live balance in the
+ * gateway's own headers (ADR 0032): the body is not touched.
+ */
+function relayedResponseHeaders(
+  headers: Headers,
+  balance: LiveBalance,
+): Headers {
   const relayed = new Headers();
   for (const name of RELAYED_RESPONSE_HEADERS) {
     const value = headers.get(name);
     if (value !== null) relayed.set(name, value);
+  }
+  for (const [name, value] of Object.entries(balanceHeaders(balance))) {
+    relayed.set(name, value);
   }
   return relayed;
 }
@@ -253,17 +271,18 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     timeouts: RequestTimeouts | null,
   ): Promise<Response> {
     const requestId = newRequestId();
-    const refused = (type: PlainMeteredErrorType, message: string) => {
-      const response = meteredError(type, message, requestId);
+    const logged = (response: Response, reason: MeteredErrorType) => {
       log({
         level: "warn",
         msg: "call refused",
         status: response.status,
-        reason: type,
+        reason,
         requestId,
       });
       return response;
     };
+    const refused = (type: PlainMeteredErrorType, message: string) =>
+      logged(meteredError(type, message, requestId), type);
     const owner = store.appOfKey(appKeyOf(request.headers) ?? "");
     if (owner === null) {
       return refused("invalid_app_key", "Missing or invalid app key.");
@@ -298,6 +317,24 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         "This app key may not call this operation.",
       );
     }
+    // Every new call of the client's apps, internal ones included, needs a
+    // live balance not under its threshold; calls in flight finish.
+    const live = liveBalanceOf(store, owner.app);
+    if (live.kind !== "live") {
+      const { type, message } = NO_LIVE_BALANCE[live.kind];
+      return refused(type, message);
+    }
+    if (live.balance.blocked) {
+      return logged(
+        creditsExhausted(live.balance, requestId),
+        "credits_exhausted",
+      );
+    }
+    // The balance as the response starts: calls ended meanwhile deducted.
+    const balanceNow = (): LiveBalance => {
+      const now = liveBalanceOf(store, owner.app);
+      return now.kind === "live" ? now.balance : live.balance;
+    };
     const inFlight = callsInFlight.get(owner.keyId) ?? 0;
     if (inFlight >= config.maxConcurrentCallsPerKey) {
       return refused(
@@ -464,7 +501,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       finish("completed");
       return new Response(null, {
         status: response.status,
-        headers: relayedResponseHeaders(response.headers),
+        headers: relayedResponseHeaders(response.headers, balanceNow()),
       });
     }
     const usageReader = createUsageReader(
@@ -508,7 +545,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     });
     return new Response(relayed, {
       status: response.status,
-      headers: relayedResponseHeaders(response.headers),
+      headers: relayedResponseHeaders(response.headers, balanceNow()),
     });
   }
 
