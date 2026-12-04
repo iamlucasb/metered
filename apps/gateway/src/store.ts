@@ -129,23 +129,25 @@ export type AdminAppBalance = {
 };
 
 /**
- * What the live balance of an app's client starts from (ADR 0032): the
- * client state the gateway holds, and the cost of the client's calls ended
- * since it was received.
+ * A client state the gateway holds and the cost of the client's calls ended
+ * since it was received: what its live balance starts from (ADR 0032).
  */
+export type StateSpend = {
+  readonly kind: "state";
+  readonly state: ClientState;
+  /** When the gateway accepted the state, UTC. */
+  readonly receivedAt: string;
+  /**
+   * The cost of the calls of the client's apps recorded since, in
+   * micro-dollars; a call without a cost counts at its key's reserved
+   * cost, never 0.
+   */
+  readonly spentMicroUsd: number;
+};
+
+/** What the live balance of an app's client starts from, or why there is none. */
 export type ClientSpend =
-  | {
-      readonly kind: "state";
-      readonly state: ClientState;
-      /** When the gateway accepted the state, UTC. */
-      readonly receivedAt: string;
-      /**
-       * The cost of the calls of the client's apps recorded since, in
-       * micro-dollars; a call without a cost counts at its key's reserved
-       * cost, never 0.
-       */
-      readonly spentMicroUsd: number;
-    }
+  | StateSpend
   /**
    * No state names the app, but the admin may yet send one: it attaches the
    * app to a client in its last balances, or it has sent none yet.
@@ -265,6 +267,8 @@ export type Store = {
    * received last is its client's, and its calls count for that one only.
    */
   clientSpend(app: string): ClientSpend;
+  /** What every client's live balance starts from, by client id (ADR 0033). */
+  clientSpends(): StateSpend[];
   /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
   statement(app: string, month: string): Statement;
   close(): void;
@@ -802,6 +806,23 @@ export function openStore(path: string): Store {
   const spentSince = db.query<{ spent: number }, [number, number, number]>(
     CLIENT_SPEND_SQL,
   );
+  const allStatesReceived = db.query<
+    ClientStateRow & { received_at: string; last_usage_id: number },
+    []
+  >("SELECT * FROM client_states ORDER BY client_id");
+  const stateSpendOf = (
+    row: ClientStateRow & { received_at: string; last_usage_id: number },
+  ): StateSpend => ({
+    kind: "state",
+    state: clientStateOf(row),
+    receivedAt: row.received_at,
+    spentMicroUsd:
+      spentSince.get(
+        row.client_id,
+        row.last_usage_id,
+        DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
+      )?.spent ?? 0,
+  });
   const attachedInBalances = db.query<{ app: string }, [string]>(
     "SELECT app FROM credit_balances WHERE app = ?",
   );
@@ -1218,17 +1239,10 @@ export function openStore(path: string): Store {
           balancesAsOf.get() === null || attachedInBalances.get(app) !== null;
         return { kind: attached ? "no_state" : "not_attached" };
       }
-      return {
-        kind: "state",
-        state: clientStateOf(row),
-        receivedAt: row.received_at,
-        spentMicroUsd:
-          spentSince.get(
-            row.client_id,
-            row.last_usage_id,
-            DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
-          )?.spent ?? 0,
-      };
+      return stateSpendOf(row);
+    },
+    clientSpends() {
+      return allStatesReceived.all().map(stateSpendOf);
     },
     statement(app, month) {
       const rows = db

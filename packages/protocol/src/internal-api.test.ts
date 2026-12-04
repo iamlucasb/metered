@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   appKeyLimitsSchema,
   appNameSchema,
+  clientLiveBalancesSchema,
   DEFAULT_APP_KEY_LIMITS,
+  INTERNAL_API_PATHS,
 } from "./internal-api.ts";
 
 describe("app names", () => {
@@ -57,6 +59,32 @@ describe("app key limits", () => {
       { ...DEFAULT_APP_KEY_LIMITS, reservedCostPerCallMicroUsd: 30_000_000 },
     ]) {
       expect(appKeyLimitsSchema.safeParse(wrong).success).toBe(false);
+    }
+  });
+});
+
+describe("client live balances", () => {
+  const live = {
+    clientId: 1,
+    version: 3,
+    balanceHundredths: -120,
+    thresholdHundredths: -500,
+    blocked: false,
+    asOf: "2030-01-15T12:00:00.000Z",
+  };
+
+  it("holds each client's live balance, threshold and blocked state, numbers only", () => {
+    expect(INTERNAL_API_PATHS.clientLiveBalances).toBe(
+      "/v1/client-live-balances",
+    );
+    expect(clientLiveBalancesSchema.parse([live])).toEqual([live]);
+    for (const wrong of [
+      { ...live, balanceHundredths: 1.5 },
+      { ...live, version: 0 },
+      { ...live, asOf: "yesterday" },
+      { ...live, name: "Atelier Exemple" },
+    ]) {
+      expect(clientLiveBalancesSchema.safeParse([wrong]).success).toBe(false);
     }
   });
 });

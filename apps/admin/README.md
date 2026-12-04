@@ -94,8 +94,8 @@ price, rounded once to the hundredth of a credit, half up
 same loop it sends the reminders due: unpaid invoices at 30, 45 and 60
 days
 ([ADR 0021](../../docs/adr/0021-reminders-and-balance-alerts-by-mail.md)),
-and the balance alerts, once the gateway holds a client's state: a balance
-under its low-balance threshold, under its blocking threshold (calls
+and the balance alerts, on the live balance the gateway checks the
+client's calls against: a balance under its low-balance threshold, under its blocking threshold (calls
 refused), and back above it (calls accepted again)
 ([ADR 0033](../../docs/adr/0033-balance-alert-mails-follow-the-blocking-threshold.md)).
 

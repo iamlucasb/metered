@@ -1871,6 +1871,74 @@ async function corrections(
   );
 }
 
+/**
+ * The balance alerts follow the live balance (ADR 0033): calls the app
+ * never reports, as those of a copy the gateway stopped mid-way, take it
+ * under the blocking threshold, and the mail goes though nothing is debited.
+ */
+async function liveBalanceAlerts(j: Omit<Journey, "copies">) {
+  step("Balance alerts on the live balance: threshold reached, restored");
+  const live = (await settledBalance(j)).balanceHundredths ?? 0;
+  // One hundredth under the live balance: one call takes it past.
+  const setThreshold = (hundredths: number) =>
+    j.admin.post(`/clients/${j.clientId}`, {
+      name: "Client fictif",
+      billingEmail: "billing@client.example",
+      lowBalanceThreshold: "100",
+      blockingThreshold: (hundredths / 100).toFixed(2),
+      notes: "",
+      active: "yes",
+    });
+  const raised = await setThreshold(live - 1);
+  check(
+    "a blocking threshold just under the live balance",
+    raised.path.includes("ok=client-updated"),
+    raised.path,
+  );
+  await eventually(
+    async () =>
+      jsonOf<{ thresholdHundredths?: number }>(
+        probeOne(
+          CONTAINERS.client,
+          consumption(
+            j.appKey,
+            j.appSigner,
+            "GET",
+            CONSUMPTION_API_PATHS.balance,
+          ),
+        ),
+      ),
+    (b) => b.thresholdHundredths === live - 1,
+  );
+  const refs = { copyRef: newRef("copy"), attemptRef: newRef("try") };
+  const [spent, refused] = probe(CONTAINERS.client, [
+    aiCall(PATHS.responses, responsesBody(), j.appKey, refs),
+    aiCall(PATHS.responses, responsesBody(), j.appKey, refs),
+  ]);
+  check(
+    "a call past the threshold, never reported, then 402 credits_exhausted",
+    spent?.status === 200 &&
+      refused?.status === 402 &&
+      refused.body.includes("credits_exhausted"),
+    [spent?.status, refused?.status],
+  );
+  check(
+    "the client gets the threshold-reached mail, nothing debited",
+    (await mailTo("billing@client.example", "Seuil de crédits atteint")) !==
+      null,
+  );
+  const lowered = await setThreshold(0);
+  check(
+    "the blocking threshold back to 0",
+    lowered.path.includes("ok=client-updated"),
+    lowered.path,
+  );
+  check(
+    "the client gets the credits-restored mail",
+    (await mailTo("billing@client.example", "Crédits rétablis")) !== null,
+  );
+}
+
 type Mail = { to: string[]; subject: string };
 
 /** The first mail to an address whose subject holds a text, once it came. */
@@ -2723,6 +2791,7 @@ async function main() {
     const debited = await reportsAndDebits(journey);
     await unknownCost(journey);
     await corrections(journey, debited);
+    await liveBalanceAlerts(journey);
     safetyCaps(capped.key);
     await priceList(journey);
     await replays(journey);

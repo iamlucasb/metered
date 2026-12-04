@@ -24,6 +24,9 @@ contracts: read the upgrade notes of each version
   `402 credits_exhausted`, `internal` calls included; calls in flight
   finish. Without a state of the app's client, `503 balance_unknown`; an
   app attached to no client, `403 app_not_attached` (ADR 0032).
+- `GET /v1/client-live-balances` on the internal API: each client's live
+  balance, threshold and blocked state, for the admin's balance alerts
+  (ADR 0033).
 - Every relayed response carries the live balance in `X-Metered-Balance`,
   `X-Metered-Threshold`, `X-Metered-Version` and `X-Metered-As-Of`, its
   body unchanged; `GET /v1/balance` answers the same, with `blocked`.
@@ -41,11 +44,11 @@ contracts: read the upgrade notes of each version
   that goes up at each change; a change shows as pending until the gateway
   confirmed it. After a restore, « Reprendre au-dessus de la passerelle »
   restarts the versions above the gateway's (runbook, ADR 0031).
-- Balance alerts follow the blocking threshold, on the state the gateway
-  holds: a low balance, a threshold reached (calls refused) and credits
-  restored (calls accepted again), once per crossing; the first level of
-  each client is recorded without a mail. No alert goes at zero any more
-  (ADR 0033).
+- Balance alerts follow the blocking threshold, on the live balance the
+  gateway checks calls against: a low balance, a threshold reached (calls
+  refused, debited or not) and credits restored (calls accepted again),
+  once per crossing; the first level of each client is recorded without a
+  mail. No alert goes at zero any more (ADR 0033).
 
 ### Protocol
 
@@ -58,8 +61,10 @@ contracts: read the upgrade notes of each version
   `app_not_attached` included, and the threshold, version and blocked
   state of `/v1/balance`; the gateway does not send the new ones yet.
 - The client state the admin sends the gateway, versioned (ADR 0031).
-- 0.3.0, not published yet: `/v1/balance` always holds its threshold,
-  version and blocked state.
+- 0.3.0, published: `/v1/balance` always holds its threshold, version and
+  blocked state.
+- 0.4.0, not published yet: each client's live balance on the internal API
+  (`clientLiveBalancesSchema`), for the admin.
 
 ## [0.1.0] - 2026-11-29
 

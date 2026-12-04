@@ -20,7 +20,7 @@ export type SyncOutcome = {
   readonly staleBalances: boolean;
   /** The clients' states, sent once the debits are in the balances. */
   readonly clientStates: ClientStateSyncOutcome;
-  /** Balance alerts queued on the states the gateway now holds (ADR 0033). */
+  /** Balance alerts queued on the gateway's live balances (ADR 0033). */
   readonly balanceAlerts: number;
 };
 
@@ -29,7 +29,8 @@ export type SyncOutcome = {
  * (ADR 0019): the admin pulls the new reports through the gateway's internal
  * API, debits them, then sends back each debit and every app's balance, which
  * the gateway serves to the apps, and the clients' states (ADR 0031); the
- * states the gateway then holds raise the balance alerts (ADR 0033). The
+ * live balances the gateway then counts on the states it confirmed raise
+ * the balance alerts (ADR 0033). The
  * gateway never calls the admin. A run asked for during another one runs
  * once after it.
  */
@@ -40,7 +41,10 @@ export type LedgerSync = {
 export function createLedgerSync(dependencies: {
   readonly gateway: Pick<
     GatewayClient,
-    "consumptionReports" | "recordConsumptionDebits" | "replaceCreditBalances"
+    | "consumptionReports"
+    | "recordConsumptionDebits"
+    | "replaceCreditBalances"
+    | "clientLiveBalances"
   >;
   readonly ledger: Pick<
     Ledger,
@@ -88,6 +92,18 @@ export function createLedgerSync(dependencies: {
       balances: ledger.appBalances(),
     });
     const states = await clientStates.sync();
+    // The live balance of each confirmed version only: the one the gateway
+    // checks calls against, debited or not (ADR 0033).
+    const confirmed = new Map(
+      clientStates.confirmed().map((state) => [state.clientId, state.version]),
+    );
+    const live = (await gateway.clientLiveBalances())
+      .filter((balance) => confirmed.get(balance.clientId) === balance.version)
+      .map((balance) => ({
+        clientId: balance.clientId,
+        balanceHundredths: balance.balanceHundredths,
+        blockingThresholdHundredths: balance.thresholdHundredths,
+      }));
     return {
       pulled,
       debited,
@@ -96,7 +112,7 @@ export function createLedgerSync(dependencies: {
       conflicts,
       staleBalances: balances === "stale",
       clientStates: states,
-      balanceAlerts: reminders.checkBalances(clientStates.confirmed()),
+      balanceAlerts: reminders.checkBalances(live),
     };
   }
 

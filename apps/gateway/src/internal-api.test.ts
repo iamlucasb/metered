@@ -7,6 +7,7 @@ import {
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
   type ClientState,
+  clientLiveBalancesSchema,
   clientStatesSchema,
   consumptionReportPageSchema,
   copyUsageListSchema,
@@ -929,6 +930,39 @@ describe("internal API: client states", () => {
         version: 3,
       },
     ]);
+  });
+
+  it("serves each client's live balance, as counted before each call, numbers only", async () => {
+    await send(state());
+    await send(state({ clientId: 2, apps: ["other-app"], version: 3 }));
+    // 30 dollars at 4 credits a dollar since the state: 120 credits.
+    store.recordUsage(
+      record("2030-02-02T10:00:00.000Z", { costMicroUsd: 30_000_000 }),
+    );
+    const answer = await call(INTERNAL_API_PATHS.clientLiveBalances);
+    expect(answer.status).toBe(200);
+    expect(clientLiveBalancesSchema.parse(await answer.json())).toEqual([
+      {
+        clientId: 1,
+        version: 1,
+        balanceHundredths: -2_000,
+        thresholdHundredths: -500,
+        blocked: true,
+        asOf: expect.any(String),
+      },
+      {
+        clientId: 2,
+        version: 3,
+        balanceHundredths: 10_000,
+        thresholdHundredths: -500,
+        blocked: false,
+        asOf: expect.any(String),
+      },
+    ]);
+    expect(
+      (await call(INTERNAL_API_PATHS.clientLiveBalances, { signed: false }))
+        .status,
+    ).toBe(401);
   });
 
   it("refuses an older or an equal version, keeps the state held, and answers with it", async () => {

@@ -154,6 +154,28 @@ describe("gateway client: consumption and signing keys", () => {
     expect(gateway.balances?.asOf).toBe("2030-01-15T09:00:00.000Z");
   });
 
+  it("reads each client's live balance, signed", async () => {
+    await client.sendClientState({
+      clientId: 1,
+      version: 2,
+      balanceHundredths: 10_000,
+      blockingThresholdHundredths: 0,
+      rateHundredthsPerMillionUsd: 400_000_000,
+      apps: ["sample-app-prod"],
+    });
+    gateway.clientSpentHundredths.set(1, 10_100);
+    expect(await client.clientLiveBalances()).toEqual([
+      {
+        clientId: 1,
+        version: 2,
+        balanceHundredths: -100,
+        thresholdHundredths: 0,
+        blocked: true,
+        asOf: "2030-01-15T12:00:00.000Z",
+      },
+    ]);
+  });
+
   it("sends client states, and reads why the gateway refuses one", async () => {
     const state = {
       clientId: 1,

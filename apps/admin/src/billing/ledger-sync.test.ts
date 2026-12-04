@@ -183,6 +183,36 @@ describe("ledger sync", () => {
     ]);
   });
 
+  it("follows the live balance: calls not yet debited past the threshold send it, a grant restores it", async () => {
+    await sync.run();
+    // A copy stopped mid-way by the gateway is never reported: its calls
+    // stay in the live balance only, 104 credits of them.
+    gateway.clientSpentHundredths.set(1, 10_400);
+    expect(await sync.run()).toMatchObject({
+      clientStates: { sent: 0 },
+      balanceAlerts: 1,
+    });
+    expect(reminders.list(1)).toMatchObject([
+      { kind: "threshold_reached", balanceHundredths: -400 },
+    ]);
+    expect(await sync.run()).toMatchObject({ balanceAlerts: 0 });
+    ledger.recordInvoice(1, {
+      number: "INV-2030-0002",
+      issuedOn: "2030-01-15",
+      amountCents: 2_500,
+      creditsHundredths: 5_000,
+    });
+    // The new state starts the live balance again from the ledger's.
+    expect(await sync.run()).toMatchObject({
+      clientStates: { sent: 1, confirmed: 1 },
+      balanceAlerts: 1,
+    });
+    expect(reminders.list(1)[0]).toMatchObject({
+      kind: "credits_restored",
+      balanceHundredths: 15_000,
+    });
+  });
+
   it("queues no balance alert for a state the gateway has not confirmed", async () => {
     await sync.run();
     gateway.reports.push({ ...report(1), costMicroUsd: 26_000_000 });
