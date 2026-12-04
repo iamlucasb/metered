@@ -10,7 +10,7 @@ import {
 } from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 import type { LogLine } from "./gateway";
-import { liveBalanceOf } from "./live-balance";
+import { liveBalanceOf, NO_LIVE_BALANCE } from "./live-balance";
 import {
   meteredError,
   newRequestId,
@@ -190,14 +190,9 @@ export function createConsumptionApi(
   app.get(CONSUMPTION_API_PATHS.balance, (c) => {
     const app = c.get("owner").app;
     const live = liveBalanceOf(store, app);
-    if (live.kind === "unknown") {
-      return refused(
-        "balance_unknown",
-        "The gateway has received no state of this app's client yet.",
-      );
-    }
-    if (live.kind === "not_attached") {
-      return refused("app_not_attached", "This app belongs to no client.");
+    if (live.kind !== "live") {
+      const { type, message } = NO_LIVE_BALANCE[live.kind];
+      return refused(type, message);
     }
     const { balance } = live;
     return c.json<CreditBalance>({

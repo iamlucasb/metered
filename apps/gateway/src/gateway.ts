@@ -15,6 +15,7 @@ import {
   balanceHeaders,
   type LiveBalance,
   liveBalanceOf,
+  NO_LIVE_BALANCE,
 } from "./live-balance";
 import {
   creditsExhausted,
@@ -319,14 +320,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     // Every new call of the client's apps, internal ones included, needs a
     // live balance not under its threshold; calls in flight finish.
     const live = liveBalanceOf(store, owner.app);
-    if (live.kind === "unknown") {
-      return refused(
-        "balance_unknown",
-        "The gateway has received no state of this app's client yet.",
-      );
-    }
-    if (live.kind === "not_attached") {
-      return refused("app_not_attached", "This app belongs to no client.");
+    if (live.kind !== "live") {
+      const { type, message } = NO_LIVE_BALANCE[live.kind];
+      return refused(type, message);
     }
     if (live.balance.blocked) {
       return logged(

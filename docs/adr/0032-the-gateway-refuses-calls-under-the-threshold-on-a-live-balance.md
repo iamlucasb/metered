@@ -44,8 +44,9 @@ with it.
   A client without a rate has no state (ADR 0031): its apps get `503`.
 - **One client per app.** The client whose state names the app; while an
   app moves to another client, two states may name it for a moment, and
-  the one received last is its client's: any state sent after the move
-  reflects it.
+  the one received last is its client's, its calls counted for that client
+  only: any state sent after the move reflects it. "Last" is told by the
+  last usage record written before each state, then by time.
 - **The live balance on every relayed response**, a provider's error
   included, in headers only, the body unchanged (ADR 0003):
   `X-Metered-Balance` and `X-Metered-Threshold` (hundredths),

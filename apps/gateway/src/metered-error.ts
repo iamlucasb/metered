@@ -1,4 +1,5 @@
 import {
+  type BalanceHeaders,
   METERED_ERROR_STATUS,
   METERED_HEADERS,
   type MeteredError,
@@ -35,11 +36,7 @@ export function meteredError(
  * threshold and the version of the state it starts from, numbers only.
  */
 export function creditsExhausted(
-  balance: {
-    readonly balanceHundredths: number;
-    readonly thresholdHundredths: number;
-    readonly version: number;
-  },
+  balance: Omit<BalanceHeaders, "asOf">,
   requestId: string,
 ): Response {
   return response(

@@ -1,4 +1,8 @@
-import { METERED_HEADERS } from "@iamlucasb/metered-protocol";
+import {
+  type BalanceHeaders,
+  METERED_HEADERS,
+} from "@iamlucasb/metered-protocol";
+import type { PlainMeteredErrorType } from "./metered-error";
 import type { Store } from "./store";
 
 // The live balance of a client (ADR 0032): the last state the admin sent
@@ -6,17 +10,12 @@ import type { Store } from "./store";
 // credits at its rate. Computed from the gateway's own file before each
 // call, never by asking the admin.
 
-/** A client's live balance, in integer hundredths of a credit. */
-export type LiveBalance = {
-  readonly balanceHundredths: number;
-  readonly thresholdHundredths: number;
-  /** The version of the client state it starts from. */
-  readonly version: number;
-  /** When the gateway received that state, UTC. */
-  readonly asOf: string;
-  /** Strictly under the threshold: the client's apps are refused. */
-  readonly blocked: boolean;
-};
+/**
+ * A client's live balance, in integer hundredths of a credit, as its
+ * headers carry it, and whether its apps are refused: strictly under the
+ * threshold.
+ */
+export type LiveBalance = BalanceHeaders & { readonly blocked: boolean };
 
 /** The live balance of an app's client, or why there is none. */
 export type AppBalance =
@@ -25,6 +24,24 @@ export type AppBalance =
   | { readonly kind: "unknown" }
   /** The app belongs to no client. */
   | { readonly kind: "not_attached" };
+
+/**
+ * The metered error of an app without a live balance, the same on its AI
+ * calls and on `/v1/balance`.
+ */
+export const NO_LIVE_BALANCE = {
+  unknown: {
+    type: "balance_unknown",
+    message: "The gateway has received no state of this app's client yet.",
+  },
+  not_attached: {
+    type: "app_not_attached",
+    message: "This app belongs to no client.",
+  },
+} as const satisfies Record<
+  Exclude<AppBalance["kind"], "live">,
+  { readonly type: PlainMeteredErrorType; readonly message: string }
+>;
 
 const MICRO_USD_PER_MILLION_USD = 1_000_000_000_000n;
 

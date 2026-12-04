@@ -175,6 +175,50 @@ describe("a store written before the live balance", () => {
   });
 });
 
+describe("client spend", () => {
+  const RULES = { thresholdFloorHundredths: -5_000, maxVersionStep: 1_000 };
+  const state = (clientId: number, version: number, apps: string[]) => ({
+    clientId,
+    version,
+    balanceHundredths: 10_000,
+    blockingThresholdHundredths: 0,
+    rateHundredthsPerMillionUsd: 2_300_000_000,
+    apps,
+  });
+
+  it("counts a moving app's calls for the client whose state named it last, not for both, whatever the clock", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.acceptClientState(
+      state(1, 1, ["sample-app", "moving-app"]),
+      RULES,
+      "2030-01-15T10:00:00.000Z",
+    );
+    store.recordUsage({
+      ...call("2030-01-15T10:01:00.000Z", 1, 1_000),
+      app: "moving-app",
+    });
+    // The new client's state comes later, under a clock set back.
+    store.acceptClientState(
+      state(2, 1, ["moving-app"]),
+      RULES,
+      "2030-01-15T09:00:00.000Z",
+    );
+    store.recordUsage({
+      ...call("2030-01-15T10:02:00.000Z", 1, 2_000),
+      app: "moving-app",
+    });
+    expect(store.clientSpend("moving-app")).toMatchObject({
+      state: { clientId: 2 },
+      spentMicroUsd: 2_000,
+    });
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      state: { clientId: 1 },
+      spentMicroUsd: 0,
+    });
+    store.close();
+  });
+});
+
 describe("signature nonces", () => {
   it("claims a nonce once, across reopenings, and forgets it once expired", () => {
     const path = join(dir, "gateway.sqlite");

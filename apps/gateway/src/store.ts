@@ -262,7 +262,7 @@ export type Store = {
   /**
    * The state of `app`'s client and what its apps spent since (ADR 0032).
    * While an app moves to another client, two states may name it: the one
-   * received last is its client's.
+   * received last is its client's, and its calls count for that one only.
    */
   clientSpend(app: string): ClientSpend;
   /** The copies `app` reported in `month` (`YYYY-MM`, UTC), oldest first. */
@@ -755,6 +755,10 @@ export function openStore(path: string): Store {
     },
   );
 
+  // The order states were received in: by the last usage record before
+  // each, which a clock set back does not change, then by time.
+  const receivedOrder = (alias: string) =>
+    `(${alias}.last_usage_id, ${alias}.received_at, ${alias}.client_id)`;
   const stateOfApp = db.query<
     ClientStateRow & { received_at: string; last_usage_id: number },
     [string]
@@ -762,16 +766,26 @@ export function openStore(path: string): Store {
     `SELECT s.* FROM client_states s
      JOIN client_state_apps a ON a.client_id = s.client_id
      WHERE a.app = ?
-     ORDER BY s.received_at DESC, s.client_id DESC LIMIT 1`,
+     ORDER BY s.last_usage_id DESC, s.received_at DESC, s.client_id DESC
+     LIMIT 1`,
   );
-  // A call recorded without a cost (unknown usage, no price) counts at its
-  // key's reserved cost, as against the safety caps (ADR 0024).
+  // The calls of the apps whose last state is the client's: an app moving
+  // to another client counts for the one whose state named it last. A call
+  // recorded without a cost (unknown usage, no price) counts at its key's
+  // reserved cost, as against the safety caps (ADR 0024).
   const spentSince = db.query<{ spent: number }, [number, number, number]>(
     `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
          l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
      FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
      WHERE u.id > ?2
-       AND u.app IN (SELECT app FROM client_state_apps WHERE client_id = ?1)`,
+       AND u.app IN (
+         SELECT a.app FROM client_state_apps a
+         JOIN client_states s ON s.client_id = a.client_id
+         WHERE a.client_id = ?1 AND NOT EXISTS (
+           SELECT 1 FROM client_state_apps b
+           JOIN client_states t ON t.client_id = b.client_id
+           WHERE b.app = a.app AND b.client_id <> a.client_id
+             AND ${receivedOrder("t")} > ${receivedOrder("s")}))`,
   );
   const attachedInBalances = db.query<{ app: string }, [string]>(
     "SELECT app FROM credit_balances WHERE app = ?",
