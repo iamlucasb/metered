@@ -401,6 +401,8 @@ const REMINDER_LABELS: Record<ReminderKind, string> = {
   invoice_45: "Facture impayée à 45 jours",
   invoice_60: "Facture impayée à 60 jours",
   low_balance: "Solde sous le seuil",
+  threshold_reached: "Seuil de blocage atteint",
+  credits_restored: "Crédits rétablis",
   zero_balance: "Solde épuisé",
 };
 

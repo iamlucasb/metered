@@ -16,6 +16,7 @@ import { createClientStates } from "./client-states";
 import { createClients } from "./clients";
 import { createLedger, type Ledger } from "./ledger";
 import { createLedgerSync, type LedgerSync } from "./ledger-sync";
+import { createReminders, type Reminders } from "./reminders";
 
 const NOW = Date.UTC(2030, 0, 15, 12, 0, 0);
 let now: number;
@@ -24,6 +25,7 @@ let db: Database;
 let gateway: FakeGateway;
 let ledger: Ledger;
 let sync: LedgerSync;
+let reminders: Reminders;
 
 function report(id: number, app = "sample-app-prod"): ConsumptionReportRecord {
   return {
@@ -68,7 +70,6 @@ beforeEach(() => {
     db,
     auditLog,
     clients,
-    balanceAlerts: { enqueue: () => {} },
     now: () => NOW,
   });
   ledger.recordInvoice(1, {
@@ -82,9 +83,18 @@ beforeEach(() => {
     signer: readRequestSigner(keys.privateKey),
     fetch: gateway.fetch,
   });
+  reminders = createReminders({
+    db,
+    auditLog,
+    clients,
+    mailer: null,
+    log: () => {},
+    now: () => now,
+  });
   sync = createLedgerSync({
     gateway: gatewayClient,
     ledger,
+    reminders,
     clientStates: createClientStates({
       db,
       clients,
@@ -116,6 +126,7 @@ describe("ledger sync", () => {
       conflicts: 0,
       staleBalances: false,
       clientStates: { sent: 1, confirmed: 1, refused: 0 },
+      balanceAlerts: 0,
     });
     expect(ledger.balance(1)).toBe(10_000 - 3 * 500);
     // The client's state, sent after its debits: one version for them all.
@@ -153,9 +164,68 @@ describe("ledger sync", () => {
       conflicts: 0,
       staleBalances: false,
       clientStates: { sent: 0, confirmed: 0, refused: 0 },
+      balanceAlerts: 0,
     });
     expect(gateway.debits).toHaveLength(1);
     expect(gateway.balances).not.toBeNull();
+  });
+
+  it("queues a balance alert once the gateway holds a state past a threshold", async () => {
+    await sync.run();
+    // 26 dollars at 4 credits a dollar: 104 credits, 4 under the threshold of 0.
+    gateway.reports.push({ ...report(1), costMicroUsd: 26_000_000 });
+    expect(await sync.run()).toMatchObject({
+      clientStates: { sent: 1, confirmed: 1, refused: 0 },
+      balanceAlerts: 1,
+    });
+    expect(reminders.list(1)).toMatchObject([
+      { kind: "threshold_reached", balanceHundredths: -400, sentAt: null },
+    ]);
+  });
+
+  it("follows the live balance: calls not yet debited past the threshold send it, a grant restores it", async () => {
+    await sync.run();
+    // A copy stopped mid-way by the gateway is never reported: its calls
+    // stay in the live balance only, 104 credits of them.
+    gateway.clientSpentHundredths.set(1, 10_400);
+    expect(await sync.run()).toMatchObject({
+      clientStates: { sent: 0 },
+      balanceAlerts: 1,
+    });
+    expect(reminders.list(1)).toMatchObject([
+      { kind: "threshold_reached", balanceHundredths: -400 },
+    ]);
+    expect(await sync.run()).toMatchObject({ balanceAlerts: 0 });
+    ledger.recordInvoice(1, {
+      number: "INV-2030-0002",
+      issuedOn: "2030-01-15",
+      amountCents: 2_500,
+      creditsHundredths: 5_000,
+    });
+    // The new state starts the live balance again from the ledger's.
+    expect(await sync.run()).toMatchObject({
+      clientStates: { sent: 1, confirmed: 1 },
+      balanceAlerts: 1,
+    });
+    expect(reminders.list(1)[0]).toMatchObject({
+      kind: "credits_restored",
+      balanceHundredths: 15_000,
+    });
+  });
+
+  it("queues no balance alert for a state the gateway has not confirmed", async () => {
+    await sync.run();
+    gateway.reports.push({ ...report(1), costMicroUsd: 26_000_000 });
+    // A gateway restored from a newer backup: the admin cannot follow it.
+    gateway.clientStates = gateway.clientStates.map((state) => ({
+      ...state,
+      version: 99,
+    }));
+    expect(await sync.run()).toMatchObject({
+      clientStates: { refused: 1 },
+      balanceAlerts: 0,
+    });
+    expect(reminders.list(1)).toEqual([]);
   });
 
   it("takes a refusal of older balances as a lost race, not an error", async () => {

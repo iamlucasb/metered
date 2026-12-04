@@ -2,6 +2,7 @@ import {
   type AppKeyListing,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
+  type ClientLiveBalance,
   type ClientState,
   type ConsumptionDebits,
   type ConsumptionReportRecord,
@@ -189,6 +190,11 @@ export type FakeGateway = {
   balances: CreditBalances | null;
   /** The client states held, as the gateway keeps them (ADR 0031). */
   clientStates: ClientState[];
+  /**
+   * What each client's apps spent since its state, in hundredths, as the
+   * gateway's live balance counts it; a new state starts it again at 0.
+   */
+  readonly clientSpentHundredths: Map<number, number>;
   /** Every client state the admin sent, kept or not. */
   readonly sentClientStates: ClientState[];
   /** The most reports a page holds. */
@@ -221,6 +227,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     debits: [],
     balances: null,
     clientStates: [],
+    clientSpentHundredths: new Map(),
     sentClientStates: [],
     reportPageSize: 500,
     failWith: null,
@@ -370,6 +377,23 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     return c.json({ apps: parsed.data.balances.length });
   });
   app.get(INTERNAL_API_PATHS.clientStates, (c) => c.json(fake.clientStates));
+  app.get(INTERNAL_API_PATHS.clientLiveBalances, (c) =>
+    c.json(
+      fake.clientStates.map((state): ClientLiveBalance => {
+        const balanceHundredths =
+          state.balanceHundredths -
+          (fake.clientSpentHundredths.get(state.clientId) ?? 0);
+        return {
+          clientId: state.clientId,
+          version: state.version,
+          balanceHundredths,
+          thresholdHundredths: state.blockingThresholdHundredths,
+          blocked: balanceHundredths < state.blockingThresholdHundredths,
+          asOf: "2030-01-15T12:00:00.000Z",
+        };
+      }),
+    ),
+  );
   app.post(INTERNAL_API_PATHS.clientStates, async (c) => {
     const parsed = clientStateSchema.safeParse(await c.req.json());
     if (!parsed.success) {
@@ -401,6 +425,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
         409,
       );
     }
+    fake.clientSpentHundredths.delete(state.clientId);
     fake.clientStates = [
       ...fake.clientStates.filter((h) => h.clientId !== state.clientId),
       state,

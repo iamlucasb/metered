@@ -21,8 +21,9 @@ lists those accepted for a single operator).
   approves in the admin, that turn counters into costs. Tampering means
   wrong costs on every record priced with it.
 - **App keys**: whoever holds one spends through the gateway.
-- **The admin's signing key**: whoever holds it reads usage, creates app
-  keys and sends client states through the gateway's internal API.
+- **The admin's signing key**: whoever holds it reads usage and clients'
+  live balances, creates app keys and sends client states through the
+  gateway's internal API.
 - **The operator's sign-in**: passkeys, recovery codes and sessions of the
   admin; whoever holds them does what the admin does.
 - **The audit log**: the trace of every action in the admin.
@@ -66,7 +67,7 @@ operator's browser ──(private network, passkey session)──► admin ─�
                                                              │      Ed25519-signed requests)──► gateway internal API
                                                              │
                  passkeys, sessions, recovery codes, audit log, clients, credit ledger (SQLite, admin data volume)
-admin ──(admin pulls reports, pushes debits, balances and versioned client states: signed internal API)──► gateway
+admin ──(admin pulls reports and live balances, pushes debits, balances and versioned client states: signed internal API)──► gateway
 admin ──(SMTP, STARTTLS or TLS, from its own network)──► mail server ──► clients' billing addresses, operator
 admin ──(https, no redirect, capped)──► raw.githubusercontent.com (models.dev at a pinned commit), api.github.com (its latest commit)
 operator ──(command in the admin container)──► admin:setup (one-time setup token)
@@ -79,7 +80,8 @@ CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signe
   signed in with passkeys (ADR 0016). It reads and changes the gateway only
   through the internal API, on a port of its own (ADR 0015).
 - The gateway never calls the admin: the admin pulls consumption reports
-  and pushes balances (ADR 0019) and client states (ADR 0031).
+  and pushes balances (ADR 0019) and client states (ADR 0031); it pulls the
+  clients' live balances for its balance alerts (ADR 0033).
 
 ## Gateway
 
@@ -177,6 +179,7 @@ CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signe
 | **Tampering**              | An admin restored from a backup, or a gateway restored from an old one, overwrites the other side's client states. | The admin stops sending a client whose version the gateway is ahead of, or too far behind, and shows it; the operator checks the balances, then restarts the versions above the gateway's after a passkey check, in the audit log (runbook, ADR 0031).                                               |
 | **Tampering**              | An operator's change seems done while the gateway still uses the old state.                                        | The change is shown pending on the client's page until the gateway confirmed its version; every sync reads the gateway's states and sends again what it lacks (ADR 0031).                                                                                                                            |
 | **Information disclosure** | The gateway learns more than it needs about a client.                                                              | A client state holds the client's id, balance, blocking threshold, rate and apps: no name, no price, no address (ADR 0031).                                                                                                                                                                          |
+| **Information disclosure** | The gateway's live balances leak, through the internal API, to someone other than the admin.                       | The read is on the internal API only, signed by the admin's key (ADR 0015, ADR 0026); it holds the client's id, the balance, the threshold, the state's version and time, and whether calls are refused: numbers only, no name, no app, no price, no rate (ADR 0033).                                |
 | **Elevation of privilege** | A client's apps spend past its threshold: a bug, a stolen app key, parallel calls.                                 | Before each call the gateway computes the client's live balance from its own file and refuses every new call strictly under the threshold (`402`), `internal` calls included; the overshoot is at most the cost of the calls in flight, bounded by the concurrency limit and safety caps (ADR 0032). |
 | **Tampering**              | Calls cut on purpose, so their usage cannot be read, to spend for free.                                            | A call recorded without a cost counts in the live balance at its key's reserved cost, never 0 (ADR 0022, ADR 0024, ADR 0032).                                                                                                                                                                        |
 | **Spoofing**               | An app's calls go through before the gateway knows its client, or without a client.                                | Fail closed: no state of the app's client, `503 balance_unknown`; an app attached to no client, `403 app_not_attached` (ADR 0032).                                                                                                                                                                   |
@@ -186,7 +189,7 @@ CI (GitHub Actions, OIDC; checks and scans on the tagged commit) ──► signe
 | **Tampering**              | A report sent twice, or a form posted twice, debits twice.                                                         | Idempotency key on every write: one report per app and copy ref (`409` on a different body), one movement per key in the ledger (ADR 0020).                                                                                                                                                          |
 | **Tampering**              | A balance or a movement edited in the admin's file.                                                                | The balance is a sum, never stored; triggers refuse changes to movements, price and rate versions and invoices; every write is in the hash-chained audit log, in the same transaction (ADR 0017, ADR 0020).                                                                                          |
 | **Repudiation**            | A client disputes a debit; the operator disputes a change.                                                         | Each debit keeps its report (refs, times, cost) and the rate, multiple and credit price it was priced with; every operator change needs a recent passkey check and is in the audit log.                                                                                                              |
-| **Information disclosure** | A reminder leaks copy data to a mailbox.                                                                           | Mails hold the client's name, invoice references and balances only, never a ref, an app or anything of a copy; checked by test (ADR 0021).                                                                                                                                                           |
+| **Information disclosure** | A reminder leaks copy data to a mailbox.                                                                           | Mails hold the client's name, invoice references, balances and thresholds only, never a ref, an app or anything of a copy; checked by test (ADR 0021, ADR 0033).                                                                                                                                     |
 | **Information disclosure** | The SMTP password leaks.                                                                                           | From the admin's environment only, never in the repository or the logs; SMTP over STARTTLS or TLS, plain only to localhost. Logs of a failed mail hold a code, never the server's words.                                                                                                             |
 | **Denial of service**      | The admin is down: balances freeze, reports pile up.                                                               | Reports are kept by the gateway and debited at the price of their time once the admin is back; the gateway keeps the last client states and goes on relaying on the live balance, which only goes down meanwhile; the relay never calls the admin (ADR 0001, ADR 0032).                              |
 | **Denial of service**      | A large or endless body on the consumption routes.                                                                 | The body is read up to 16 KiB whatever its stated length; more is refused (`413`).                                                                                                                                                                                                                   |

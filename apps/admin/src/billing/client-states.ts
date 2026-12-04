@@ -55,6 +55,11 @@ export type ClientStates = {
   sync(): Promise<ClientStateSyncOutcome>;
   status(clientId: number): ClientStateStatus;
   /**
+   * The states the gateway confirmed it holds, as of the last sync: the
+   * clients whose current version is pending or refused are left out.
+   */
+  confirmed(): ClientState[];
+  /**
    * After the operator's check (an admin restored from a backup): every
    * client's version restarts one above the gateway's, and is sent again.
    * It waits for a sync under way, and syncs wait for it.
@@ -106,6 +111,10 @@ export function createClientStates(dependencies: {
   );
   const allRows = db.query<StateRow, []>(
     "SELECT * FROM client_states ORDER BY client_id",
+  );
+  const confirmedRows = db.query<StateRow, []>(
+    `SELECT * FROM client_states WHERE confirmed_at IS NOT NULL
+     ORDER BY client_id`,
   );
   const stateOf = (row: StateRow): ClientState => ({
     clientId: row.client_id,
@@ -273,6 +282,8 @@ export function createClientStates(dependencies: {
       }
       return { kind: "pending", version: row.version };
     },
+
+    confirmed: () => confirmedRows.all().map(stateOf),
 
     restartAboveGateway: () =>
       oneAtATime(async () => {

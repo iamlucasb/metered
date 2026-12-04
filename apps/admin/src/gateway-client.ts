@@ -4,11 +4,13 @@ import {
   type AppSigningKeyListing,
   appKeyListingsSchema,
   appSigningKeyListingsSchema,
+  type ClientLiveBalance,
   type ClientState,
   type ConsumptionDebits,
   type ConsumptionReportPage,
   type CopyUsageList,
   type CreditBalances,
+  clientLiveBalancesSchema,
   clientStateSchema,
   clientStatesSchema,
   consumptionReportPageSchema,
@@ -71,6 +73,8 @@ export type GatewayClient = {
   ): Promise<"replaced" | "stale">;
   /** The state the gateway holds for each client. */
   clientStates(): Promise<ClientState[]>;
+  /** Each client's live balance, as the gateway checks its calls (ADR 0033). */
+  clientLiveBalances(): Promise<ClientLiveBalance[]>;
   /** Sends a client's full state; the gateway keeps it or says why not. */
   sendClientState(state: ClientState): Promise<ClientStateAnswer>;
   appSigningKeys(): Promise<AppSigningKeyListing[]>;
@@ -300,6 +304,12 @@ export function createGatewayClient(options: {
       return read(
         await call("GET", INTERNAL_API_PATHS.clientStates),
         clientStatesSchema,
+      );
+    },
+    async clientLiveBalances() {
+      return read(
+        await call("GET", INTERNAL_API_PATHS.clientLiveBalances),
+        clientLiveBalancesSchema,
       );
     },
     async sendClientState(state) {

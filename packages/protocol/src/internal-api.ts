@@ -43,6 +43,11 @@ export const INTERNAL_API_PATHS = {
    * is not, with the state held).
    */
   clientStates: "/v1/client-states",
+  /**
+   * GET: the {@link ClientLiveBalance} of each client the gateway holds a
+   * state of, as it counts it before each call (ADR 0032, ADR 0033).
+   */
+  clientLiveBalances: "/v1/client-live-balances",
   /** GET: the apps' public signing keys; POST `{ app, publicKey }`: a new one. */
   appSigningKeys: "/v1/app-signing-keys",
   /** POST: revokes the signing key. */
@@ -333,6 +338,26 @@ export const clientStateSchema = z.strictObject({
 });
 export type ClientState = z.infer<typeof clientStateSchema>;
 export const clientStatesSchema = z.array(clientStateSchema);
+
+/**
+ * A client's live balance, as the gateway counts it before each call
+ * (ADR 0032): the state it holds less the cost of the client's calls ended
+ * since. Numbers only; the admin's balance alerts follow it (ADR 0033).
+ */
+export const clientLiveBalanceSchema = z.strictObject({
+  clientId: z.number().int().positive(),
+  /** The version of the client state the balance starts from. */
+  version: z.number().int().positive(),
+  balanceHundredths: hundredths,
+  /** The blocking threshold of that state; it may be negative. */
+  thresholdHundredths: hundredths,
+  /** Strictly under the threshold: the gateway refuses the client's calls. */
+  blocked: z.boolean(),
+  /** When the gateway received the state, UTC. */
+  asOf: z.iso.datetime(),
+});
+export type ClientLiveBalance = z.infer<typeof clientLiveBalanceSchema>;
+export const clientLiveBalancesSchema = z.array(clientLiveBalanceSchema);
 
 /** An app's public signing key: what checks its consumption requests. */
 export const appSigningKeyListingSchema = z.strictObject({

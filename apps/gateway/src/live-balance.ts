@@ -1,9 +1,10 @@
+import type { ClientLiveBalance } from "@iamlucasb/metered-protocol";
 import {
   type BalanceHeaders,
   METERED_HEADERS,
 } from "@iamlucasb/metered-protocol";
 import type { PlainMeteredErrorType } from "./metered-error";
-import type { Store } from "./store";
+import type { StateSpend, Store } from "./store";
 
 // The live balance of a client (ADR 0032): the last state the admin sent
 // for it, less the cost of its apps' calls ended since, converted to
@@ -57,6 +58,21 @@ function hundredthsOfCost(costMicroUsd: number, rate: number): number {
   );
 }
 
+/** A client's live balance, from its state and what it spent since. */
+function liveBalanceFrom(spend: StateSpend): LiveBalance {
+  const { state } = spend;
+  const balanceHundredths =
+    state.balanceHundredths -
+    hundredthsOfCost(spend.spentMicroUsd, state.rateHundredthsPerMillionUsd);
+  return {
+    balanceHundredths,
+    thresholdHundredths: state.blockingThresholdHundredths,
+    version: state.version,
+    asOf: spend.receivedAt,
+    blocked: balanceHundredths < state.blockingThresholdHundredths,
+  };
+}
+
 /** The live balance of `app`'s client, from the gateway's file alone. */
 export function liveBalanceOf(
   store: Pick<Store, "clientSpend">,
@@ -65,20 +81,21 @@ export function liveBalanceOf(
   const spend = store.clientSpend(app);
   if (spend.kind === "no_state") return { kind: "unknown" };
   if (spend.kind === "not_attached") return { kind: "not_attached" };
-  const { state } = spend;
-  const balanceHundredths =
-    state.balanceHundredths -
-    hundredthsOfCost(spend.spentMicroUsd, state.rateHundredthsPerMillionUsd);
-  return {
-    kind: "live",
-    balance: {
-      balanceHundredths,
-      thresholdHundredths: state.blockingThresholdHundredths,
-      version: state.version,
-      asOf: spend.receivedAt,
-      blocked: balanceHundredths < state.blockingThresholdHundredths,
-    },
-  };
+  return { kind: "live", balance: liveBalanceFrom(spend) };
+}
+
+/**
+ * The live balance of every client the gateway holds a state of, as its
+ * calls are checked against it: what the admin's balance alerts follow
+ * (ADR 0033).
+ */
+export function clientLiveBalances(
+  store: Pick<Store, "clientSpends">,
+): ClientLiveBalance[] {
+  return store.clientSpends().map((spend) => ({
+    clientId: spend.state.clientId,
+    ...liveBalanceFrom(spend),
+  }));
 }
 
 /** The headers of a live balance, as a relayed response carries them. */

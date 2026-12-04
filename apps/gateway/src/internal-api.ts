@@ -4,6 +4,7 @@ import {
   type AppModelUsage,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
+  type ClientLiveBalance,
   type ClientState,
   type ConsumptionReportPage,
   type CopyUsageList,
@@ -27,6 +28,7 @@ import {
 import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
 import { appKeyLimitsSetLine } from "./key-command";
+import { clientLiveBalances } from "./live-balance";
 import type { PriceLists } from "./price-lists";
 import type { ClientStateRules, Store } from "./store";
 import { runUsageSummary } from "./usage-summary";
@@ -53,6 +55,7 @@ export type InternalApiDependencies = {
     | "replaceCreditBalances"
     | "acceptClientState"
     | "clientStates"
+    | "clientSpends"
   >;
   /** The price list in force; the admin activates the ones it approves. */
   readonly priceLists: Pick<PriceLists, "active" | "activate">;
@@ -407,6 +410,10 @@ export function createInternalApi(
 
   app.get(INTERNAL_API_PATHS.clientStates, (c) =>
     c.json<ClientState[]>(store.clientStates()),
+  );
+
+  app.get(INTERNAL_API_PATHS.clientLiveBalances, (c) =>
+    c.json<ClientLiveBalance[]>(clientLiveBalances(store)),
   );
 
   app.post(INTERNAL_API_PATHS.clientStates, (c) => {

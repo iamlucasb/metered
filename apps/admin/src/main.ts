@@ -71,7 +71,6 @@ const ledger = createLedger({
   db,
   auditLog,
   clients,
-  balanceAlerts: reminders,
   maxMovementHundredths: config.maxMovementHundredths,
 });
 const clientStates = createClientStates({
@@ -81,7 +80,7 @@ const clientStates = createClientStates({
   gateway,
   auditLog,
 });
-const sync = createLedgerSync({ gateway, ledger, clientStates });
+const sync = createLedgerSync({ gateway, ledger, clientStates, reminders });
 const prices = createPriceBook({
   db,
   auditLog,

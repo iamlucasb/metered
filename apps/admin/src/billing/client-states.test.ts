@@ -82,7 +82,6 @@ beforeEach(() => {
     db,
     auditLog,
     clients,
-    balanceAlerts: { enqueue: () => {} },
     now: () => NOW,
   });
   grant("INV-2030-0001", 10_000);
@@ -116,6 +115,23 @@ describe("client states", () => {
     expect(await states.sync()).toEqual({ sent: 1, confirmed: 1, refused: 0 });
     expect(gateway.clientStates).toEqual([expected(1)]);
     expect(states.status(1)).toEqual({ kind: "confirmed", version: 1 });
+  });
+
+  it("lists the states the gateway confirmed, never one still pending", async () => {
+    expect(states.confirmed()).toEqual([]);
+    await states.sync();
+    expect(states.confirmed()).toEqual([expected(1)]);
+    gateway.failWith = 503;
+    grant("INV-2030-0002", 500);
+    await expect(states.sync()).rejects.toThrow(GatewayUnavailableError);
+    // The gateway holds version 1 still, but the admin has since given
+    // version 2: nothing is listed until the gateway confirms it.
+    expect(states.confirmed()).toEqual([]);
+    gateway.failWith = null;
+    await states.sync();
+    expect(states.confirmed()).toEqual([
+      expected(2, { balanceHundredths: 10_500 }),
+    ]);
   });
 
   it("goes up by one version at each change, and sends nothing while nothing changes", async () => {

@@ -88,7 +88,6 @@ beforeEach(() => {
     db,
     auditLog,
     clients,
-    balanceAlerts: reminders,
     now: () => now,
   });
   const gatewayClient = createGatewayClient({
@@ -1464,7 +1463,9 @@ describe("admin: clients", () => {
     expect(asked.status).toBe(200);
     const question = await asked.text();
     expect(question).toContain("le solde passera à -100,00 crédits");
-    expect(question).toContain("« Solde de crédits épuisé »");
+    expect(question).toContain(
+      "Sous son seuil de blocage, ses appels seront refusés : le client et vous recevrez le mail « Seuil de crédits atteint ».",
+    );
     expect(question).toContain('name="confirmNegative" value="yes"');
     expect(question).toContain('value="Wrong client"');
     expect(ledger.balance(1)).toBe(10_000);

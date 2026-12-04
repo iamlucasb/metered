@@ -364,7 +364,8 @@ export function addBillingRoutes(
 
   /**
    * A confirmation when a movement of `hundredths` would take the balance
-   * below zero, naming the alert the client would be mailed; null otherwise.
+   * below zero, naming the alert the client would be mailed if it crosses
+   * the blocking threshold (ADR 0033); null otherwise.
    */
   function negativeBalanceConfirmation(
     c: Context<AdminEnv>,
@@ -376,9 +377,10 @@ export function addBillingRoutes(
     const after = before + hundredths;
     const { confirmNegative } = fields;
     if (after >= 0 || confirmNegative === "yes") return null;
-    const mailed = before > 0;
+    const threshold = clients.get(clientId)?.blockingThresholdHundredths ?? 0;
+    const mailed = before >= threshold && after < threshold;
     return {
-      text: `Après ce mouvement, le solde passera à ${formatCreditsOf(after)}.${mailed ? " Le client et vous recevrez le mail « Solde de crédits épuisé », qui annonce un dépassement à déduire de la prochaine recharge." : ""} Confirmez-vous ?`,
+      text: `Après ce mouvement, le solde passera à ${formatCreditsOf(after)}.${mailed ? " Sous son seuil de blocage, ses appels seront refusés : le client et vous recevrez le mail « Seuil de crédits atteint »." : ""} Confirmez-vous ?`,
       action: new URL(c.req.url).pathname,
       fields: textFields(fields),
       confirmField: "confirmNegative",

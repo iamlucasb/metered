@@ -6,7 +6,20 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
-## [0.3.0] - Unreleased
+## [0.4.0] - Unreleased
+
+### Needs a gateway after 0.1.0, not released yet
+
+- Each client's live balance on the gateway's internal API
+  (`clientLiveBalanceSchema`, `clientLiveBalancesSchema`,
+  `ClientLiveBalance`, `INTERNAL_API_PATHS.clientLiveBalances`): its
+  balance as the gateway counts it before each call, the blocking
+  threshold, whether its calls are refused, and the version and time of
+  the state it starts from
+  ([ADR 0033](../../docs/adr/0033-balance-alert-mails-follow-the-blocking-threshold.md)).
+  For the admin; a consuming app has no use for it.
+
+## [0.3.0] - 2026-12-04
 
 ### Needs a gateway after 0.1.0, not released yet
 

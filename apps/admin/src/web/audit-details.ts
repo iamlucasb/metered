@@ -23,6 +23,8 @@ const REMINDER_KINDS: Readonly<Record<string, string>> = {
   invoice_45: "facture impayée à 45 jours",
   invoice_60: "facture impayée à 60 jours",
   low_balance: "solde sous le seuil",
+  threshold_reached: "seuil de blocage atteint",
+  credits_restored: "crédits rétablis",
   zero_balance: "solde épuisé",
 };
 

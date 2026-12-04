@@ -92,8 +92,12 @@ The debit is real cost × USD → EUR rate × the client's multiple ÷ its credi
 price, rounded once to the hundredth of a credit, half up
 ([ADR 0018](../../docs/adr/0018-credits-priced-from-real-cost.md)). In the
 same loop it sends the reminders due: unpaid invoices at 30, 45 and 60
-days, and balances falling under their threshold or to zero
-([ADR 0021](../../docs/adr/0021-reminders-and-balance-alerts-by-mail.md)).
+days
+([ADR 0021](../../docs/adr/0021-reminders-and-balance-alerts-by-mail.md)),
+and the balance alerts, on the live balance the gateway checks the
+client's calls against: a balance under its low-balance threshold, under its blocking threshold (calls
+refused), and back above it (calls accepted again)
+([ADR 0033](../../docs/adr/0033-balance-alert-mails-follow-the-blocking-threshold.md)).
 
 ## Settings
 
