@@ -1,4 +1,4 @@
-import type { AppModelUsage } from "@metered/protocol";
+import type { AppModelUsage } from "@iamlucasb/metered-protocol";
 import { eurosOfUsd } from "./credit-math";
 
 /** A client's month: what it cost the operator, what was debited, the gap. */

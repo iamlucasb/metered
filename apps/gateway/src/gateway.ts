@@ -2,7 +2,7 @@ import {
   type AppKeyLimits,
   type Provider,
   readUsageRefs,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 import { checkBody, refusalBeforeBody } from "./call-checks";
 import type { Config } from "./config";

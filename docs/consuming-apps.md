@@ -10,9 +10,12 @@ here changes the AI calls themselves (see
 [ADR 0019](adr/0019-consumption-reported-to-the-gateway.md),
 [ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md).
 
-The schemas and the signer are in `packages/protocol` (Apache-2.0):
-`consumption-api.ts` and `signed-request.ts`. Examples use fictitious
-values.
+The schemas and the signer are in `packages/protocol` (Apache-2.0),
+published as `@iamlucasb/metered-protocol` on GitHub Packages
+([its README](../packages/protocol/README.md)): `consumption-api.ts` and
+`signed-request.ts`. Its [changelog](../packages/protocol/CHANGELOG.md)
+says which gateway version each header and error type needs. Examples use
+fictitious values.
 
 ## 1. Tag every AI call
 
@@ -32,7 +35,7 @@ under `internal` and are never debited.
   apps »). For a pair:
 
   ```ts
-  import { generateRequestSigningKeys } from "@metered/protocol";
+  import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";
   const { privateKey, publicKey } = generateRequestSigningKeys();
   ```
 
@@ -62,7 +65,7 @@ restarts: a retry is signed again. The signer of `packages/protocol`
 does it all:
 
 ```ts
-import { readRequestSigner } from "@metered/protocol";
+import { readRequestSigner } from "@iamlucasb/metered-protocol";
 
 const signer = readRequestSigner(
   process.env.METERED_SIGNING_KEY,

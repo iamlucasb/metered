@@ -3,7 +3,7 @@ import {
   appKeyLimitsSchema,
   appNameSchema,
   DEFAULT_APP_KEY_LIMITS,
-} from "./internal-api";
+} from "./internal-api.ts";
 
 describe("app names", () => {
   it("accepts a lowercase slug", () => {

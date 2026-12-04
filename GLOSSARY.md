@@ -122,6 +122,11 @@ _Avoid_: Default ref, system ref
 A call that did not end as a completed response with a status below 400.
 _Avoid_: Error, failure
 
+**Metered error**:
+An error the gateway answers itself, such as a refused app key or exhausted
+credits, never a provider's: its type is in the `X-Metered-Error` header.
+_Avoid_: Gateway error (one type of it), provider error
+
 **Usage record**:
 What the gateway keeps about one call: time, app, refs, provider, model,
 counters, cost, price list version and status, and never any content.

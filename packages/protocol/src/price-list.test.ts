@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { priceListSchema } from "./price-list";
+import { priceListSchema } from "./price-list.ts";
 
 // Fictitious prices: they only exercise the schema.
 const textModel = {

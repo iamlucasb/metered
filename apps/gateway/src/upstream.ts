@@ -1,4 +1,4 @@
-import type { Provider } from "@metered/protocol";
+import type { Provider } from "@iamlucasb/metered-protocol";
 import type { Config } from "./config";
 import { createVertexTokenSource } from "./vertex-token";
 

@@ -1,4 +1,4 @@
-import type { AppModelUsage } from "@metered/protocol";
+import type { AppModelUsage } from "@iamlucasb/metered-protocol";
 import { describe, expect, it } from "vitest";
 import { monthMargin, operatorMonthMargin } from "./margin";
 

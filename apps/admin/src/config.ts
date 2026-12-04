@@ -1,4 +1,4 @@
-import { readRequestSigner } from "@metered/protocol";
+import { readRequestSigner } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import type { MailSettings } from "./billing/mailer";
 

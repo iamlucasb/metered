@@ -1,6 +1,10 @@
 /** @jsxImportSource hono/jsx */
 import { readFileSync } from "node:fs";
-import { appNameSchema, monthSchema, refSearchSchema } from "@metered/protocol";
+import {
+  appNameSchema,
+  monthSchema,
+  refSearchSchema,
+} from "@iamlucasb/metered-protocol";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_APP_KEY_LIMITS } from "@metered/protocol";
+import { DEFAULT_APP_KEY_LIMITS } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LogLine } from "./gateway";
 import { runKeyCommand as runWithLog } from "./key-command";

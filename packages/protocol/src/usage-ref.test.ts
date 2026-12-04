@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INTERNAL_USAGE_REF, readUsageRefs } from "./usage-ref";
+import { INTERNAL_USAGE_REF, readUsageRefs } from "./usage-ref.ts";
 
 const copyRef = "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c";
 const attemptRef = "Zx3_kQ-9mP2rT7vW";

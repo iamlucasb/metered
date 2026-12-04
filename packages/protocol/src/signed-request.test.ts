@@ -5,7 +5,7 @@ import {
   generateRequestSigningKeys,
   type RequestSigner,
   readRequestSigner,
-} from "./signed-request";
+} from "./signed-request.ts";
 
 const AT = Date.UTC(2030, 0, 15, 12, 0, 0);
 

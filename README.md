@@ -132,8 +132,6 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   not yet ([ADR 0025](docs/adr/0025-secrets-from-files-and-rotation.md)).
 - **Anchoring the audit log's head** off the server
   ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)).
-- **Package names.** The workspace packages are named `@metered/*` and
-  private; the published name of the protocol package is not chosen.
 - **Documentation language.** Docs are in English for now; a French version
   is not decided.
 - **Vulnerability response time.** `SECURITY.md` commits to no delay yet.
@@ -164,3 +162,8 @@ of unpaid invoices and balance alerts by mail, never a cut-off
 ([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md));
 models.dev as an aid to the price list, never its reference
 ([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
+
+Settled since: the package names. The protocol package is published as
+`@iamlucasb/metered-protocol` on GitHub Packages, with its own version; the
+services stay private workspace packages named `@metered/*`
+([ADR 0030](docs/adr/0030-protocol-package-published-to-github-packages.md)).

@@ -5,7 +5,7 @@ import {
   type Provider,
   priceListSchema,
   type TokenPrices,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 
 /**
  * What one call used, as the provider reports it. `inputTokens` counts every

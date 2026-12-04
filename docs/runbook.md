@@ -569,6 +569,20 @@ notes (ADR 0027, "Exception"). A failed check or a
 vulnerability with a fix stops it: fix it on `main` and tag a new
 version. The version's section of `CHANGELOG.md` is its release notes.
 
+### Publishing the protocol package
+
+`@iamlucasb/metered-protocol` has its own version (ADR 0030). On a `main`
+whose CI is green, and whose `packages/protocol/package.json` and
+[`packages/protocol/CHANGELOG.md`](../packages/protocol/CHANGELOG.md) name
+the new version, from a clean clone, with a token that may write packages:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+cd packages/protocol
+bun run build && npm pack --dry-run   # dist/, LICENSE, README.md, package.json only
+npm publish          # builds dist/ first (prepublishOnly)
+```
+
 ## The admin
 
 The admin has no Traefik label and no public port: the compose publishes

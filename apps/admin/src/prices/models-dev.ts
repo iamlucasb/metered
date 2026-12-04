@@ -1,4 +1,4 @@
-import { commitSchema, type Provider } from "@metered/protocol";
+import { commitSchema, type Provider } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import type { PriceField, PriceFields } from "./price-fields";
 

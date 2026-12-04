@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import {
   generateRequestSigningKeys,
   readRequestSigner,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";

@@ -7,7 +7,7 @@ import type {
   Provider,
   UsageDay,
   UsageMonth,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import type { CopyDebit, Invoice, WaitingReports } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { DriftCheck } from "../prices/price-book";

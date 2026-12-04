@@ -1,4 +1,4 @@
-import type { PriceList, Provider } from "@metered/protocol";
+import type { PriceList, Provider } from "@iamlucasb/metered-protocol";
 import { createPricer, NO_USAGE, type Usage } from "../pricing";
 import type { CallOutcome, Store } from "../store";
 

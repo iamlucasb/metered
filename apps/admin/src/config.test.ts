@@ -1,4 +1,4 @@
-import { generateRequestSigningKeys } from "@metered/protocol";
+import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config";
 

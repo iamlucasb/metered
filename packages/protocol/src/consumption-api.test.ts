@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { consumptionReportSchema } from "./consumption-api";
+import {
+  consumptionReportSchema,
+  creditBalanceSchema,
+} from "./consumption-api.ts";
 
 const report = {
   copyRef: "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c",
@@ -28,6 +31,42 @@ describe("consumption report", () => {
       { copyRef: report.copyRef, finishedAt: report.finishedAt },
     ]) {
       expect(consumptionReportSchema.safeParse(value).success).toBe(false);
+    }
+  });
+});
+
+const balance = {
+  app: "sample-app-prod",
+  balanceHundredths: 12345,
+  lowBalanceThresholdHundredths: 5000,
+  asOf: "2030-01-15T10:30:00.000Z",
+  pendingReports: 1,
+};
+
+describe("credit balance", () => {
+  it("reads the balance of a gateway that does not enforce thresholds yet", () => {
+    expect(creditBalanceSchema.parse(balance)).toEqual(balance);
+  });
+
+  it("reads the threshold, the client state's version and whether the app is blocked", () => {
+    const blocked = {
+      ...balance,
+      balanceHundredths: -510,
+      thresholdHundredths: -500,
+      version: 42,
+      blocked: true,
+    };
+    expect(creditBalanceSchema.parse(blocked)).toEqual(blocked);
+  });
+
+  it("refuses a decimal amount, a negative version or anything else", () => {
+    for (const value of [
+      { ...balance, thresholdHundredths: -5.5 },
+      { ...balance, version: -1 },
+      { ...balance, blocked: "yes" },
+      { ...balance, client: "A client's name" },
+    ]) {
+      expect(creditBalanceSchema.safeParse(value).success).toBe(false);
     }
   });
 });

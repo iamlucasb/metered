@@ -1,15 +1,36 @@
 {
-  "name": "@metered/protocol",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Shared contracts between the metered services and the apps that call them.",
+  "name": "@iamlucasb/metered-protocol",
+  "version": "0.2.0",
+  "description": "The contract between metered and the apps that call it: request signing, schemas, header names and error types.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iamlucasb/metered.git",
+    "directory": "packages/protocol"
+  },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "public"
   },
   "scripts": {
-    "typecheck": "tsc"
+    "typecheck": "tsc && tsc -p tsconfig.build.json --noEmit",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
     "zod": "4.6.7"
