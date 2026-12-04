@@ -9,6 +9,13 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+The gateway becomes the authority on credits: it refuses a client's calls
+under its blocking threshold on a live balance. Upgrading from 0.1.0: read
+the runbook, "Upgrading" (give each client a price and attach its apps
+before deploying; deploy the gateway and the admin together).
+
 ### Gateway
 
 - Keeps the state each client's admin sends (balance, blocking threshold,
@@ -124,5 +131,6 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/iamlucasb/metered/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iamlucasb/metered/releases/tag/v0.1.0
