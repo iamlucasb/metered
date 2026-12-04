@@ -4,6 +4,7 @@ import {
   type AppKeyLimits,
   DEFAULT_APP_KEY_LIMITS,
   INTERNAL_USAGE_REF,
+  type MeteredErrorType,
 } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -15,6 +16,10 @@ import {
   type TestGateway,
   VERTEX_ACCESS_TOKEN,
 } from "./testing/harness";
+import {
+  expectMeteredError,
+  expectNoMeteredErrorHeaders,
+} from "./testing/metered-error-assertions";
 
 const REFS = {
   "X-Copy-Ref": "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c",
@@ -67,8 +72,14 @@ describe("app key", () => {
         headers: { ...REFS, ...("headers" in init ? init.headers : {}) },
         auth: "auth" in init ? init.auth : null,
       });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({
+      expect(
+        await expectMeteredError(
+          response,
+          gateway.logs,
+          401,
+          "invalid_app_key",
+        ),
+      ).toEqual({
         error: {
           type: "invalid_app_key",
           message: "Missing or invalid app key.",
@@ -103,8 +114,14 @@ describe("usage refs", () => {
     const response = await gateway.post("/openai/responses", {
       headers: { ...REFS, "X-Copy-Ref": "learner name.pdf" },
     });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
+    expect(
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        400,
+        "invalid_usage_ref",
+      ),
+    ).toEqual({
       error: { type: "invalid_usage_ref", message: "malformed X-Copy-Ref" },
     });
     expect(gateway.provider.received).toHaveLength(0);
@@ -163,6 +180,7 @@ describe("OpenAI Responses", () => {
       headers: REFS,
     });
     expect(response.status).toBe(200);
+    expectNoMeteredErrorHeaders(response);
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(await bytesOf(response)).toEqual(fixture("openai-responses.json"));
   });
@@ -400,7 +418,7 @@ describe("Gemini on Vertex AI", () => {
     const response = await gateway.post(`${path}?key=${gateway.key}`, {
       headers: REFS,
     });
-    expect(response.status).toBe(400);
+    await expectMeteredError(response, gateway.logs, 400, "unsupported_query");
     expect(gateway.provider.received).toHaveLength(0);
     expect(JSON.stringify(gateway.logs)).not.toContain(gateway.key);
   });
@@ -410,7 +428,7 @@ describe("Gemini on Vertex AI", () => {
       "/genai/v1beta/models/..%2Fsecret:generateContent",
       { auth: "goog", headers: REFS },
     );
-    expect(response.status).toBe(404);
+    await expectMeteredError(response, gateway.logs, 404, "unknown_route");
     expect(gateway.provider.received).toHaveLength(0);
   });
 
@@ -421,6 +439,7 @@ describe("Gemini on Vertex AI", () => {
       headers: REFS,
     });
     expect(response.status).toBe(400);
+    expectNoMeteredErrorHeaders(response);
     expect(await bytesOf(response)).toEqual(fixture("gemini-error.json"));
   });
 });
@@ -480,6 +499,7 @@ describe("provider errors", () => {
       headers: REFS,
     });
     expect(response.status).toBe(429);
+    expectNoMeteredErrorHeaders(response);
     expect(await bytesOf(response)).toEqual(
       fixture("openai-error-rate-limit.json"),
     );
@@ -497,8 +517,14 @@ describe("provider errors", () => {
       env: { MISTRAL_BASE_URL: "http://127.0.0.1:9" },
     });
     const response = await gateway.post("/v1/ocr", { headers: REFS });
-    expect(response.status).toBe(502);
-    expect(await response.json()).toMatchObject({
+    expect(
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        502,
+        "provider_unreachable",
+      ),
+    ).toMatchObject({
       error: { type: "provider_unreachable" },
     });
     const [record] = await recordsOnceWritten();
@@ -509,7 +535,12 @@ describe("provider errors", () => {
     gateway.stop();
     gateway = startGateway({ env: { MISTRAL_API_KEY: "" } });
     const response = await gateway.post("/v1/ocr", { headers: REFS });
-    expect(response.status).toBe(503);
+    await expectMeteredError(
+      response,
+      gateway.logs,
+      503,
+      "provider_not_configured",
+    );
   });
 });
 
@@ -524,8 +555,9 @@ describe("timeouts and aborts", () => {
     const response = await gateway.post("/openai/responses", {
       headers: REFS,
     });
-    expect(response.status).toBe(504);
-    expect(await response.json()).toMatchObject({
+    expect(
+      await expectMeteredError(response, gateway.logs, 504, "provider_timeout"),
+    ).toMatchObject({
       error: { type: "provider_timeout" },
     });
     const [record] = await recordsOnceWritten();
@@ -590,7 +622,7 @@ describe("limits", () => {
       headers: REFS,
       body: "x".repeat(2048),
     });
-    expect(response.status).toBe(413);
+    await expectMeteredError(response, gateway.logs, 413, "request_too_large");
     expect(gateway.provider.received).toHaveLength(0);
   });
 
@@ -605,7 +637,12 @@ describe("limits", () => {
     const first = gateway.post("/openai/responses", { headers: REFS });
     await eventually(() => gateway.provider.received.length === 1);
     const second = await gateway.post("/openai/responses", { headers: REFS });
-    expect(second.status).toBe(429);
+    await expectMeteredError(
+      second,
+      gateway.logs,
+      429,
+      "too_many_concurrent_calls",
+    );
     release();
     expect((await first).status).toBe(200);
   });
@@ -657,8 +694,14 @@ describe("app key limits", () => {
     const response = await gateway.post("/openai/responses", {
       headers: REFS,
     });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({
+    expect(
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        403,
+        "operation_not_allowed",
+      ),
+    ).toEqual({
       error: {
         type: "operation_not_allowed",
         message: "This app key may not call this operation.",
@@ -673,8 +716,14 @@ describe("app key limits", () => {
       await gateway.post("/openai/responses", { headers: REFS }),
       await gateway.post(gemini, { auth: "goog", headers: REFS }),
     ]) {
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({
+      expect(
+        await expectMeteredError(
+          response,
+          gateway.logs,
+          403,
+          "model_not_allowed",
+        ),
+      ).toEqual({
         error: {
           type: "model_not_allowed",
           message: "This app key may not use this model.",
@@ -702,8 +751,9 @@ describe("app key limits", () => {
       headers: REFS,
       body: unpriced,
     });
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({
+    expect(
+      await expectMeteredError(refused, gateway.logs, 403, "model_not_priced"),
+    ).toEqual({
       error: {
         type: "model_not_priced",
         message: "The gateway has no price for this model.",
@@ -730,8 +780,9 @@ describe("app key limits", () => {
       headers: REFS,
       body: JSON.stringify({ input: ["synthetic"] }),
     });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
+    expect(
+      await expectMeteredError(response, gateway.logs, 400, "missing_model"),
+    ).toEqual({
       error: {
         type: "missing_model",
         message: "The body must name the model.",
@@ -753,8 +804,14 @@ describe("app key limits", () => {
       headers: REFS,
       body: responsesRequest,
     });
-    expect(response.status).toBe(429);
-    expect(await response.json()).toEqual({
+    expect(
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        429,
+        "safety_cap_reached",
+      ),
+    ).toEqual({
       error: {
         type: "safety_cap_reached",
         message:
@@ -768,6 +825,7 @@ describe("app key limits", () => {
       app: "sample-app",
       keyId: keyId(),
       window: "24h",
+      requestId: response.headers.get("X-Metered-Request-Id"),
     });
     expect(JSON.stringify(gateway.logs)).not.toContain(REQUEST_MARKER);
   });
@@ -782,8 +840,14 @@ describe("app key limits", () => {
     const response = await gateway.post("/openai/responses", {
       headers: REFS,
     });
-    expect(response.status).toBe(429);
-    expect(await response.json()).toEqual({
+    expect(
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        429,
+        "safety_cap_reached",
+      ),
+    ).toEqual({
       error: {
         type: "safety_cap_reached",
         message:
@@ -928,9 +992,8 @@ describe("requests that would hide the usage or be billed apart", () => {
   const geminiStream =
     "/genai/v1beta/models/example-gemini-vision-model:streamGenerateContent";
 
-  async function expectRefused(response: Response, type: string) {
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: { type } });
+  async function expectRefused(response: Response, type: MeteredErrorType) {
+    await expectMeteredError(response, gateway.logs, 400, type);
     expect(gateway.provider.received).toHaveLength(0);
     expect(gateway.store.usageRecords()).toHaveLength(0);
   }
@@ -952,6 +1015,16 @@ describe("requests that would hide the usage or be billed apart", () => {
     await expectRefused(
       await gateway.post(path, { headers: REFS }),
       "unsupported_query",
+    );
+  });
+
+  it("refuses a body that is not a JSON object", async () => {
+    await expectRefused(
+      await gateway.post("/openai/responses", {
+        headers: REFS,
+        body: "[]",
+      }),
+      "unsupported_body",
     );
   });
 
@@ -1231,8 +1304,13 @@ describe("resources", () => {
     const first = postStreamed(never());
     await Bun.sleep(100);
     const second = await gateway.post("/openai/responses", { headers: REFS });
-    expect(second.status).toBe(429);
-    expect((await first).status).toBe(408);
+    await expectMeteredError(
+      second,
+      gateway.logs,
+      429,
+      "too_many_concurrent_calls",
+    );
+    await expectMeteredError(await first, gateway.logs, 408, "request_timeout");
     const third = await gateway.post("/openai/responses", { headers: REFS });
     expect(third.status).toBe(200);
     expect(gateway.provider.received).toHaveLength(1);
@@ -1290,12 +1368,16 @@ describe("resources", () => {
     const response = await gateway.post("/openai/responses", {
       headers: REFS,
     });
-    expect(response.status).toBe(500);
-    expect(await response.text()).not.toContain(REQUEST_MARKER);
+    expect(
+      JSON.stringify(
+        await expectMeteredError(response, gateway.logs, 500, "gateway_error"),
+      ),
+    ).not.toContain(REQUEST_MARKER);
     expect(gateway.logs).toContainEqual({
       level: "error",
       msg: "request failed",
       error: "TypeError",
+      requestId: response.headers.get("X-Metered-Request-Id"),
     });
     expect(JSON.stringify(gateway.logs)).not.toContain(REQUEST_MARKER);
   });
@@ -1393,6 +1475,20 @@ describe("usage records and logs", () => {
 });
 
 describe("other routes", () => {
+  it("answers 404 on a path no method serves, with its request id in the logs", async () => {
+    const response = await fetch(`${gateway.url}/openai/responses`);
+    await expectMeteredError(response, gateway.logs, 404, "unknown_route");
+    expect(gateway.logs).toEqual([
+      {
+        level: "warn",
+        msg: "request refused",
+        status: 404,
+        reason: "unknown_route",
+        requestId: response.headers.get("X-Metered-Request-Id"),
+      },
+    ]);
+  });
+
   it("answers the health check without a key, revealing nothing", async () => {
     const response = await fetch(`${gateway.url}/healthz`);
     expect(response.status).toBe(200);
@@ -1401,7 +1497,7 @@ describe("other routes", () => {
 
   it("answers 404 on a path that is not a route, forwarding nothing", async () => {
     const response = await gateway.post("/openai/files", { headers: REFS });
-    expect(response.status).toBe(404);
+    await expectMeteredError(response, gateway.logs, 404, "unknown_route");
     expect(gateway.provider.received).toHaveLength(0);
   });
 });

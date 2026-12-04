@@ -10,6 +10,11 @@ import {
 } from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 import type { LogLine } from "./gateway";
+import {
+  meteredError,
+  newRequestId,
+  type PlainMeteredErrorType,
+} from "./metered-error";
 import type { KeyOwner, Store } from "./store";
 
 export type ConsumptionApiDependencies = {
@@ -57,10 +62,6 @@ async function boundedBody(request: Request): Promise<Uint8Array | null> {
   }
 }
 
-function apiError(status: number, type: string, message: string): Response {
-  return Response.json({ error: { type, message } }, { status });
-}
-
 /**
  * The consumption routes of the relay port (ADR 0019): a consuming app
  * reports its finished copies and reads its client's balance and statement.
@@ -83,14 +84,17 @@ export function createConsumptionApi(
   );
   const app = new Hono<ConsumptionEnv>();
 
-  function refused(status: number, type: string, message: string): Response {
+  function refused(type: PlainMeteredErrorType, message: string): Response {
+    const requestId = newRequestId();
+    const response = meteredError(type, message, requestId);
     log({
       level: "warn",
       msg: "consumption request refused",
-      status,
+      status: response.status,
       reason: type,
+      requestId,
     });
-    return apiError(status, type, message);
+    return response;
   }
 
   const paths = Object.values(CONSUMPTION_API_PATHS);
@@ -101,11 +105,11 @@ export function createConsumptionApi(
       );
       const owner = store.appOfKey(bearer?.[1] ?? "");
       if (owner === null) {
-        return refused(401, "invalid_app_key", "Missing or invalid app key.");
+        return refused("invalid_app_key", "Missing or invalid app key.");
       }
       const body = await boundedBody(c.req.raw);
       if (body === null) {
-        return refused(413, "request_too_large", "The request is too large.");
+        return refused("request_too_large", "The request is too large.");
       }
       const raw = c.req.raw;
       const check = await verifier.verify(
@@ -117,7 +121,6 @@ export function createConsumptionApi(
       );
       if (!check.ok || check.keyId !== owner.app) {
         return refused(
-          401,
           "unsigned_request",
           "The request must be signed with one of the app's signing keys.",
         );
@@ -139,14 +142,12 @@ export function createConsumptionApi(
     const report = consumptionReportSchema.safeParse(value);
     if (!report.success) {
       return refused(
-        400,
         "invalid_consumption_report",
         "A report holds copyRef, attemptRef and finishedAt (UTC), nothing else.",
       );
     }
     if (c.req.header(IDEMPOTENCY_KEY_HEADER) !== report.data.copyRef) {
       return refused(
-        400,
         "invalid_idempotency_key",
         `${IDEMPOTENCY_KEY_HEADER} must be the copy ref.`,
       );
@@ -158,14 +159,12 @@ export function createConsumptionApi(
     );
     if (result.kind === "no_calls") {
       return refused(
-        422,
         "attempt_without_calls",
         "The gateway has no call of this attempt: nothing to debit.",
       );
     }
     if (result.kind === "conflict") {
       return refused(
-        409,
         "idempotency_key_reused",
         "This copy was reported already, with another attempt or time.",
       );
@@ -186,8 +185,7 @@ export function createConsumptionApi(
   app.get(CONSUMPTION_API_PATHS.balance, (c) => {
     const balance = store.creditBalance(c.get("owner").app);
     if (balance === null) {
-      return apiError(
-        503,
+      return refused(
         "balance_unknown",
         "The admin has not sent a balance for this app yet.",
       );
@@ -198,7 +196,7 @@ export function createConsumptionApi(
   app.get(CONSUMPTION_API_PATHS.statement, (c) => {
     const month = monthSchema.safeParse(c.req.query("month"));
     if (!month.success) {
-      return refused(400, "invalid_month", "month must be YYYY-MM.");
+      return refused("invalid_month", "month must be YYYY-MM.");
     }
     return c.json<Statement>(store.statement(c.get("owner").app, month.data));
   });

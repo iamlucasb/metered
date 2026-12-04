@@ -11,6 +11,7 @@ import { createConsumptionApi } from "./consumption-api";
 import { NO_USAGE } from "./pricing";
 import type { UsageRecord } from "./store";
 import { startGateway, type TestGateway } from "./testing/harness";
+import { expectMeteredError } from "./testing/metered-error-assertions";
 
 const COPY = "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c";
 const FIRST_ATTEMPT = "a1a1a1a1a1a1a1a1a1a1";
@@ -169,10 +170,12 @@ describe("consumption reports", () => {
       { ...REPORT, finishedAt: "2030-01-15T11:00:00Z" },
     ]) {
       const response = await report(changed);
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({
-        error: { type: "idempotency_key_reused" },
-      });
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        409,
+        "idempotency_key_reused",
+      );
     }
   });
 
@@ -185,10 +188,12 @@ describe("consumption reports", () => {
       },
       { "Idempotency-Key": "c0000000000000000000000000000000" },
     );
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({
-      error: { type: "attempt_without_calls" },
-    });
+    await expectMeteredError(
+      response,
+      gateway.logs,
+      422,
+      "attempt_without_calls",
+    );
     expect(
       gateway.store.consumptionReports({ after: 0, limit: 10 }).reports,
     ).toEqual([]);
@@ -215,25 +220,31 @@ describe("consumption reports", () => {
       }),
       duplex: "half",
     } as RequestInit);
-    expect(response.status).toBe(413);
+    await expectMeteredError(response, gateway.logs, 413, "request_too_large");
   });
 
   it("needs the copy ref as idempotency key", async () => {
     for (const headers of [{}, { "Idempotency-Key": FIRST_ATTEMPT }]) {
       const response = await report(REPORT, headers);
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({
-        error: { type: "invalid_idempotency_key" },
-      });
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        400,
+        "invalid_idempotency_key",
+      );
     }
   });
 
   it("refuses a report with anything but refs and a time, naming no value", async () => {
     const response = await report({ ...REPORT, label: "A learner's copy" });
-    expect(response.status).toBe(400);
-    const text = await response.text();
-    expect(text).toContain("invalid_consumption_report");
-    expect(text).not.toContain("learner");
+    const body = await expectMeteredError(
+      response,
+      gateway.logs,
+      400,
+      "invalid_consumption_report",
+    );
+    expect(JSON.stringify(body)).not.toContain("learner");
+    expect(JSON.stringify(gateway.logs)).not.toContain("learner");
     expect(
       gateway.store.consumptionReports({ after: 0, limit: 10 }).reports,
     ).toEqual([]);
@@ -260,10 +271,7 @@ describe("the app's signature", () => {
     const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance, {
       signer: null,
     });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({
-      error: { type: "unsigned_request" },
-    });
+    await expectMeteredError(response, gateway.logs, 401, "unsigned_request");
   });
 
   it("refuses a signature by another app's key, even a registered one", async () => {
@@ -286,7 +294,7 @@ describe("the app's signature", () => {
     const [listed] = gateway.store.listAppSigningKeys();
     gateway.store.revokeAppSigningKey(listed?.id ?? 0);
     const response = await report();
-    expect(response.status).toBe(401);
+    await expectMeteredError(response, gateway.logs, 401, "unsigned_request");
   });
 
   it("refuses a request replayed to a gateway restarted on the same store, even in the same second", async () => {
@@ -310,20 +318,14 @@ describe("the app's signature", () => {
     const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance, {
       headers: { authorization: `Bearer mtr_${"x".repeat(43)}` },
     });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({
-      error: { type: "invalid_app_key" },
-    });
+    await expectMeteredError(response, gateway.logs, 401, "invalid_app_key");
   });
 });
 
 describe("balance", () => {
   it("answers 503 until the admin has sent a balance", async () => {
     const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({
-      error: { type: "balance_unknown" },
-    });
+    await expectMeteredError(response, gateway.logs, 503, "balance_unknown");
   });
 
   it("answers the last balance the admin sent, its date, and the reports not debited since", async () => {
@@ -421,6 +423,6 @@ describe("statement", () => {
       "GET",
       `${CONSUMPTION_API_PATHS.statement}?month=2030-13`,
     );
-    expect(response.status).toBe(400);
+    await expectMeteredError(response, gateway.logs, 400, "invalid_month");
   });
 });

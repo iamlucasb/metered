@@ -124,7 +124,8 @@ _Avoid_: Error, failure
 
 **Metered error**:
 An error the gateway answers itself, such as a refused app key or exhausted
-credits, never a provider's: its type is in the `X-Metered-Error` header.
+credits, never a provider's: its type is in the `X-Metered-Error` header,
+and its request id, also in the gateway's log line, in `X-Metered-Request-Id`.
 _Avoid_: Gateway error (one type of it), provider error
 
 **Usage record**:
