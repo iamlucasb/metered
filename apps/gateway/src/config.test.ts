@@ -36,6 +36,26 @@ describe("loadConfig", () => {
     });
   });
 
+  it("keeps client states above a threshold floor of −50 credits and within a version step of 1 000, by default", () => {
+    expect(loadConfig(minimal).clientStateRules).toEqual({
+      thresholdFloorHundredths: -5_000,
+      maxVersionStep: 1_000,
+    });
+    expect(
+      loadConfig({
+        ...minimal,
+        THRESHOLD_FLOOR_CREDITS: "-20",
+        MAX_CLIENT_STATE_VERSION_STEP: "50",
+      }).clientStateRules,
+    ).toEqual({ thresholdFloorHundredths: -2_000, maxVersionStep: 50 });
+    expect(() =>
+      loadConfig({ ...minimal, THRESHOLD_FLOOR_CREDITS: "-1.5" }),
+    ).toThrow("THRESHOLD_FLOOR_CREDITS");
+    expect(() =>
+      loadConfig({ ...minimal, MAX_CLIENT_STATE_VERSION_STEP: "0" }),
+    ).toThrow("MAX_CLIENT_STATE_VERSION_STEP");
+  });
+
   it("sets up Vertex AI from the service account, in the eu multi-region", () => {
     const config = loadConfig({
       ...minimal,

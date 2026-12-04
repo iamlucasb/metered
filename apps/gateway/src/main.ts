@@ -79,6 +79,7 @@ function serveInternalApi() {
             },
           },
         ),
+        clientStateRules: config.clientStateRules,
         log,
       }).fetch,
     });

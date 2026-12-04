@@ -4,8 +4,10 @@ import {
   type AppModelUsage,
   type AppSigningKeyListing,
   appKeyLimitsSchema,
+  type ClientState,
   type ConsumptionReportPage,
   type CopyUsageList,
+  clientStateSchema,
   consumptionDebitsSchema,
   createSignedRequestVerifier,
   creditBalancesSchema,
@@ -26,7 +28,7 @@ import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
 import { appKeyLimitsSetLine } from "./key-command";
 import type { PriceLists } from "./price-lists";
-import type { Store } from "./store";
+import type { ClientStateRules, Store } from "./store";
 import { runUsageSummary } from "./usage-summary";
 
 export type InternalApiDependencies = {
@@ -49,16 +51,42 @@ export type InternalApiDependencies = {
     | "consumptionReports"
     | "recordConsumptionDebits"
     | "replaceCreditBalances"
+    | "acceptClientState"
+    | "clientStates"
   >;
   /** The price list in force; the admin activates the ones it approves. */
   readonly priceLists: Pick<PriceLists, "active" | "activate">;
   /** Checks the admin's signature on each request (ADR 0015). */
   readonly verifier: SignedRequestVerifier;
+  /** What a client state must respect to be kept (ADR 0030). */
+  readonly clientStateRules: ClientStateRules;
   readonly log: (line: LogLine) => void;
   /** Requests a minute, all callers together; default 600. */
   readonly requestsPerMinute?: number;
   readonly now?: () => number;
 };
+
+/** How the internal API answers each refused client state, and logs it. */
+const CLIENT_STATE_REFUSALS = {
+  stale: {
+    status: 409,
+    type: "stale_client_state",
+    message: "The gateway holds this version or a newer one.",
+    reason: "stale version",
+  },
+  too_far: {
+    status: 409,
+    type: "version_step_too_large",
+    message: "The version is too far above the one the gateway holds.",
+    reason: "version step too large",
+  },
+  under_floor: {
+    status: 422,
+    type: "threshold_under_floor",
+    message: "The threshold is under the gateway's floor.",
+    reason: "threshold under floor",
+  },
+} as const;
 
 export type InternalApi = Hono<{ Variables: { body: Uint8Array } }>;
 
@@ -88,11 +116,12 @@ function isEd25519PublicKey(publicKey: string): boolean {
 }
 
 function apiError(
-  status: 400 | 401 | 404 | 409 | 429,
+  status: 400 | 401 | 404 | 409 | 422 | 429,
   type: string,
   message: string,
+  numbers: Record<string, unknown> = {},
 ) {
-  return Response.json({ error: { type, message } }, { status });
+  return Response.json({ error: { type, message }, ...numbers }, { status });
 }
 
 /**
@@ -105,7 +134,7 @@ function apiError(
 export function createInternalApi(
   dependencies: InternalApiDependencies,
 ): InternalApi {
-  const { store, priceLists, verifier, log } = dependencies;
+  const { store, priceLists, verifier, clientStateRules, log } = dependencies;
   const app: InternalApi = new Hono();
   const limit = dependencies.requestsPerMinute ?? 600;
   const now = dependencies.now ?? Date.now;
@@ -374,6 +403,56 @@ export function createInternalApi(
       );
     }
     return c.json({ apps: parsed.data.balances.length });
+  });
+
+  app.get(INTERNAL_API_PATHS.clientStates, (c) =>
+    c.json<ClientState[]>(store.clientStates()),
+  );
+
+  app.post(INTERNAL_API_PATHS.clientStates, (c) => {
+    const parsed = clientStateSchema.safeParse(jsonBody(c));
+    if (!parsed.success) {
+      return apiError(
+        400,
+        "invalid_client_state",
+        "The client state does not follow the schema.",
+      );
+    }
+    const state = parsed.data;
+    const accepted = store.acceptClientState(
+      state,
+      clientStateRules,
+      new Date(now()).toISOString(),
+    );
+    if (accepted.kind !== "accepted") {
+      const refusal = CLIENT_STATE_REFUSALS[accepted.kind];
+      log({
+        level: "warn",
+        msg: "client state refused",
+        clientId: state.clientId,
+        version: state.version,
+        heldVersion: accepted.held?.version ?? null,
+        reason: refusal.reason,
+      });
+      return apiError(
+        refusal.status,
+        refusal.type,
+        refusal.message,
+        accepted.kind === "under_floor"
+          ? {
+              thresholdFloorHundredths:
+                clientStateRules.thresholdFloorHundredths,
+            }
+          : { held: accepted.held },
+      );
+    }
+    log({
+      level: "info",
+      msg: "client state received",
+      clientId: state.clientId,
+      version: state.version,
+    });
+    return c.json({ clientId: state.clientId, version: state.version });
   });
 
   app.get(INTERNAL_API_PATHS.appSigningKeys, (c) =>

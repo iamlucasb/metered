@@ -37,6 +37,12 @@ export const INTERNAL_API_PATHS = {
   consumptionDebits: "/v1/consumption-reports/debits",
   /** POST {@link CreditBalances}: every app's balance, replacing the last ones. */
   creditBalances: "/v1/credit-balances",
+  /**
+   * GET: the {@link ClientState} the gateway holds for each client; POST a
+   * client state: kept if its version is above the one held (409 when it
+   * is not, with the state held).
+   */
+  clientStates: "/v1/client-states",
   /** GET: the apps' public signing keys; POST `{ app, publicKey }`: a new one. */
   appSigningKeys: "/v1/app-signing-keys",
   /** POST: revokes the signing key. */
@@ -301,6 +307,29 @@ export const creditBalancesSchema = z.strictObject({
     .max(1000),
 });
 export type CreditBalances = z.infer<typeof creditBalancesSchema>;
+
+/**
+ * A client's full state, as the admin sends it to the gateway (ADR 0030):
+ * never a delta, so a lost send is repaired by the next one. The version
+ * goes up by one at each change of the state; the gateway keeps the
+ * highest and refuses an older or equal one.
+ */
+export const clientStateSchema = z.strictObject({
+  clientId: z.number().int().positive(),
+  version: z.number().int().positive(),
+  balanceHundredths: hundredths,
+  /** The blocking threshold; it may be negative (an overdraft). */
+  thresholdHundredths: hundredths,
+  /**
+   * The client rate: hundredths of a credit for a million dollars of real
+   * cost (2 300 hundredths a dollar: 2 300 000 000).
+   */
+  rateHundredthsPerMillionUsd: z.number().int().positive(),
+  /** The apps whose calls the client pays for. */
+  apps: z.array(appNameSchema).max(1000),
+});
+export type ClientState = z.infer<typeof clientStateSchema>;
+export const clientStatesSchema = z.array(clientStateSchema);
 
 /** An app's public signing key: what checks its consumption requests. */
 export const appSigningKeyListingSchema = z.strictObject({
