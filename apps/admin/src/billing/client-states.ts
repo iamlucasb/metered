@@ -93,7 +93,7 @@ export function createClientStates(dependencies: {
     if (client === null || pricing === null) return null;
     const content: VersionedContent = {
       balanceHundredths: ledger.balance(clientId),
-      thresholdHundredths: client.blockingThresholdHundredths,
+      blockingThresholdHundredths: client.blockingThresholdHundredths,
       rateHundredthsPerMillionUsd: clientRateOf(pricing),
       apps: [...client.apps].sort(),
     };
@@ -111,8 +111,20 @@ export function createClientStates(dependencies: {
     version: row.version,
     ...(JSON.parse(row.state) as VersionedContent),
   });
-  const sameState = (a: ClientState, b: ClientState) =>
-    JSON.stringify(a) === JSON.stringify(b);
+  /** Field by field, the apps in any order. */
+  const sameState = (a: ClientState, b: ClientState) => {
+    const apps = [...a.apps].sort();
+    const otherApps = [...b.apps].sort();
+    return (
+      a.clientId === b.clientId &&
+      a.version === b.version &&
+      a.balanceHundredths === b.balanceHundredths &&
+      a.blockingThresholdHundredths === b.blockingThresholdHundredths &&
+      a.rateHundredthsPerMillionUsd === b.rateHundredthsPerMillionUsd &&
+      apps.length === otherApps.length &&
+      apps.every((app, index) => app === otherApps[index])
+    );
+  };
 
   // A new version clears a refusal of the threshold, never the need to
   // restart above the gateway.

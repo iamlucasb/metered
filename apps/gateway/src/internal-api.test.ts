@@ -895,7 +895,7 @@ describe("internal API: client states", () => {
     clientId: 1,
     version: 1,
     balanceHundredths: 10_000,
-    thresholdHundredths: -500,
+    blockingThresholdHundredths: -500,
     rateHundredthsPerMillionUsd: 400_000_000,
     apps: ["sample-app"],
     ...fields,
@@ -1008,10 +1008,10 @@ describe("internal API: client states", () => {
   });
 
   it("refuses a threshold under the floor, and logs it, keeping the state held", async () => {
-    await send(state({ thresholdHundredths: -5_000 }));
+    await send(state({ blockingThresholdHundredths: -5_000 }));
     logs.length = 0;
     const refused = await send(
-      state({ version: 2, thresholdHundredths: -5_001 }),
+      state({ version: 2, blockingThresholdHundredths: -5_001 }),
     );
     expect(refused.status).toBe(422);
     expect(await refused.json()).toEqual({
@@ -1022,7 +1022,7 @@ describe("internal API: client states", () => {
       thresholdFloorHundredths: -5_000,
     });
     expect(store.clientStates()).toEqual([
-      state({ thresholdHundredths: -5_000 }),
+      state({ blockingThresholdHundredths: -5_000 }),
     ]);
     expect(logs).toEqual([
       {
@@ -1036,13 +1036,22 @@ describe("internal API: client states", () => {
     ]);
   });
 
-  it("moves an app to the client whose state names it last", async () => {
-    await send(state({ apps: ["sample-app", "other-app"] }));
+  it("keeps each state as sent, an app named by two clients included", async () => {
+    // An app moving from one client to another, the second state first.
     await send(state({ clientId: 2, apps: ["other-app"] }));
+    await send(state({ apps: ["other-app", "sample-app"] }));
     expect(store.clientStates()).toEqual([
-      state({ apps: ["sample-app"] }),
+      state({ apps: ["other-app", "sample-app"] }),
       state({ clientId: 2, apps: ["other-app"] }),
     ]);
+  });
+
+  it("refuses an old state as stale, whatever its threshold", async () => {
+    await send(state({ version: 2 }));
+    const replayed = await send(
+      state({ version: 1, blockingThresholdHundredths: -9_000 }),
+    );
+    expect(replayed.status).toBe(409);
   });
 
   it("refuses a state that does not follow the schema", async () => {
@@ -1051,6 +1060,7 @@ describe("internal API: client states", () => {
       { ...state(), version: 0 },
       { ...state(), balanceHundredths: 1.5 },
       { ...state(), apps: ["admin"] },
+      { ...state(), apps: ["sample-app", "sample-app"] },
       { ...state(), note: "anything" },
     ]) {
       expect((await send(body)).status).toBe(400);

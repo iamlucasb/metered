@@ -214,9 +214,9 @@ export type Store = {
   /** An app's last balance from the admin, or null if it never sent one. */
   creditBalance(app: string): CreditBalance | null;
   /**
-   * Keeps a client's state if it follows the rules: its version above the
-   * one held, by at most the step, and its threshold not under the floor.
-   * Its apps leave any other client.
+   * Keeps a client's state, as sent, if it follows the rules: its version
+   * above the one held, by at most the step, and its blocking threshold not
+   * under the floor.
    */
   acceptClientState(
     state: ClientState,
@@ -323,13 +323,14 @@ CREATE TABLE IF NOT EXISTS client_states (
   client_id INTEGER PRIMARY KEY,
   version INTEGER NOT NULL,
   balance_hundredths INTEGER NOT NULL,
-  threshold_hundredths INTEGER NOT NULL,
+  blocking_threshold_hundredths INTEGER NOT NULL,
   rate_hundredths_per_million_usd INTEGER NOT NULL,
   received_at TEXT NOT NULL
 ) STRICT;
-CREATE TABLE IF NOT EXISTS client_apps (
-  app TEXT PRIMARY KEY,
-  client_id INTEGER NOT NULL REFERENCES client_states (client_id)
+CREATE TABLE IF NOT EXISTS client_state_apps (
+  client_id INTEGER NOT NULL REFERENCES client_states (client_id),
+  app TEXT NOT NULL,
+  PRIMARY KEY (client_id, app)
 ) STRICT;
 `;
 
@@ -627,17 +628,17 @@ export function openStore(path: string): Store {
     client_id: number;
     version: number;
     balance_hundredths: number;
-    threshold_hundredths: number;
+    blocking_threshold_hundredths: number;
     rate_hundredths_per_million_usd: number;
   };
   const appsOfClient = db.query<{ app: string }, [number]>(
-    "SELECT app FROM client_apps WHERE client_id = ? ORDER BY app",
+    "SELECT app FROM client_state_apps WHERE client_id = ? ORDER BY app",
   );
   const clientStateOf = (row: ClientStateRow): ClientState => ({
     clientId: row.client_id,
     version: row.version,
     balanceHundredths: row.balance_hundredths,
-    thresholdHundredths: row.threshold_hundredths,
+    blockingThresholdHundredths: row.blocking_threshold_hundredths,
     rateHundredthsPerMillionUsd: row.rate_hundredths_per_million_usd,
     apps: appsOfClient.all(row.client_id).map((app) => app.app),
   });
@@ -649,10 +650,6 @@ export function openStore(path: string): Store {
       const row = heldClientState.get(state.clientId);
       const held = row === null ? null : clientStateOf(row);
       const heldVersion = held?.version ?? 0;
-      // A typo or a leaked signing key must not open a large overdraft.
-      if (state.thresholdHundredths < rules.thresholdFloorHundredths) {
-        return { kind: "under_floor", held } as const;
-      }
       if (held !== null && state.version <= heldVersion) {
         return { kind: "stale", held } as const;
       }
@@ -660,29 +657,32 @@ export function openStore(path: string): Store {
       if (state.version - heldVersion > rules.maxVersionStep) {
         return { kind: "too_far", held } as const;
       }
+      // A typo or a leaked signing key must not open a large overdraft.
+      if (state.blockingThresholdHundredths < rules.thresholdFloorHundredths) {
+        return { kind: "under_floor", held } as const;
+      }
       db.query(
         `INSERT INTO client_states (client_id, version, balance_hundredths,
-           threshold_hundredths, rate_hundredths_per_million_usd, received_at)
+           blocking_threshold_hundredths, rate_hundredths_per_million_usd, received_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (client_id) DO UPDATE SET version = ?2,
-           balance_hundredths = ?3, threshold_hundredths = ?4,
+           balance_hundredths = ?3, blocking_threshold_hundredths = ?4,
            rate_hundredths_per_million_usd = ?5, received_at = ?6`,
       ).run(
         state.clientId,
         state.version,
         state.balanceHundredths,
-        state.thresholdHundredths,
+        state.blockingThresholdHundredths,
         state.rateHundredthsPerMillionUsd,
         receivedAt,
       );
-      db.query("DELETE FROM client_apps WHERE client_id = ?").run(
+      db.query("DELETE FROM client_state_apps WHERE client_id = ?").run(
         state.clientId,
       );
-      const attach = db.query(
-        `INSERT INTO client_apps (app, client_id) VALUES (?1, ?2)
-         ON CONFLICT (app) DO UPDATE SET client_id = ?2`,
+      const addApp = db.query(
+        "INSERT INTO client_state_apps (client_id, app) VALUES (?, ?)",
       );
-      for (const app of state.apps) attach.run(app, state.clientId);
+      for (const app of state.apps) addApp.run(state.clientId, app);
       return { kind: "accepted" } as const;
     },
   );

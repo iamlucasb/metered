@@ -319,14 +319,17 @@ export const clientStateSchema = z.strictObject({
   version: z.number().int().positive(),
   balanceHundredths: hundredths,
   /** The blocking threshold; it may be negative (an overdraft). */
-  thresholdHundredths: hundredths,
+  blockingThresholdHundredths: hundredths,
   /**
    * The client rate: hundredths of a credit for a million dollars of real
    * cost (2 300 hundredths a dollar: 2 300 000 000).
    */
   rateHundredthsPerMillionUsd: z.number().int().positive(),
-  /** The apps whose calls the client pays for. */
-  apps: z.array(appNameSchema).max(1000),
+  /** The apps whose calls the client pays for, each once. */
+  apps: z
+    .array(appNameSchema)
+    .max(1000)
+    .refine((apps) => new Set(apps).size === apps.length, "an app once"),
 });
 export type ClientState = z.infer<typeof clientStateSchema>;
 export const clientStatesSchema = z.array(clientStateSchema);

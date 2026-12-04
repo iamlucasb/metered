@@ -381,7 +381,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     const state = parsed.data;
     fake.sentClientStates.push(state);
     // The gateway's defaults: a floor of −50 credits, a step of 1 000.
-    if (state.thresholdHundredths < -5_000) {
+    if (state.blockingThresholdHundredths < -5_000) {
       return c.json(
         { error: { type: "threshold_under_floor", message: "" } },
         422,

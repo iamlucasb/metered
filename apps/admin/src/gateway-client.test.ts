@@ -159,7 +159,7 @@ describe("gateway client: consumption and signing keys", () => {
       clientId: 1,
       version: 2,
       balanceHundredths: 10_000,
-      thresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
       rateHundredthsPerMillionUsd: 400_000_000,
       apps: ["sample-app-prod"],
     };
@@ -176,7 +176,7 @@ describe("gateway client: consumption and signing keys", () => {
       await client.sendClientState({
         ...state,
         version: 3,
-        thresholdHundredths: -5_001,
+        blockingThresholdHundredths: -5_001,
       }),
     ).toEqual({ kind: "under_floor" });
     gateway.failWith = 503;

@@ -1812,7 +1812,7 @@ describe("admin: clients", () => {
         clientId: 1,
         version: 7,
         balanceHundredths: 2_000,
-        thresholdHundredths: 0,
+        blockingThresholdHundredths: 0,
         rateHundredthsPerMillionUsd: 400_000_000,
         apps: [],
       },

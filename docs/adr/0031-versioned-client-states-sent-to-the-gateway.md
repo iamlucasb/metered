@@ -27,12 +27,14 @@ and two changes may share a second.
   compares each client's state with its last version; a state that changed
   (a grant, a debit, a refund, an adjustment, a credit note, the threshold,
   the price or the exchange rate, an app attached or detached) gets the
-  next version. The debits of one sync make one version, not one per copy.
+  next version. Each change in the admin asks for a sync at once, so each
+  gets its own version; changes made between two syncs, such as the debits
+  of one sync, make one version together, not one per copy.
   A client without a price, or without an exchange rate, has no rate and no
   state is sent for it.
-- **The gateway keeps the highest version, per client.** An older or equal
-  version is refused (`409 stale_client_state`), with the state held, and
-  logged; an app named in a new state leaves any other client.
+- **The gateway keeps the highest version, per client**, as sent. An older
+  or equal version is refused (`409 stale_client_state`), with the state
+  held, and logged.
 - **A change is applied once the gateway confirmed its version.** Until
   the gateway holds the client's current state, the client's page shows it
   pending, and each sync sends it again. Each sync reads first the states
@@ -82,6 +84,9 @@ and two changes may share a second.
 - `THRESHOLD_FLOOR_CREDITS` is set on both services; a gateway floor above
   the admin's leaves the states it refuses shown as refused on the client's
   page.
+- While an app moves from one client to another, two states may name it
+  for a moment; which client its calls count for is settled with the
+  gateway's refusals, which read these states.
 - The balances of ADR 0019 (per app, compared by `asOf`) are still sent and
   still serve `GET /v1/balance`; refusing calls on the live balance, the
   balance headers and retiring those balances come with the gateway's

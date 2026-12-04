@@ -47,7 +47,7 @@ function expected(
     clientId: 1,
     version,
     balanceHundredths: 10_000,
-    thresholdHundredths: -500,
+    blockingThresholdHundredths: -500,
     rateHundredthsPerMillionUsd: RATE,
     apps: ["sample-app-prod"],
     ...fields,
@@ -123,10 +123,13 @@ describe("client states", () => {
     expect(gateway.sentClientStates).toEqual([
       expected(1),
       expected(2, { balanceHundredths: 10_500 }),
-      expected(3, { balanceHundredths: 10_500, thresholdHundredths: -1_000 }),
+      expected(3, {
+        balanceHundredths: 10_500,
+        blockingThresholdHundredths: -1_000,
+      }),
       expected(4, {
         balanceHundredths: 10_500,
-        thresholdHundredths: -1_000,
+        blockingThresholdHundredths: -1_000,
         rateHundredthsPerMillionUsd: 2 * RATE,
       }),
     ]);
