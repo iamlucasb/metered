@@ -65,7 +65,7 @@ const envSchema = z.object({
   ADMIN_PUBLIC_KEY: optional(z.string()),
   /**
    * The lowest blocking threshold a client state may carry, in whole
-   * credits, against a typo or a leaked admin key (ADR 0030).
+   * credits, against a typo or a leaked admin key (ADR 0031).
    */
   THRESHOLD_FLOOR_CREDITS: optional(
     z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000),
@@ -111,7 +111,7 @@ export type Config = {
     /** One key, or two during a rotation. */
     readonly adminPublicKeys: readonly string[];
   } | null;
-  /** What a client state the admin sends must respect (ADR 0030). */
+  /** What a client state the admin sends must respect (ADR 0031). */
   readonly clientStateRules: ClientStateRules;
 };
 

@@ -309,7 +309,7 @@ export const creditBalancesSchema = z.strictObject({
 export type CreditBalances = z.infer<typeof creditBalancesSchema>;
 
 /**
- * A client's full state, as the admin sends it to the gateway (ADR 0030):
+ * A client's full state, as the admin sends it to the gateway (ADR 0031):
  * never a delta, so a lost send is repaired by the next one. The version
  * goes up by one at each change of the state; the gateway keeps the
  * highest and refuses an older or equal one.

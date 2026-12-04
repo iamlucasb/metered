@@ -101,7 +101,7 @@ export type ConsumptionReportResult =
   /** The reported attempt has no call: nothing to debit, a wrong ref. */
   | { readonly kind: "no_calls" };
 
-/** What a client state must respect to be kept (ADR 0030). */
+/** What a client state must respect to be kept (ADR 0031). */
 export type ClientStateRules = {
   /** The lowest blocking threshold a client may have, in hundredths. */
   readonly thresholdFloorHundredths: number;
@@ -110,7 +110,7 @@ export type ClientStateRules = {
 };
 
 /**
- * What the gateway did with a client state the admin sent (ADR 0030); a
+ * What the gateway did with a client state the admin sent (ADR 0031); a
  * refused one leaves the state held as it was.
  */
 export type ClientStateAcceptance =

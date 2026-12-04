@@ -44,7 +44,7 @@ export function debitOf(costMicroUsd: number, pricing: DebitPricing): number {
 
 /**
  * The client rate the gateway turns real costs into credits with
- * (ADR 0030): hundredths of a credit for a million dollars, the same
+ * (ADR 0031): hundredths of a credit for a million dollars, the same
  * rate × multiple ÷ credit price as {@link debitOf}, half up, at least 1.
  */
 export function clientRateOf(pricing: DebitPricing): number {

@@ -72,7 +72,7 @@ const envSchema = z.object({
   ).transform((value) => value ?? 10_000),
   /**
    * The lowest blocking threshold a client may be given, in whole credits;
-   * the gateway refuses a state under its own (ADR 0030).
+   * the gateway refuses a state under its own (ADR 0031).
    */
   THRESHOLD_FLOOR_CREDITS: optional(
     z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000),

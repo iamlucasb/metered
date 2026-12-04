@@ -187,7 +187,7 @@ export type FakeGateway = {
   readonly debits: ConsumptionDebits["debits"][];
   /** The last balances the admin sent. */
   balances: CreditBalances | null;
-  /** The client states held, as the gateway keeps them (ADR 0030). */
+  /** The client states held, as the gateway keeps them (ADR 0031). */
   clientStates: ClientState[];
   /** Every client state the admin sent, kept or not. */
   readonly sentClientStates: ClientState[];

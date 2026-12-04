@@ -12,7 +12,7 @@ export type ClientInput = {
   /** A balance alert goes out when the balance falls under it. */
   readonly lowBalanceThresholdHundredths: number;
   /**
-   * The gateway refuses the client's calls under it (ADR 0030); it may be
+   * The gateway refuses the client's calls under it (ADR 0031); it may be
    * negative, an overdraft, down to the configured floor.
    */
   readonly blockingThresholdHundredths: number;

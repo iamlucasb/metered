@@ -41,7 +41,7 @@ export type ClientStateSyncOutcome = {
 };
 
 /**
- * The full state of each client the gateway refuses calls with (ADR 0030):
+ * The full state of each client the gateway refuses calls with (ADR 0031):
  * its balance, blocking threshold, client rate and apps, under a version
  * that goes up by one at each change. The admin sends every state the
  * gateway does not hold yet, at each sync, until it does; a change is

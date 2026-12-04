@@ -683,7 +683,7 @@ function CancelInvoiceForm(props: {
 
 /**
  * Where the client's state stands on the gateway: a change is applied only
- * once the gateway confirmed its version (ADR 0030).
+ * once the gateway confirmed its version (ADR 0031).
  */
 function ClientStatePanel(props: {
   status: ClientStateStatus;
@@ -729,8 +729,9 @@ function ClientStatePanel(props: {
           </strong>
           , que l'admin ne peut pas suivre (version {status.version} ici) : un
           admin ou une passerelle restauré d'une sauvegarde ? Rien n'est envoyé
-          tant que vous n'avez pas vérifié les soldes (runbook, « Resynchroniser
-          les états des clients ») puis repris au-dessus de la passerelle.
+          tant que vous n'avez pas vérifié les soldes (runbook, «
+          Resynchronising the client states ») puis repris au-dessus de la
+          passerelle.
           <ActionForm
             action="/client-states/restart"
             csrfToken={props.csrfToken}
@@ -772,7 +773,7 @@ export function ClientView(props: {
   confirmation?: Confirmation | null;
   /** A refused tariff, as typed: its form opens with it. */
   priceForm?: PriceFormValues | null;
-  /** Where the client's state stands on the gateway (ADR 0030). */
+  /** Where the client's state stands on the gateway (ADR 0031). */
   stateStatus: ClientStateStatus;
   /** The lowest blocking threshold allowed, in hundredths. */
   thresholdFloorHundredths: number;

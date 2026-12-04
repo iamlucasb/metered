@@ -130,6 +130,9 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
 - **The admin's secrets as files**: the gateway reads its secrets from
   `_FILE` variables; the admin (its signing key, the SMTP password) does
   not yet ([ADR 0025](docs/adr/0025-secrets-from-files-and-rotation.md)).
+- **Client states**: whether an inactive client's state is still sent, and
+  one shared threshold floor rather than a variable on each service
+  ([ADR 0031](docs/adr/0031-versioned-client-states-sent-to-the-gateway.md)).
 - **Anchoring the audit log's head** off the server
   ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)).
 - **Package names.** The workspace packages are named `@metered/*` and

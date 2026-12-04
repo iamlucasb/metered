@@ -83,7 +83,7 @@ export type GatewayClient = {
   revokeAppSigningKey(id: number): Promise<boolean>;
 };
 
-/** What the gateway did with a client state (ADR 0030). */
+/** What the gateway did with a client state (ADR 0031). */
 export type ClientStateAnswer =
   | { readonly kind: "accepted" }
   /**

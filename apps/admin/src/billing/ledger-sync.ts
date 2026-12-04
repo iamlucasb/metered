@@ -25,7 +25,7 @@ export type SyncOutcome = {
  * The link between the gateway's consumption reports and the admin's ledger
  * (ADR 0019): the admin pulls the new reports through the gateway's internal
  * API, debits them, then sends back each debit and every app's balance, which
- * the gateway serves to the apps, and the clients' states (ADR 0030). The
+ * the gateway serves to the apps, and the clients' states (ADR 0031). The
  * gateway never calls the admin. A run asked for during another one runs
  * once after it.
  */

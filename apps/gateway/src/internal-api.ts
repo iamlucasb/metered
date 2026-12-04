@@ -58,7 +58,7 @@ export type InternalApiDependencies = {
   readonly priceLists: Pick<PriceLists, "active" | "activate">;
   /** Checks the admin's signature on each request (ADR 0015). */
   readonly verifier: SignedRequestVerifier;
-  /** What a client state must respect to be kept (ADR 0030). */
+  /** What a client state must respect to be kept (ADR 0031). */
   readonly clientStateRules: ClientStateRules;
   readonly log: (line: LogLine) => void;
   /** Requests a minute, all callers together; default 600. */

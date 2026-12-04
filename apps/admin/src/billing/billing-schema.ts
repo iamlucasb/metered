@@ -165,11 +165,11 @@ CREATE TRIGGER credit_notes_kept_delete
 CREATE INDEX credit_notes_by_invoice ON credit_notes (invoice_id);
 ALTER TABLE reminders ADD COLUMN withdrawn_at TEXT;`,
   // The blocking threshold the gateway refuses calls under, possibly
-  // negative (an overdraft); 0 for the clients created before it (ADR 0030).
+  // negative (an overdraft); 0 for the clients created before it (ADR 0031).
   `ALTER TABLE clients ADD COLUMN blocking_threshold_hundredths INTEGER NOT NULL
   DEFAULT 0;`,
   // The last version of each client's state and what the gateway said of
-  // it (ADR 0030): `state` is its JSON without the version; a null
+  // it (ADR 0031): `state` is its JSON without the version; a null
   // `confirmed_at` is a change pending on the gateway.
   `CREATE TABLE client_states (
   client_id INTEGER PRIMARY KEY REFERENCES clients (id),
