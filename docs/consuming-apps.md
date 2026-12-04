@@ -87,7 +87,11 @@ await fetch(url, {
 
 A request without a valid app key gets `401 invalid_app_key`; without a
 valid signature by one of the app's keys, `401 unsigned_request`. Errors are
-JSON: `{"error": {"type": "…", "message": "…"}}`.
+JSON: `{"error": {"type": "…", "message": "…"}}`, with the type in the
+`X-Metered-Error` header and a request id in `X-Metered-Request-Id`: give
+the operator that id, it is in the gateway's logs. Every error the gateway
+answers itself carries both headers, on AI calls too; a provider's error
+never does. `readMeteredError` of the package tells them apart.
 
 ## 4. Report each finished copy
 

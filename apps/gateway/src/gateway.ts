@@ -10,6 +10,11 @@ import {
   type ConsumptionApiDependencies,
   createConsumptionApi,
 } from "./consumption-api";
+import {
+  meteredError,
+  newRequestId,
+  type PlainMeteredErrorType,
+} from "./metered-error";
 import { NO_USAGE, type Pricer } from "./pricing";
 import type { CallOutcome, Store, UsageRecord } from "./store";
 import { createUpstream, type Upstream, type UpstreamCall } from "./upstream";
@@ -98,11 +103,6 @@ function relayedResponseHeaders(headers: Headers): Headers {
 function appKeyOf(headers: Headers): string | null {
   const bearer = /^Bearer\s+(\S+)$/i.exec(headers.get("authorization") ?? "");
   return bearer?.[1] ?? headers.get("x-goog-api-key");
-}
-
-/** An error the gateway itself answers, in the providers' JSON error shape. */
-function gatewayError(status: number, type: string, message: string): Response {
-  return Response.json({ error: { type, message } }, { status });
 }
 
 /** How reading the request body ended. */
@@ -248,18 +248,25 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   const upstream = dependencies.upstream ?? createUpstream(config);
   const callsInFlight = new Map<number, number>();
 
-  function refused(status: number, type: string, message: string): Response {
-    log({ level: "warn", msg: "call refused", status, reason: type });
-    return gatewayError(status, type, message);
-  }
-
   async function relay(
     request: Request,
     timeouts: RequestTimeouts | null,
   ): Promise<Response> {
+    const requestId = newRequestId();
+    const refused = (type: PlainMeteredErrorType, message: string) => {
+      const response = meteredError(type, message, requestId);
+      log({
+        level: "warn",
+        msg: "call refused",
+        status: response.status,
+        reason: type,
+        requestId,
+      });
+      return response;
+    };
     const owner = store.appOfKey(appKeyOf(request.headers) ?? "");
     if (owner === null) {
-      return refused(401, "invalid_app_key", "Missing or invalid app key.");
+      return refused("invalid_app_key", "Missing or invalid app key.");
     }
     // A provider may stay silent for minutes (reasoning, OCR): the call's
     // own deadlines end it, not the connection's idle timeout.
@@ -267,20 +274,19 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const url = new URL(request.url);
     const match = upstream.match(url.pathname, url.search);
     if (match.kind === "unknown") {
-      return refused(404, "unknown_route", "No such route on the gateway.");
+      return refused("unknown_route", "No such route on the gateway.");
     }
     const refs = readUsageRefs(request.headers);
-    if (!refs.ok) return refused(400, "invalid_usage_ref", refs.reason);
+    if (!refs.ok) return refused("invalid_usage_ref", refs.reason);
     if (match.kind === "not-configured") {
       return refused(
-        503,
         "provider_not_configured",
         `The gateway has no credentials for ${match.provider}.`,
       );
     }
     const call = match.call;
     const early = refusalBeforeBody(call, url.search, request.headers);
-    if (early !== null) return refused(400, early.type, early.message);
+    if (early !== null) return refused(early.type, early.message);
     const limits = store.appKeyLimits(owner.keyId);
     const operation = `${call.provider}/${call.operation}`;
     if (
@@ -288,7 +294,6 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       !(limits.operations as readonly string[]).includes(operation)
     ) {
       return refused(
-        403,
         "operation_not_allowed",
         "This app key may not call this operation.",
       );
@@ -296,7 +301,6 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const inFlight = callsInFlight.get(owner.keyId) ?? 0;
     if (inFlight >= config.maxConcurrentCallsPerKey) {
       return refused(
-        429,
         "too_many_concurrent_calls",
         "Too many calls in flight for this app key.",
       );
@@ -317,9 +321,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         app: owner.app,
         keyId: owner.keyId,
         window: capWindow,
+        requestId,
       });
       return refused(
-        429,
         "safety_cap_reached",
         `This app key has reached its safety cap for ${CAP_WINDOW_NAMES[capWindow]}.`,
       );
@@ -333,9 +337,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       if (count === 0) callsInFlight.delete(owner.keyId);
       else callsInFlight.set(owner.keyId, count);
     };
-    const refusedInFlight = (status: number, type: string, message: string) => {
+    const refusedInFlight = (type: PlainMeteredErrorType, message: string) => {
       release();
-      return refused(status, type, message);
+      return refused(type, message);
     };
 
     const read = await readBody(
@@ -346,19 +350,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     switch (read.kind) {
       case "too-large":
         return refusedInFlight(
-          413,
           "request_too_large",
           `The request is larger than ${config.maxBodyBytes} bytes.`,
         );
       case "cut":
-        return refusedInFlight(
-          400,
-          "request_not_read",
-          "The request body was cut.",
-        );
+        return refusedInFlight("request_not_read", "The request body was cut.");
       case "timeout":
         return refusedInFlight(
-          408,
           "request_timeout",
           "The request body did not arrive in time.",
         );
@@ -366,18 +364,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const body = read.body;
     const checked = checkBody(call, body);
     if (checked.kind === "refused") {
-      return refusedInFlight(
-        400,
-        checked.refusal.type,
-        checked.refusal.message,
-      );
+      return refusedInFlight(checked.refusal.type, checked.refusal.message);
     }
     if (
       limits.models !== null &&
       !limits.models.includes(`${call.provider}/${checked.model}`)
     ) {
       return refusedInFlight(
-        403,
         "model_not_allowed",
         "This app key may not use this model.",
       );
@@ -387,7 +380,6 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       !pricer.hasPrice(call.provider, checked.model)
     ) {
       return refusedInFlight(
-        403,
         "model_not_priced",
         "The gateway has no price for this model.",
       );
@@ -451,18 +443,19 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         msg: "provider unreachable",
         provider: call.provider,
         ...errorFields(error),
+        requestId,
       });
       finish(outcome);
       return outcome === "timeout"
-        ? gatewayError(
-            504,
+        ? meteredError(
             "provider_timeout",
             "The provider did not answer in time.",
+            requestId,
           )
-        : gatewayError(
-            502,
+        : meteredError(
             "provider_unreachable",
             "The provider could not be reached.",
+            requestId,
           );
     }
 
@@ -620,11 +613,29 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   // An unexpected error may carry content in its message: only its kind is
   // logged, and the app gets no detail.
   app.onError((error) => {
-    log({ level: "error", msg: "request failed", error: error.name });
-    return gatewayError(500, "gateway_error", "The gateway failed.");
+    const requestId = newRequestId();
+    log({
+      level: "error",
+      msg: "request failed",
+      error: error.name,
+      requestId,
+    });
+    return meteredError("gateway_error", "The gateway failed.", requestId);
   });
-  app.all("*", () =>
-    gatewayError(404, "unknown_route", "No such route on the gateway."),
-  );
+  app.all("*", () => {
+    const requestId = newRequestId();
+    log({
+      level: "warn",
+      msg: "request refused",
+      status: 404,
+      reason: "unknown_route",
+      requestId,
+    });
+    return meteredError(
+      "unknown_route",
+      "No such route on the gateway.",
+      requestId,
+    );
+  });
   return app;
 }

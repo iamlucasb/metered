@@ -50,7 +50,11 @@ without a price, `404`, `408` body not received in time, `413` body too
 large, `429` too many calls in flight or a safety cap reached, `500`
 gateway failure, `502` provider unreachable, `503` provider not configured,
 `504` provider timeout) are JSON: `{"error": {"type": "…", "message":
-"…"}}`. Provider errors are relayed as they are.
+"…"}}`, with the type in the `X-Metered-Error` header and a request id in
+`X-Metered-Request-Id`, also in the gateway's log line for the request.
+The type sets the status, as `METERED_ERROR_STATUS` of `packages/protocol`
+lists it. Provider errors, a provider's `429` included, are relayed as they
+are, without these headers.
 
 The gateway refuses with a `400`, before sending anything, a call that
 would hide its usage or add a cost the price list does not hold
