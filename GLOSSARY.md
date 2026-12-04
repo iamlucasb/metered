@@ -285,9 +285,15 @@ _Avoid_: Deleted invoice, void
 
 **Reminder**:
 A mail to a client's billing address, copied to the operator: an invoice
-still unpaid 30, 45 or 60 days after its date, or a balance falling under
-its threshold or to zero.
+still unpaid 30, 45 or 60 days after its date, or a balance alert.
 _Avoid_: Dunning, notification
+
+**Balance alert**:
+A reminder sent when the balance of the client's state the gateway holds
+crosses a threshold: under the low-balance threshold (low balance), under
+the blocking threshold (threshold reached: calls refused), or back above
+it (credits restored: calls accepted again); once per crossing.
+_Avoid_: Credit alert, notification
 
 **Statement**:
 A client's debited copies of a month, each with its real cost and credits.

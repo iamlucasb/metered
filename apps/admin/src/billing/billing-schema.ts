@@ -180,6 +180,37 @@ ALTER TABLE reminders ADD COLUMN withdrawn_at TEXT;`,
   refusal TEXT CHECK (refusal IN ('needs_restart', 'under_floor')),
   gateway_version INTEGER
 ) STRICT`,
+  // Balance alerts follow the blocking threshold (ADR 0033): two new kinds
+  // of reminder, and each client's last balance level, which a mail goes
+  // out on changing. `zero_balance` stays for the reminders queued before.
+  `CREATE TABLE reminders_new (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES clients (id),
+  kind TEXT NOT NULL CHECK (kind IN ('invoice_30', 'invoice_45',
+    'invoice_60', 'low_balance', 'zero_balance', 'threshold_reached',
+    'credits_restored')),
+  invoice_id INTEGER REFERENCES invoices (id),
+  balance_hundredths INTEGER,
+  created_at TEXT NOT NULL,
+  sent_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  withdrawn_at TEXT
+) STRICT;
+INSERT INTO reminders_new (id, client_id, kind, invoice_id,
+    balance_hundredths, created_at, sent_at, attempts, last_error,
+    withdrawn_at)
+  SELECT id, client_id, kind, invoice_id, balance_hundredths, created_at,
+    sent_at, attempts, last_error, withdrawn_at FROM reminders;
+DROP TABLE reminders;
+ALTER TABLE reminders_new RENAME TO reminders;
+CREATE UNIQUE INDEX reminders_once_per_invoice
+  ON reminders (invoice_id, kind) WHERE invoice_id IS NOT NULL;
+CREATE TABLE balance_levels (
+  client_id INTEGER PRIMARY KEY REFERENCES clients (id),
+  level TEXT NOT NULL CHECK (level IN ('clear', 'low', 'blocked')),
+  changed_at TEXT NOT NULL
+) STRICT;`,
 ];
 
 /** Creates or updates the billing tables. */

@@ -26,6 +26,11 @@ contracts: read the upgrade notes of each version
   that goes up at each change; a change shows as pending until the gateway
   confirmed it. After a restore, « Reprendre au-dessus de la passerelle »
   restarts the versions above the gateway's (runbook, ADR 0031).
+- Balance alerts follow the blocking threshold, on the state the gateway
+  holds: a low balance, a threshold reached (calls refused) and credits
+  restored (calls accepted again), once per crossing; the first level of
+  each client is recorded without a mail. No alert goes at zero any more
+  (ADR 0033).
 
 ### Protocol
 

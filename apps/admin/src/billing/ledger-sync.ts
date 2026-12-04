@@ -1,6 +1,7 @@
 import type { GatewayClient } from "../gateway-client";
 import type { ClientStateSyncOutcome, ClientStates } from "./client-states";
 import type { Ledger } from "./ledger";
+import type { Reminders } from "./reminders";
 
 export type SyncOutcome = {
   /** New consumption reports read from the gateway. */
@@ -19,13 +20,16 @@ export type SyncOutcome = {
   readonly staleBalances: boolean;
   /** The clients' states, sent once the debits are in the balances. */
   readonly clientStates: ClientStateSyncOutcome;
+  /** Balance alerts queued on the states the gateway now holds (ADR 0033). */
+  readonly balanceAlerts: number;
 };
 
 /**
  * The link between the gateway's consumption reports and the admin's ledger
  * (ADR 0019): the admin pulls the new reports through the gateway's internal
  * API, debits them, then sends back each debit and every app's balance, which
- * the gateway serves to the apps, and the clients' states (ADR 0031). The
+ * the gateway serves to the apps, and the clients' states (ADR 0031); the
+ * states the gateway then holds raise the balance alerts (ADR 0033). The
  * gateway never calls the admin. A run asked for during another one runs
  * once after it.
  */
@@ -47,12 +51,13 @@ export function createLedgerSync(dependencies: {
     | "markDebitsPushed"
     | "appBalances"
   >;
-  readonly clientStates: Pick<ClientStates, "sync">;
+  readonly clientStates: Pick<ClientStates, "sync" | "confirmed">;
+  readonly reminders: Pick<Reminders, "checkBalances">;
   /** Debits sent per request; the gateway takes at most 1000. */
   readonly debitBatchSize?: number;
   readonly now?: () => number;
 }): LedgerSync {
-  const { gateway, ledger, clientStates } = dependencies;
+  const { gateway, ledger, clientStates, reminders } = dependencies;
   const now = dependencies.now ?? Date.now;
   const debitBatchSize = dependencies.debitBatchSize ?? 500;
 
@@ -82,6 +87,7 @@ export function createLedgerSync(dependencies: {
       asOf: new Date(now()).toISOString(),
       balances: ledger.appBalances(),
     });
+    const states = await clientStates.sync();
     return {
       pulled,
       debited,
@@ -89,7 +95,8 @@ export function createLedgerSync(dependencies: {
       refusedDebits,
       conflicts,
       staleBalances: balances === "stale",
-      clientStates: await clientStates.sync(),
+      clientStates: states,
+      balanceAlerts: reminders.checkBalances(clientStates.confirmed()),
     };
   }
 

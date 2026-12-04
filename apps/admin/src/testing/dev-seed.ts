@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import { createAuditLog } from "../audit-log";
 import { createClients } from "../billing/clients";
 import { createLedger } from "../billing/ledger";
-import { createReminders } from "../billing/reminders";
 
 // Development support: two fictitious clients for a local admin, with their
 // apps (those of the gateway's dev seed), prices, a USD → EUR rate history
@@ -19,19 +18,10 @@ export function seedDevBilling(db: Database, now: number): boolean {
   const auditLog = createAuditLog(db, at);
   const clients = createClients({ db, auditLog, now: at });
   if (clients.list().length > 0) return false;
-  const reminders = createReminders({
-    db,
-    auditLog,
-    clients,
-    mailer: null,
-    log: () => {},
-    now: at,
-  });
   const ledger = createLedger({
     db,
     auditLog,
     clients,
-    balanceAlerts: reminders,
     now: at,
   });
 

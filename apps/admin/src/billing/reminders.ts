@@ -3,14 +3,28 @@ import type { AuditLog } from "../audit-log";
 import { formatCents, formatCreditsOf, formatDay } from "../web/format";
 import { migrateBilling } from "./billing-schema";
 import type { Clients } from "./clients";
-import type { BalanceAlertKind, BalanceAlerts } from "./ledger";
 import { MailError, type Mailer, type OutgoingMail } from "./mailer";
+
+/** A balance crossing a client's thresholds (ADR 0033). */
+export type BalanceAlertKind =
+  | "low_balance"
+  | "threshold_reached"
+  | "credits_restored";
 
 export type ReminderKind =
   | "invoice_30"
   | "invoice_45"
   | "invoice_60"
-  | BalanceAlertKind;
+  | BalanceAlertKind
+  /** At zero or below (ADR 0021): only those queued before ADR 0033. */
+  | "zero_balance";
+
+/** A client's balance and blocking threshold, as the gateway holds them. */
+export type HeldBalance = {
+  readonly clientId: number;
+  readonly balanceHundredths: number;
+  readonly blockingThresholdHundredths: number;
+};
 
 /** A reminder queued or sent: what it was about, never its text. */
 export type ReminderListing = {
@@ -37,13 +51,20 @@ export type ReminderLogLine = {
 /**
  * The mails the admin sends clients (ADR 0021), each copied to the
  * operator: a reminder of an invoice still unpaid 30, 45 and 60 days after
- * its date, and an alert when a balance falls under its threshold, then to
- * zero. Reminders are queued in the admin's file and sent afterwards, so a
- * mail server that is down delays them and loses none. Mails hold the
- * client's name, the invoice's number, date and amount, and balances:
- * never a copy ref, an app or anything of a copy.
+ * its date, and an alert when a balance crosses the client's thresholds
+ * (ADR 0033). Reminders are queued in the admin's file and sent afterwards,
+ * so a mail server that is down delays them and loses none. Mails hold the
+ * client's name, the invoice's number, date and amount, balances and
+ * thresholds: never a copy ref, an app or anything of a copy.
  */
-export type Reminders = BalanceAlerts & {
+export type Reminders = {
+  /**
+   * Places each balance the gateway holds on its level (blocked, low,
+   * clear) and queues an alert for each level changed: low balance,
+   * threshold reached, credits restored. A client's first level is
+   * recorded without one. Returns how many were queued.
+   */
+  checkBalances(held: readonly HeldBalance[]): number;
   /** Queues the invoice reminders due now; returns how many. */
   schedule(): number;
   /** Sends the queued reminders; one refused stays queued for next time. */
@@ -60,6 +81,31 @@ export type Reminders = BalanceAlerts & {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Where a balance stands against its client's thresholds (ADR 0033). */
+type BalanceLevel = "clear" | "low" | "blocked";
+
+/** Strictly under the blocking threshold, the gateway refuses the calls. */
+function levelFor(balance: HeldBalance, lowThreshold: number): BalanceLevel {
+  if (balance.balanceHundredths < balance.blockingThresholdHundredths) {
+    return "blocked";
+  }
+  return balance.balanceHundredths < lowThreshold ? "low" : "clear";
+}
+
+/** The alert a change of level sends, from the level before to the one after. */
+const ALERT_ON_CHANGE: Record<
+  BalanceLevel,
+  Record<BalanceLevel, BalanceAlertKind | null>
+> = {
+  clear: { clear: null, low: "low_balance", blocked: "threshold_reached" },
+  low: { clear: null, low: null, blocked: "threshold_reached" },
+  blocked: {
+    clear: "credits_restored",
+    low: "credits_restored",
+    blocked: null,
+  },
+};
 
 /** What the credit notes against invoice `i` cancel of it, in cents (ADR 0029). */
 const CANCELLED_CENTS = `(SELECT COALESCE(SUM(n.amount_cents), 0)
@@ -84,6 +130,7 @@ type QueuedRow = {
   client_name: string;
   billing_email: string;
   low_balance_threshold_hundredths: number;
+  blocking_threshold_hundredths: number;
   invoice_number: string | null;
   issued_on: string | null;
   amount_cents: number | null;
@@ -95,30 +142,113 @@ function closing(signature: string | null): string[] {
   return signature === null ? ["Cordialement,"] : ["Cordialement,", signature];
 }
 
+/** A balance in a client's mail: never negative, what is over is named so. */
+function balanceSentence(clientName: string, balance: number): string {
+  return balance < 0
+    ? `Le solde de crédits de ${clientName} est épuisé, avec un dépassement de ${formatCreditsOf(-balance)}`
+    : `Le solde de crédits de ${clientName} est de ${formatCreditsOf(balance)}`;
+}
+
+/** Where calls stop, from the blocking threshold, possibly an overdraft. */
+function blockingPoint(threshold: number): string {
+  if (threshold > 0) return `Sous ${formatCreditsOf(threshold)}`;
+  if (threshold === 0) return "Une fois le solde épuisé";
+  return `Au-delà d'un dépassement de ${formatCreditsOf(-threshold)}`;
+}
+
+/** The blocking threshold the balance is past, after the balance's sentence. */
+function pastThreshold(threshold: number): string {
+  if (threshold > 0) {
+    return `, sous le seuil de blocage de ${formatCreditsOf(threshold)}`;
+  }
+  if (threshold === 0) return "";
+  return `, au-delà du dépassement autorisé de ${formatCreditsOf(-threshold)}`;
+}
+
+const RECHARGE =
+  "Pour le recharger, répondez à ce message : une nouvelle facture de crédits vous sera adressée.";
+
+/** The subject and paragraphs of a balance alert (ADR 0033). */
+function balanceAlertOf(
+  kind: BalanceAlertKind,
+  clientName: string,
+  balance: number,
+  lowThreshold: number,
+  blockingThreshold: number,
+): { subject: string; paragraphs: string[] } {
+  const state = balanceSentence(clientName, balance);
+  const underLow = `sous le seuil d'alerte de ${formatCreditsOf(lowThreshold)}`;
+  if (kind === "low_balance") {
+    return {
+      subject: `Solde de crédits bas : ${clientName}`,
+      paragraphs: [
+        `${state}, ${underLow}.`,
+        `${blockingPoint(blockingThreshold)}, les appels de ses applications seront refusés jusqu'à ce que des crédits soient ajoutés.`,
+        RECHARGE,
+      ],
+    };
+  }
+  if (kind === "threshold_reached") {
+    return {
+      subject: `Seuil de crédits atteint : ${clientName}`,
+      paragraphs: [
+        `${state}${pastThreshold(blockingThreshold)}.`,
+        "Les appels de ses applications sont refusés jusqu'à ce que des crédits soient ajoutés.",
+        RECHARGE,
+      ],
+    };
+  }
+  return {
+    subject: `Crédits rétablis : ${clientName}`,
+    paragraphs: [
+      `${state} : les appels de ses applications sont de nouveau acceptés.`,
+      ...(balance < lowThreshold ? [`Il reste ${underLow}.`, RECHARGE] : []),
+    ],
+  };
+}
+
 function mailOf(
   row: QueuedRow,
   nowMs: number,
   signature: string | null,
 ): Omit<OutgoingMail, "cc"> {
   const to = row.billing_email;
-  if (row.kind === "low_balance" || row.kind === "zero_balance") {
-    const balance = row.balance_hundredths ?? 0;
-    const low = row.kind === "low_balance";
-    // Never a negative balance in a client's mail: what is over is named so.
-    const state = low
-      ? `Le solde de crédits de ${row.client_name} est de ${formatCreditsOf(balance)}, sous le seuil d'alerte de ${formatCreditsOf(row.low_balance_threshold_hundredths)}.`
-      : balance < 0
-        ? `Le solde de crédits de ${row.client_name} est épuisé, avec un dépassement de ${formatCreditsOf(-balance)}, déduit de la prochaine recharge.`
-        : `Le solde de crédits de ${row.client_name} est épuisé.`;
+  if (
+    row.kind === "low_balance" ||
+    row.kind === "threshold_reached" ||
+    row.kind === "credits_restored"
+  ) {
+    const alert = balanceAlertOf(
+      row.kind,
+      row.client_name,
+      row.balance_hundredths ?? 0,
+      row.low_balance_threshold_hundredths,
+      row.blocking_threshold_hundredths,
+    );
     return {
       to,
-      subject: `${low ? "Solde de crédits bas" : "Solde de crédits épuisé"} : ${row.client_name}`,
+      subject: alert.subject,
       text: [
         "Bonjour,",
         "",
-        state,
+        ...alert.paragraphs.flatMap((paragraph) => [paragraph, ""]),
+        ...closing(signature),
+      ].join("\n"),
+    };
+  }
+  if (row.kind === "zero_balance") {
+    const balance = row.balance_hundredths ?? 0;
+    return {
+      to,
+      subject: `Solde de crédits épuisé : ${row.client_name}`,
+      text: [
+        "Bonjour,",
         "",
-        "Pour le recharger, répondez à ce message : une nouvelle facture de crédits vous sera adressée.",
+        balance < 0
+          ? `Le solde de crédits de ${row.client_name} est épuisé, avec un dépassement de ${formatCreditsOf(-balance)}, déduit de la prochaine recharge.`
+          : `Le solde de crédits de ${row.client_name} est épuisé.`,
+        "",
+        RECHARGE,
         "",
         ...closing(signature),
       ].join("\n"),
@@ -168,7 +298,8 @@ export function createReminders(dependencies: {
   );
   const queued = db.query<QueuedRow, []>(
     `SELECT r.*, c.name AS client_name, c.billing_email,
-       c.low_balance_threshold_hundredths, i.number AS invoice_number,
+       c.low_balance_threshold_hundredths, c.blocking_threshold_hundredths,
+       i.number AS invoice_number,
        i.issued_on, i.amount_cents, ${CANCELLED_CENTS} AS cancelled_cents
      FROM reminders r
      JOIN clients c ON c.id = r.client_id
@@ -227,10 +358,43 @@ export function createReminders(dependencies: {
     return count;
   });
 
+  const levelOf = db.query<{ level: BalanceLevel }, [number]>(
+    "SELECT level FROM balance_levels WHERE client_id = ?",
+  );
+  const lowThresholdOf = db.query<
+    { low_balance_threshold_hundredths: number },
+    [number]
+  >("SELECT low_balance_threshold_hundredths FROM clients WHERE id = ?");
+  const setLevel = db.query(
+    `INSERT INTO balance_levels (client_id, level, changed_at) VALUES (?1, ?2, ?3)
+     ON CONFLICT (client_id) DO UPDATE SET level = ?2, changed_at = ?3`,
+  );
+  const checkBalances = db.transaction((held: readonly HeldBalance[]) => {
+    let count = 0;
+    for (const balance of held) {
+      const client = lowThresholdOf.get(balance.clientId);
+      if (client === null) continue;
+      const level = levelFor(balance, client.low_balance_threshold_hundredths);
+      const before = levelOf.get(balance.clientId)?.level ?? null;
+      if (before === level) continue;
+      setLevel.run(balance.clientId, level, isoNow());
+      // A client's first level is a starting point, not a crossing.
+      const kind = before === null ? null : ALERT_ON_CHANGE[before][level];
+      if (kind === null) continue;
+      insert.run(
+        balance.clientId,
+        kind,
+        null,
+        balance.balanceHundredths,
+        isoNow(),
+      );
+      count += 1;
+    }
+    return count;
+  });
+
   return {
-    enqueue(clientId, kind, balanceHundredths) {
-      insert.run(clientId, kind, null, balanceHundredths, isoNow());
-    },
+    checkBalances: (held) => checkBalances.immediate(held),
     schedule: () => schedule.immediate(),
     async deliver() {
       withdraw.immediate();

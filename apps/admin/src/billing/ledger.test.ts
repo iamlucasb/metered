@@ -14,7 +14,6 @@ let db: Database;
 let auditLog: AuditLog;
 let clients: Clients;
 let ledger: Ledger;
-let alerts: { clientId: number; kind: string; balanceHundredths: number }[];
 let now: number;
 let nextReport: number;
 
@@ -22,17 +21,12 @@ beforeEach(() => {
   db = openAdminDatabase(":memory:");
   now = START;
   nextReport = 1;
-  alerts = [];
   auditLog = createAuditLog(db, () => now);
   clients = createClients({ db, auditLog, now: () => now });
   ledger = createLedger({
     db,
     auditLog,
     clients,
-    balanceAlerts: {
-      enqueue: (clientId, kind, balanceHundredths) =>
-        alerts.push({ clientId, kind, balanceHundredths }),
-    },
     maxMovementHundredths: 100_000,
     now: () => now,
   });
@@ -538,39 +532,6 @@ describe("debits of consumption reports", () => {
         balanceHundredths: 10_000,
         lowBalanceThresholdHundredths: 1_000,
       },
-    ]);
-  });
-});
-
-describe("balance alerts", () => {
-  it("raises one alert when the balance falls under the threshold, one at zero, once per crossing", () => {
-    grant(16);
-    const debitCopy = () => {
-      ledger.recordReports([report()]);
-      ledger.debitPendingReports();
-    };
-    debitCopy(); // 16 → 11 credits
-    expect(alerts).toEqual([]);
-    debitCopy(); // 11 → 6: under 10
-    debitCopy(); // 6 → 1
-    expect(alerts).toEqual([
-      { clientId: 1, kind: "low_balance", balanceHundredths: 600 },
-    ]);
-    debitCopy(); // 1 → −4: zero crossed
-    debitCopy(); // −4 → −9
-    expect(alerts.map((a) => a.kind)).toEqual(["low_balance", "zero_balance"]);
-    grant(100, "INV-2030-0002"); // back up to 91
-    debitCopy();
-    expect(alerts).toHaveLength(2);
-    ledger.adjust(1, {
-      hundredths: -9_000,
-      note: "Test",
-      idempotencyKey: "form-0003",
-    }); // 86 → −4: straight through zero
-    expect(alerts.map((a) => a.kind)).toEqual([
-      "low_balance",
-      "zero_balance",
-      "zero_balance",
     ]);
   });
 });

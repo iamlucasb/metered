@@ -50,7 +50,6 @@ function setUp(mailer: "smtp" | "none" = "smtp") {
     db,
     auditLog,
     clients,
-    balanceAlerts: reminders,
     now: () => now,
   });
 }
@@ -188,49 +187,159 @@ function cancel(amountCents: number) {
   ).toEqual({ kind: "recorded" });
 }
 
+/** Client 1's balance as the gateway holds it, its blocking threshold at 0. */
+function held(balanceHundredths: number, blockingThresholdHundredths = 0) {
+  return [{ clientId: 1, balanceHundredths, blockingThresholdHundredths }];
+}
+
 describe("balance alerts", () => {
-  it("mails the client and the operator when the balance falls under its threshold, then at zero", async () => {
-    const debit = (id: number) => {
-      ledger.recordReports([
-        {
-          id,
-          app: "sample-app-prod",
-          copyRef: `${COPY_REF.slice(0, -1)}${id}`,
-          attemptRef: "attempt-ref-000000002",
-          finishedAt: new Date(now).toISOString(),
-          reportedAt: new Date(now).toISOString(),
-          costMicroUsd: 1_250_000,
-          calls: 1,
-          callsWithUnknownCost: 0,
-        },
-      ]);
-      ledger.debitPendingReports();
-    };
-    debit(1); // 24 → 19 credits
-    debit(2); // 19 → 14
-    debit(3); // 14 → 9: under 10
-    await reminders.deliver();
-    debit(4); // 9 → 4
-    debit(5); // 4 → −1
-    await reminders.deliver();
-    expect(smtp.received.map((mail) => subjectOf(mail.data))).toEqual([
+  it("warns the client and the operator once when the balance falls under the low-balance threshold", async () => {
+    expect(reminders.checkBalances(held(2_400))).toBe(0);
+    expect(reminders.checkBalances(held(900))).toBe(1);
+    expect(reminders.checkBalances(held(800))).toBe(0);
+    expect(await reminders.deliver()).toEqual({ sent: 1, failed: 0 });
+    const [mail] = smtp.received;
+    expect(subjectOf(mail?.data ?? "")).toBe(
       "Solde de crédits bas : Atelier Exemple",
-      "Solde de crédits épuisé : Atelier Exemple",
-    ]);
-    expect(textOf(smtp.received[0]?.data ?? "")).toContain("9,00 crédits");
-    // Below zero, the mail says how much is over, never a negative balance.
-    const spent = textOf(smtp.received[1]?.data ?? "");
-    expect(spent).toContain("est épuisé");
-    expect(spent).toContain(
-      "un dépassement de 1,00 crédit, déduit de la prochaine recharge",
     );
-    expect(spent).not.toMatch(/-\s?\d/);
+    expect(mail?.to.sort()).toEqual([
+      "billing@client.example",
+      "operator@operator.example",
+    ]);
+    const text = textOf(mail?.data ?? "");
+    expect(text).toContain(
+      "Le solde de crédits de Atelier Exemple est de 9,00 crédits, sous le seuil d'alerte de 10,00 crédits.",
+    );
+    expect(text).toContain(
+      "Une fois le solde épuisé, les appels de ses applications seront refusés jusqu'à ce que des crédits soient ajoutés.",
+    );
+  });
+
+  it("says calls are refused once the balance is strictly under the blocking threshold, then accepted again", async () => {
+    reminders.checkBalances(held(900));
+    expect(reminders.checkBalances(held(0))).toBe(0);
+    expect(reminders.checkBalances(held(-100))).toBe(1);
+    expect(reminders.checkBalances(held(-300))).toBe(0);
+    expect(reminders.checkBalances(held(2_400))).toBe(1);
+    expect(await reminders.deliver()).toEqual({ sent: 2, failed: 0 });
+    expect(smtp.received.map((mail) => subjectOf(mail.data))).toEqual([
+      "Seuil de crédits atteint : Atelier Exemple",
+      "Crédits rétablis : Atelier Exemple",
+    ]);
+    const reached = textOf(smtp.received[0]?.data ?? "");
+    // Never a negative balance in a mail: what is over is named so.
+    expect(reached).toContain(
+      "Le solde de crédits de Atelier Exemple est épuisé, avec un dépassement de 1,00 crédit.",
+    );
+    expect(reached).toContain(
+      "Les appels de ses applications sont refusés jusqu'à ce que des crédits soient ajoutés.",
+    );
+    expect(reached).not.toMatch(/-\s?\d/);
+    const restored = textOf(smtp.received[1]?.data ?? "");
+    expect(restored).toContain(
+      "Le solde de crédits de Atelier Exemple est de 24,00 crédits : les appels de ses applications sont de nouveau acceptés.",
+    );
+    expect(restored).not.toContain("seuil d'alerte");
     for (const mail of smtp.received) {
       expect(mail.to.sort()).toEqual([
         "billing@client.example",
         "operator@operator.example",
       ]);
-      // No copy data in a mail: no ref, no app.
+    }
+    expect(reminders.list(1).map((r) => r.kind)).toEqual([
+      "credits_restored",
+      "threshold_reached",
+    ]);
+  });
+
+  it("names an overdraft by its overrun, and says when restored credits are still low", async () => {
+    const client = clients.get(1);
+    if (client === null) throw new Error("no client");
+    clients.update(1, { ...client, blockingThresholdHundredths: -500 });
+    reminders.checkBalances(held(2_400, -500));
+    reminders.checkBalances(held(-200, -500));
+    reminders.checkBalances(held(-600, -500));
+    reminders.checkBalances(held(400, -500));
+    await reminders.deliver();
+    const [low, reached, restored] = smtp.received.map((mail) =>
+      textOf(mail.data),
+    );
+    expect(low).toContain(
+      "Le solde de crédits de Atelier Exemple est épuisé, avec un dépassement de 2,00 crédits, sous le seuil d'alerte de 10,00 crédits.",
+    );
+    expect(low).toContain(
+      "Au-delà d'un dépassement de 5,00 crédits, les appels de ses applications seront refusés",
+    );
+    expect(reached).toContain(
+      "est épuisé, avec un dépassement de 6,00 crédits, au-delà du dépassement autorisé de 5,00 crédits.",
+    );
+    expect(restored).toContain("est de 4,00 crédits : les appels");
+    expect(restored).toContain(
+      "Il reste sous le seuil d'alerte de 10,00 crédits.",
+    );
+    for (const text of [low, reached, restored]) {
+      expect(text).not.toMatch(/-\s?\d/);
+    }
+  });
+
+  it("sends each alert once per crossing, re-armed once the balance is back above", () => {
+    reminders.checkBalances(held(2_400));
+    reminders.checkBalances(held(900)); // low
+    reminders.checkBalances(held(1_000)); // clear again: re-armed
+    reminders.checkBalances(held(500)); // low
+    reminders.checkBalances(held(-1)); // blocked
+    reminders.checkBalances(held(500)); // restored, still low: no low alert
+    reminders.checkBalances(held(2_400)); // clear
+    reminders.checkBalances(held(-1)); // blocked straight from clear
+    expect(
+      reminders
+        .list(1)
+        .map((r) => r.kind)
+        .reverse(),
+    ).toEqual([
+      "low_balance",
+      "low_balance",
+      "threshold_reached",
+      "credits_restored",
+      "threshold_reached",
+    ]);
+  });
+
+  it("records a client's first level without a mail", () => {
+    expect(reminders.checkBalances(held(-100))).toBe(0);
+    expect(reminders.list(1)).toEqual([]);
+    expect(reminders.checkBalances(held(100))).toBe(1);
+    expect(reminders.list(1)[0]?.kind).toBe("credits_restored");
+  });
+
+  it("counts a blocking threshold the operator raised like a movement", () => {
+    reminders.checkBalances(held(500, 0));
+    expect(reminders.checkBalances(held(500, 600))).toBe(1);
+    expect(reminders.list(1)[0]?.kind).toBe("threshold_reached");
+  });
+
+  it("puts no copy data in an alert, only the client's name, balance and thresholds", async () => {
+    ledger.recordReports([
+      {
+        id: 1,
+        app: "sample-app-prod",
+        copyRef: COPY_REF,
+        attemptRef: "attempt-ref-000000002",
+        finishedAt: new Date(now).toISOString(),
+        reportedAt: new Date(now).toISOString(),
+        costMicroUsd: 1_250_000,
+        calls: 1,
+        callsWithUnknownCost: 0,
+      },
+    ]);
+    ledger.debitPendingReports();
+    reminders.checkBalances(held(2_400));
+    reminders.checkBalances(held(900));
+    reminders.checkBalances(held(-1));
+    reminders.checkBalances(held(900));
+    await reminders.deliver();
+    expect(smtp.received).toHaveLength(3);
+    for (const mail of smtp.received) {
       for (const part of [mail.data, textOf(mail.data)]) {
         expect(part).not.toContain("copy-ref");
         expect(part).not.toContain("attempt-ref");

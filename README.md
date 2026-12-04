@@ -162,7 +162,9 @@ its last attempt
 credit ledger in the admin, invoices as references only
 ([ADR 0020](docs/adr/0020-the-admin-holds-the-credit-ledger.md)); reminders
 of unpaid invoices and balance alerts by mail, never a cut-off
-([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md));
+([ADR 0021](docs/adr/0021-reminders-and-balance-alerts-by-mail.md)), the
+balance alerts following the blocking threshold
+([ADR 0033](docs/adr/0033-balance-alert-mails-follow-the-blocking-threshold.md));
 models.dev as an aid to the price list, never its reference
 ([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
 

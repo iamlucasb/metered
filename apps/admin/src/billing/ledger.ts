@@ -150,23 +150,11 @@ export type WaitingReports = {
   readonly reason: "no_client" | "no_pricing" | "unknown_cost";
 };
 
-export type BalanceAlertKind = "low_balance" | "zero_balance";
-
-/** Where a balance crossing its threshold or zero is announced. */
-export type BalanceAlerts = {
-  /** Called inside the ledger's write transaction. */
-  enqueue(
-    clientId: number,
-    kind: BalanceAlertKind,
-    balanceHundredths: number,
-  ): void;
-};
-
 /**
  * A client's credit ledger (ADR 0020): append-only movements in hundredths
  * of a credit, the balance their sum. Each write takes the database's write
- * lock, carries an idempotency key, goes to the audit log, and checks
- * whether the balance crossed the client's threshold or zero.
+ * lock, carries an idempotency key and goes to the audit log. Balance
+ * alerts follow the states the gateway holds, not the ledger (ADR 0033).
  */
 export type Ledger = {
   balance(clientId: number): number;
@@ -415,12 +403,11 @@ export function createLedger(dependencies: {
   readonly db: Database;
   readonly auditLog: AuditLog;
   readonly clients: Pick<Clients, "get" | "pricingAt">;
-  readonly balanceAlerts: BalanceAlerts;
   /** The most credits, in hundredths, one grant, adjustment or credit note may move. */
   readonly maxMovementHundredths?: number;
   readonly now?: () => number;
 }): Ledger {
-  const { db, auditLog, clients, balanceAlerts } = dependencies;
+  const { db, auditLog, clients } = dependencies;
   const maxMovement =
     dependencies.maxMovementHundredths ?? DEFAULT_MAX_MOVEMENT_HUNDREDTHS;
   const overLimit = (hundredths: number) => Math.abs(hundredths) > maxMovement;
@@ -463,12 +450,8 @@ export function createLedger(dependencies: {
      ORDER BY i.issued_on, i.id`,
   );
 
-  /**
-   * Writes a movement inside the caller's transaction and announces a
-   * crossing: under the threshold (above zero), or to zero or below.
-   */
+  /** Writes a movement inside the caller's transaction. */
   function write(movement: NewMovement): number {
-    const before = balance(movement.clientId);
     const row = insertMovement.get({
       client_id: movement.clientId,
       kind: movement.kind,
@@ -486,14 +469,6 @@ export function createLedger(dependencies: {
       credit_price_micro_eur: movement.creditPriceMicroEur ?? null,
     });
     if (row === null) throw new Error("the movement was not stored");
-    const after = before + movement.hundredths;
-    const threshold =
-      clients.get(movement.clientId)?.lowBalanceThresholdHundredths ?? 0;
-    if (before > 0 && after <= 0) {
-      balanceAlerts.enqueue(movement.clientId, "zero_balance", after);
-    } else if (before >= threshold && after < threshold && after > 0) {
-      balanceAlerts.enqueue(movement.clientId, "low_balance", after);
-    }
     return row.id;
   }
 
