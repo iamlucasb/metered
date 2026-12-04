@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createSignedRequestVerifier } from "@metered/protocol";
+import { createSignedRequestVerifier } from "@iamlucasb/metered-protocol";
 import { loadConfig } from "./config";
 import { createGateway, gatewayServerOptions, type LogLine } from "./gateway";
 import { createInternalApi } from "./internal-api";

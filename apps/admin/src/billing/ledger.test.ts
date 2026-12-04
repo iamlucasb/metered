@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { ConsumptionReportRecord } from "@metered/protocol";
+import type { ConsumptionReportRecord } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { monthSchema } from "./internal-api";
-import { usageRefSchema } from "./usage-ref";
+import { monthSchema } from "./internal-api.ts";
+import { usageRefSchema } from "./usage-ref.ts";
 
 // What a consuming app calls on the gateway's relay port, besides the
 // providers' routes: it reports each finished copy, and reads its client's
@@ -23,7 +23,7 @@ export const CONSUMPTION_API_PATHS = {
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
 /** A UTC time, `2030-01-15T10:00:00Z` or with milliseconds. */
-const utcTimeSchema = z.iso.datetime();
+export const utcTimeSchema = z.iso.datetime();
 
 const count = z.number().int().nonnegative();
 
@@ -54,7 +54,11 @@ export type ConsumptionReceipt = z.infer<typeof consumptionReceiptSchema>;
 /**
  * The client's balance, as the admin last sent it to the gateway (`asOf`):
  * reports received since are not in it yet (`pendingReports`). The app
- * keeps it as its local copy and decides itself when to block.
+ * keeps it as its local copy.
+ *
+ * `thresholdHundredths`, `version` and `blocked` come with a gateway that
+ * refuses an app's calls under its client's threshold; a gateway
+ * without it does not send them, and the app decides itself when to block.
  */
 export const creditBalanceSchema = z.strictObject({
   app: z.string(),
@@ -63,6 +67,12 @@ export const creditBalanceSchema = z.strictObject({
   asOf: utcTimeSchema,
   /** Reports of this app the admin has not debited yet. */
   pendingReports: count,
+  /** The balance under which the client's apps are refused; may be negative. */
+  thresholdHundredths: z.number().int().optional(),
+  /** The version of the client state the balance starts from. */
+  version: count.optional(),
+  /** The balance is under the threshold: the gateway refuses new calls. */
+  blocked: z.boolean().optional(),
 });
 export type CreditBalance = z.infer<typeof creditBalanceSchema>;
 

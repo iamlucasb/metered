@@ -1,4 +1,4 @@
-import type { ModelPrice, TokenPrices } from "@metered/protocol";
+import type { ModelPrice, TokenPrices } from "@iamlucasb/metered-protocol";
 
 /**
  * A price field of a model, flat: `input`, `cachedInput`, `cacheWrite`,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { USAGE_REF_HEADERS } from "./usage-ref-headers";
+import { USAGE_REF_HEADERS } from "./usage-ref-headers.ts";
 
 /**
  * A copy ref or an attempt ref: an opaque random identifier chosen by the

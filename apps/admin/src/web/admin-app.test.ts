@@ -5,7 +5,7 @@ import {
   DEFAULT_APP_KEY_LIMITS,
   generateRequestSigningKeys,
   readRequestSigner,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAcknowledgements } from "../acknowledgements";
 import { openAdminDatabase } from "../admin-database";

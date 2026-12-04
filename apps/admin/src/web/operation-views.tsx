@@ -4,7 +4,7 @@ import {
   type AppSigningKeyListing,
   type NewAppKey,
   PROVIDER_OPERATIONS,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
 import { auditDetailLines } from "./audit-details";

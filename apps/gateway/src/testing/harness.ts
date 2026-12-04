@@ -6,7 +6,7 @@ import {
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { priceListSchema } from "@metered/protocol";
+import { priceListSchema } from "@iamlucasb/metered-protocol";
 import { loadConfig } from "../config";
 import { createGateway, gatewayServerOptions, type LogLine } from "../gateway";
 import { createPricer } from "../pricing";

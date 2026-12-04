@@ -5,7 +5,7 @@ import {
   generateRequestSigningKeys,
   readRequestSigner,
   statementSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createConsumptionApi } from "./consumption-api";
 import { NO_USAGE } from "./pricing";

@@ -1,7 +1,7 @@
 import {
   generateRequestSigningKeys,
   readRequestSigner,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createGatewayClient,

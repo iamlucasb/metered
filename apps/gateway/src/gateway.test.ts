@@ -4,7 +4,7 @@ import {
   type AppKeyLimits,
   DEFAULT_APP_KEY_LIMITS,
   INTERNAL_USAGE_REF,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chunkedResponse,

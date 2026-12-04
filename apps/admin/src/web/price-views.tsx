@@ -1,5 +1,9 @@
 /** @jsxImportSource hono/jsx */
-import type { ModelPrice, PriceList, Provider } from "@metered/protocol";
+import type {
+  ModelPrice,
+  PriceList,
+  Provider,
+} from "@iamlucasb/metered-protocol";
 import type {
   DraftEntry,
   DriftCheck,

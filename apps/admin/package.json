@@ -11,7 +11,7 @@
     "setup": "bun src/setup-cli.ts"
   },
   "dependencies": {
-    "@metered/protocol": "workspace:*",
+    "@iamlucasb/metered-protocol": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
     "hono": "4.13.23",
     "nodemailer": "10.6.1",

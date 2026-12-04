@@ -7,7 +7,7 @@ import {
   type Provider,
   priceListSchema,
   regionSchema,
-} from "@metered/protocol";
+} from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import { migrate } from "../admin-database";
 import type { AuditActor, AuditLog } from "../audit-log";

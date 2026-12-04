@@ -1,4 +1,4 @@
-import { generateRequestSigningKeys } from "@metered/protocol";
+import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";
 
 // `bun run admin:signing-key`: a new Ed25519 key pair for the admin's
 // requests to the gateway's internal API (ADR 0015). The private key goes to

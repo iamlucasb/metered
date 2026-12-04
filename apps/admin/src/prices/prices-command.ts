@@ -1,4 +1,8 @@
-import { commitSchema, PROVIDERS, type Provider } from "@metered/protocol";
+import {
+  commitSchema,
+  PROVIDERS,
+  type Provider,
+} from "@iamlucasb/metered-protocol";
 import { CatalogUnavailableError } from "./models-dev";
 import type { AddedModel, PriceBook, PriceDraft } from "./price-book";
 

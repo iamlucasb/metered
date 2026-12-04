@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createSignedRequestVerifier } from "@metered/protocol";
+import { createSignedRequestVerifier } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 
 /** The fields of a Google service account key the gateway uses. */

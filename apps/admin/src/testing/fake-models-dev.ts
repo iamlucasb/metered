@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { type PriceList, priceListSchema } from "@metered/protocol";
+import { type PriceList, priceListSchema } from "@iamlucasb/metered-protocol";
 
 // Test and development support: models.dev as GitHub serves it, in memory.
 // Raw model files at any commit (`…/<commit>/providers/<provider>/models/<model>.toml`)

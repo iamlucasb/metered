@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { PROVIDERS } from "./price-list";
-import { INTERNAL_USAGE_REF, usageRefSchema } from "./usage-ref";
+import { PROVIDERS } from "./price-list.ts";
+import { INTERNAL_USAGE_REF, usageRefSchema } from "./usage-ref.ts";
 
 // The gateway's internal API: what the admin reads and changes on the
 // gateway, on a port of its own, every request signed by the admin
