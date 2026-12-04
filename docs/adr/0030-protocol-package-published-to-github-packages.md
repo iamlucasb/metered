@@ -29,10 +29,10 @@ and private; the published name was an open question of the README.
   sources by the `paths` of `tsconfig.base.json`, so the services and their
   images need no build of it.
 - **Strict contracts.** The schemas stay strict, as in the services: an
-  app on an older version refuses a field or an error type it does not know. A new
-  field or error type the apps read is a new minor version, which the apps
-  take before the gateway sends it; until then, `readMeteredError` finds no
-  metered error in an unknown type.
+  app on an older version refuses a field or an error type it does not
+  know. A new field or error type the apps read is a new minor version,
+  which the apps take before the gateway sends it; until then,
+  `readMeteredError` finds no metered error in an unknown type.
 - **Published after merge.** The maintainer publishes a version from
   `main`, once its CI is green, with `npm publish` in `packages/protocol`
   (`prepublishOnly` builds it).
