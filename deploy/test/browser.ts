@@ -17,6 +17,17 @@ const CANDIDATES = [
   "chromium-browser",
 ];
 
+const START_TIMEOUT_MS = 60_000;
+
+/** The last lines of a file, for an error message; empty when unreadable. */
+function tail(path: string): string {
+  try {
+    return readFileSync(path, "utf8").trim().split("\n").slice(-20).join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export function findChrome(): string | null {
   const { CHROME_PATH: configured } = process.env;
   if (configured !== undefined && configured !== "") return configured;
@@ -59,6 +70,9 @@ export async function launchBrowser(chrome: string): Promise<Browser> {
   const { CI: ci } = process.env;
   const isCi = ci === "true";
   const profile = mkdtempSync(join(tmpdir(), "metered-stacktest-chrome-"));
+  // Chrome's own messages, outside the profile it writes, so that a browser
+  // that does not start says why.
+  const errors = `${profile}.stderr`;
   const process_ = Bun.spawn(
     [
       chrome,
@@ -73,15 +87,22 @@ export async function launchBrowser(chrome: string): Promise<Browser> {
       ...(isCi ? ["--no-sandbox"] : []),
       "about:blank",
     ],
-    { stdout: "ignore", stderr: "ignore" },
+    { stdout: "ignore", stderr: Bun.file(errors) },
   );
   const close = () => {
     process_.kill();
     rmSync(profile, { recursive: true, force: true });
+    rmSync(errors, { force: true });
   };
   try {
     let port = "";
-    for (let i = 0; i < 100 && port === ""; i += 1) {
+    // A fresh CI runner takes eight to ten seconds and more to start Chrome:
+    // the former ten-second limit failed the journey now and then.
+    for (
+      let i = 0;
+      i < START_TIMEOUT_MS / 100 && port === "" && process_.exitCode === null;
+      i += 1
+    ) {
       await Bun.sleep(100);
       try {
         port =
@@ -92,7 +113,15 @@ export async function launchBrowser(chrome: string): Promise<Browser> {
         port = "";
       }
     }
-    if (port === "") throw new Error("the browser did not start");
+    if (port === "") {
+      const exit =
+        process_.exitCode === null
+          ? `no DevTools port after ${START_TIMEOUT_MS / 1000} s`
+          : `exited with ${process_.exitCode}`;
+      throw new Error(
+        `the browser did not start (${exit}): ${tail(errors) || "no output"}`,
+      );
+    }
     const targets = (await (
       await fetch(`http://127.0.0.1:${port}/json/list`)
     ).json()) as { type: string; webSocketDebuggerUrl: string }[];
