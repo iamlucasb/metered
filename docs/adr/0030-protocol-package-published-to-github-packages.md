@@ -28,6 +28,11 @@ and private; the published name was an open question of the README.
   as any package. In the workspace, `tsc`, Bun and Vitest resolve it to its
   sources by the `paths` of `tsconfig.base.json`, so the services and their
   images need no build of it.
+- **Strict contracts.** The schemas stay strict, as in the services: an
+  app on an older version refuses a field or an error type it does not know. A new
+  field or error type the apps read is a new minor version, which the apps
+  take before the gateway sends it; until then, `readMeteredError` finds no
+  metered error in an unknown type.
 - **Published after merge.** The maintainer publishes a version from
   `main`, once its CI is green, with `npm publish` in `packages/protocol`
   (`prepublishOnly` builds it).
@@ -52,4 +57,8 @@ and private; the published name was an open question of the README.
 - Images copy `tsconfig.base.json` and the service's `tsconfig.json`, so
   that Bun finds the `paths`.
 - A change of a contract the apps read is a new version of the package,
-  with its changelog entry.
+  with its changelog entry. The package also holds the contracts between
+  the services (internal API, price list), exported as before: a change of
+  those is a new version too, though no app reads them.
+- The package's typecheck also checks its build configuration, so a broken
+  build fails `bun run check`, not the publication.

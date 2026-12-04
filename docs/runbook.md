@@ -579,7 +579,7 @@ the new version, from a clean clone, with a token that may write packages:
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cd packages/protocol
-npm pack --dry-run   # dist/, LICENSE, README.md and package.json only
+bun run build && npm pack --dry-run   # dist/, LICENSE, README.md, package.json only
 npm publish          # builds dist/ first (prepublishOnly)
 ```
 

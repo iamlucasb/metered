@@ -32,7 +32,8 @@ import {
   readRequestSigner,
 } from "@iamlucasb/metered-protocol";
 
-const signer = readRequestSigner(process.env.METERED_SIGNING_KEY, "sample-app");
+// signingKey: the app's base64url PKCS #8 Ed25519 private key, from its secrets.
+const signer = readRequestSigner(signingKey, "sample-app");
 const url = `${gatewayUrl}${CONSUMPTION_API_PATHS.balance}`;
 const response = await fetch(url, {
   headers: {
