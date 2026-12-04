@@ -27,7 +27,35 @@ export function meteredError(
   message: string,
   requestId: string,
 ): Response {
-  const error: MeteredError = { type, message };
+  return response({ type, message }, requestId);
+}
+
+/**
+ * The response of exhausted credits: the client's live balance, its
+ * threshold and the version of the state it starts from, numbers only.
+ */
+export function creditsExhausted(
+  balance: {
+    readonly balanceHundredths: number;
+    readonly thresholdHundredths: number;
+    readonly version: number;
+  },
+  requestId: string,
+): Response {
+  return response(
+    {
+      type: "credits_exhausted",
+      message: "The client's credits are under its threshold.",
+      balanceHundredths: balance.balanceHundredths,
+      thresholdHundredths: balance.thresholdHundredths,
+      version: balance.version,
+    },
+    requestId,
+  );
+}
+
+function response(error: MeteredError, requestId: string): Response {
+  const { type } = error;
   return Response.json(
     { error },
     {

@@ -1003,7 +1003,11 @@ async function operatorConfiguration(
   check("« Clés d'app » makes a key and shows it once", uiKey !== "");
   const uiCall = () =>
     probeOne(CONTAINERS.client, aiCall(PATHS.ocr, ocrBody(), uiKey)).status;
-  check("the new key calls through the gateway", uiCall() === 200);
+  // Its app is in no client: the key passes, the call does not (ADR 0032).
+  check(
+    "the new key passes the gateway, its app refused for want of a client",
+    [403, 503].includes(uiCall()),
+  );
   const keysPage = (await admin.get("/keys")).text;
   const uiKeyId = must(
     new RegExp(`${UI_APP}[\\s\\S]*?/keys/(\\d+)/revoke`).exec(keysPage)?.[1],
@@ -1030,6 +1034,13 @@ async function operatorConfiguration(
   r = await admin.post(`/clients/${clientId}/apps`, { app: APP });
   check(
     "app attached to the client",
+    r.path.includes("ok=app-attached"),
+    r.path,
+  );
+  // The capped key's app spends too: the gateway refuses an app in no client.
+  r = await admin.post(`/clients/${clientId}/apps`, { app: CAPPED_APP });
+  check(
+    "the capped app attached to the client",
     r.path.includes("ok=app-attached"),
     r.path,
   );
@@ -1097,6 +1108,16 @@ function relayChecks(appKey: string) {
       body: answer.body.slice(0, 300),
     });
   });
+  check(
+    "each relayed response carries the client's live balance, no metered error",
+    answers.every(
+      (answer) =>
+        /^-?\d+$/.test(answer.headers["x-metered-balance"] ?? "") &&
+        answer.headers["x-metered-version"] !== undefined &&
+        answer.headers["x-metered-error"] === undefined,
+    ),
+    answers.map((answer) => answer.headers),
+  );
   check(
     "each call reached its provider once, on its own path",
     records.map((r) => r.path + r.search).join(" ") ===
@@ -1593,13 +1614,38 @@ async function reportsAndDebits(j: Omit<Journey, "copies">) {
 }
 
 async function balanceOf(j: Omit<Journey, "copies">) {
-  return jsonOf<{ balanceHundredths?: number; pendingReports?: number }>(
+  return jsonOf<{
+    balanceHundredths?: number;
+    pendingReports?: number;
+    version?: number;
+  }>(
     probeOne(
       CONTAINERS.client,
       consumption(j.appKey, j.appSigner, "GET", CONSUMPTION_API_PATHS.balance),
     ),
   );
 }
+
+/**
+ * The live balance once every report is debited and the client state that
+ * holds the debits reached the gateway: the same twice, a tick apart.
+ */
+async function settledBalance(j: Omit<Journey, "copies">) {
+  let last = "";
+  const read = await eventually(
+    async () => {
+      const balance = await balanceOf(j);
+      const same = JSON.stringify(balance) === last;
+      last = JSON.stringify(balance);
+      return { balance, same };
+    },
+    ({ balance, same }) => same && balance.pendingReports === 0,
+  );
+  return read.balance;
+}
+
+/** Hundredths of a credit the stack's client pays for micro-dollars: 4.5 a dollar. */
+const creditsOfCost = (costMicroUsd: number) => (costMicroUsd * 450) / 1e6;
 
 async function unknownCost(j: Omit<Journey, "copies">) {
   step("A copy of unknown cost: en attente, then « Débiter au coût connu »");
@@ -1678,14 +1724,9 @@ async function corrections(
 ) {
   step("Corrections: refund, credit note, reminders");
   const { copyRef } = copy;
-  // Every report debited and its balance sent back to the gateway.
-  const before =
-    (
-      await eventually(
-        () => balanceOf(j),
-        (b) => b.pendingReports === 0,
-      )
-    ).balanceHundredths ?? 0;
+  // Every report debited and its client state sent back to the gateway;
+  // no call since, so the live balance is the ledger's.
+  const before = (await settledBalance(j)).balanceHundredths ?? 0;
   const expected = before + copy.debitedHundredths - 2_000;
   const movement = await j.admin.browser.evaluate<string | null>(`(async () => {
     const html = await (await fetch("/clients/${j.clientId}/ledger")).text();
@@ -2140,7 +2181,7 @@ async function usageInAdmin(j: Omit<Journey, "copies">, copyRef: string) {
 
 async function restarts(j: Omit<Journey, "copies">) {
   step("Restarts keep the state");
-  const balance = (await balanceOf(j)).balanceHundredths;
+  const balance = await settledBalance(j);
   const keys = keyCli(["list"]).stdout;
   sh(["docker", "restart", CONTAINERS.admin]);
   check("admin healthy after a restart", await waitHealthy(CONTAINERS.admin));
@@ -2171,9 +2212,17 @@ async function restarts(j: Omit<Journey, "copies">) {
     await waitHealthy(CONTAINERS.gateway),
   );
   check("app keys kept", keyCli(["list"]).stdout === keys);
+  // Kept, less the call in flight that ended: its cost in credits, the
+  // live balance rounded up.
+  const kept = await balanceOf(j);
+  const spent =
+    (balance.balanceHundredths ?? 0) - (kept.balanceHundredths ?? 0);
   check(
-    "the balance the app reads is kept",
-    (await balanceOf(j)).balanceHundredths === balance,
+    "the balance the app reads is kept, less the call in flight",
+    kept.version === balance.version &&
+      spent >= Math.floor(creditsOfCost(EXAMPLE_COSTS.ocr)) &&
+      spent <= Math.ceil(creditsOfCost(EXAMPLE_COSTS.ocr)),
+    { balance, kept },
   );
   const call = probeOne(
     CONTAINERS.client,

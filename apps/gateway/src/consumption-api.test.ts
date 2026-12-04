@@ -2,7 +2,9 @@ import {
   CONSUMPTION_API_PATHS,
   consumptionReceiptSchema,
   creditBalanceSchema,
+  DEFAULT_APP_KEY_LIMITS,
   generateRequestSigningKeys,
+  readBalanceHeaders,
   readRequestSigner,
   statementSchema,
 } from "@iamlucasb/metered-protocol";
@@ -10,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createConsumptionApi } from "./consumption-api";
 import { NO_USAGE } from "./pricing";
 import type { UsageRecord } from "./store";
-import { startGateway, type TestGateway } from "./testing/harness";
+import { fixture, startGateway, type TestGateway } from "./testing/harness";
 import { expectMeteredError } from "./testing/metered-error-assertions";
 
 const COPY = "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c";
@@ -304,7 +306,7 @@ describe("the app's signature", () => {
       authorization: `Bearer ${gateway.key}`,
       ...appSigner.sign({ method: "GET", url, body: new Uint8Array() }, at),
     };
-    expect((await fetch(url, { headers })).status).toBe(503);
+    expect((await fetch(url, { headers })).status).toBe(200);
     const restarted = createConsumptionApi({
       store: gateway.store,
       log: () => {},
@@ -323,12 +325,13 @@ describe("the app's signature", () => {
 });
 
 describe("balance", () => {
-  it("answers 503 until the admin has sent a balance", async () => {
+  const readBalance = async () => {
     const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
-    await expectMeteredError(response, gateway.logs, 503, "balance_unknown");
-  });
+    expect(response.status).toBe(200);
+    return creditBalanceSchema.parse(await response.json());
+  };
 
-  it("answers the last balance the admin sent, its date, and the reports not debited since", async () => {
+  it("answers the live balance: the client state less its apps' calls since, at the client's rate, rounded up", async () => {
     gateway.store.replaceCreditBalances({
       asOf: "2030-01-15T10:30:00.000Z",
       balances: [
@@ -340,14 +343,161 @@ describe("balance", () => {
       ],
     });
     await report();
-    const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
-    expect(response.status).toBe(200);
-    expect(creditBalanceSchema.parse(await response.json())).toEqual({
+    // The calls of the setup ended before this state: it already holds them.
+    gateway.sendClientState({
+      balanceHundredths: 12_345,
+      blockingThresholdHundredths: -500,
+    });
+    const [held] = gateway.store.clientStates();
+    expect(await readBalance()).toEqual({
       app: "sample-app",
       balanceHundredths: 12_345,
       lowBalanceThresholdHundredths: 5_000,
-      asOf: "2030-01-15T10:30:00.000Z",
+      asOf: expect.any(String),
       pendingReports: 1,
+      thresholdHundredths: -500,
+      version: held?.version,
+      blocked: false,
+    });
+    // 1.25 USD at 23 credits a dollar: 28.75 credits.
+    gateway.store.recordUsage(
+      call("2030-01-15T10:40:00.000Z", { costMicroUsd: 1_250_000 }),
+    );
+    // An internal call counts too; 1 µ$ is 0.0023 hundredths, rounded up.
+    gateway.store.recordUsage(
+      call("2030-01-15T10:41:00.000Z", {
+        copyRef: "internal",
+        attemptRef: "internal",
+        costMicroUsd: 1,
+      }),
+    );
+    // Another app's call is another client's.
+    gateway.store.recordUsage(
+      call("2030-01-15T10:42:00.000Z", {
+        app: "other-app",
+        costMicroUsd: 9_000_000,
+      }),
+    );
+    expect(await readBalance()).toMatchObject({
+      balanceHundredths: 12_345 - 2_875 - 1,
+      thresholdHundredths: -500,
+      blocked: false,
+    });
+  });
+
+  it("answers what the headers of a relayed response carry", async () => {
+    gateway.provider.respond = () =>
+      new Response(fixture("openai-responses.json"), {
+        headers: { "content-type": "application/json" },
+      });
+    const relayed = await gateway.post("/openai/responses");
+    await relayed.arrayBuffer();
+    const headers = readBalanceHeaders(relayed.headers);
+    const balance = await readBalance();
+    expect(headers).toEqual({
+      balanceHundredths: expect.any(Number),
+      thresholdHundredths: balance.thresholdHundredths,
+      version: balance.version,
+      asOf: balance.asOf,
+    });
+    // The call relayed has ended since its headers were sent: 9 470 µ$ at
+    // 23 credits a dollar, 21.781 hundredths, rounded up.
+    expect(gateway.store.usageRecords().at(-1)?.costMicroUsd).toBe(9_470);
+    expect(balance.balanceHundredths).toBe(
+      (headers?.balanceHundredths ?? 0) - 22,
+    );
+  });
+
+  it("counts a call without a cost at its key's reserved cost, never 0", async () => {
+    gateway.sendClientState({ balanceHundredths: 10_000 });
+    const [listed] = gateway.store.listAppKeys();
+    gateway.store.recordUsage(
+      call("2030-01-15T10:40:00.000Z", {
+        keyId: listed?.id ?? 0,
+        usageUnknown: true,
+        costMicroUsd: null,
+      }),
+    );
+    // The default reserved cost, 1 USD: 23 credits.
+    expect((await readBalance()).balanceHundredths).toBe(10_000 - 2_300);
+    gateway.store.setAppKeyLimits(listed?.id ?? 0, {
+      ...DEFAULT_APP_KEY_LIMITS,
+      reservedCostPerCallMicroUsd: 2_000_000,
+    });
+    expect((await readBalance()).balanceHundredths).toBe(10_000 - 4_600);
+  });
+
+  it("says blocked once the live balance is strictly under the threshold", async () => {
+    gateway.sendClientState({
+      balanceHundredths: 2_300,
+      blockingThresholdHundredths: 0,
+    });
+    gateway.store.recordUsage(
+      call("2030-01-15T10:40:00.000Z", { costMicroUsd: 1_000_000 }),
+    );
+    expect(await readBalance()).toMatchObject({
+      balanceHundredths: 0,
+      blocked: false,
+    });
+    gateway.store.recordUsage(
+      call("2030-01-15T10:41:00.000Z", { costMicroUsd: 1 }),
+    );
+    expect(await readBalance()).toMatchObject({
+      balanceHundredths: -1,
+      blocked: true,
+    });
+  });
+
+  it("counts an app's calls for the client whose state named it last, while it moves", async () => {
+    await Bun.sleep(5);
+    gateway.sendClientState({
+      clientId: 2,
+      balanceHundredths: 700,
+      apps: ["sample-app"],
+    });
+    expect(await readBalance()).toMatchObject({ balanceHundredths: 700 });
+    await Bun.sleep(5);
+    gateway.sendClientState({ balanceHundredths: 900 });
+    expect(await readBalance()).toMatchObject({ balanceHundredths: 900 });
+  });
+});
+
+describe("balance, without a client state", () => {
+  beforeEach(() => {
+    gateway.stop();
+    gateway = startGateway({ clientState: false });
+    gateway.store.addAppSigningKey("sample-app", appKeys.publicKey);
+  });
+
+  const balances = (apps: string[]) =>
+    gateway.store.replaceCreditBalances({
+      asOf: "2030-01-15T10:30:00.000Z",
+      balances: apps.map((app) => ({
+        app,
+        balanceHundredths: 12_345,
+        lowBalanceThresholdHundredths: 0,
+      })),
+    });
+
+  it("answers 503 balance_unknown until the gateway has a state of the app's client", async () => {
+    const before = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
+    await expectMeteredError(before, gateway.logs, 503, "balance_unknown");
+    // Attached to a client without a state: a client without a rate yet.
+    balances(["sample-app"]);
+    const attached = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
+    await expectMeteredError(attached, gateway.logs, 503, "balance_unknown");
+  });
+
+  it("answers 403 app_not_attached when the admin attaches the app to no client", async () => {
+    balances(["other-app"]);
+    const response = await signedRequest("GET", CONSUMPTION_API_PATHS.balance);
+    expect(
+      await expectMeteredError(response, gateway.logs, 403, "app_not_attached"),
+    ).toEqual({
+      error: {
+        type: "app_not_attached",
+        message: "This app belongs to no client.",
+      },
     });
   });
 });

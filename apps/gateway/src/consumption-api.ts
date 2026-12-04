@@ -10,6 +10,7 @@ import {
 } from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
 import type { LogLine } from "./gateway";
+import { liveBalanceOf } from "./live-balance";
 import {
   meteredError,
   newRequestId,
@@ -24,6 +25,8 @@ export type ConsumptionApiDependencies = {
     | "appSigningKeys"
     | "recordConsumptionReport"
     | "creditBalance"
+    | "pendingReports"
+    | "clientSpend"
     | "statement"
     | "claimSignatureNonce"
   >;
@@ -182,15 +185,33 @@ export function createConsumptionApi(
     return c.json<ConsumptionReceipt>(result.receipt, 201);
   });
 
+  // The live balance the relayed responses' headers carry, and whether the
+  // app's calls are refused (ADR 0032).
   app.get(CONSUMPTION_API_PATHS.balance, (c) => {
-    const balance = store.creditBalance(c.get("owner").app);
-    if (balance === null) {
+    const app = c.get("owner").app;
+    const live = liveBalanceOf(store, app);
+    if (live.kind === "unknown") {
       return refused(
         "balance_unknown",
-        "The admin has not sent a balance for this app yet.",
+        "The gateway has received no state of this app's client yet.",
       );
     }
-    return c.json<CreditBalance>(balance);
+    if (live.kind === "not_attached") {
+      return refused("app_not_attached", "This app belongs to no client.");
+    }
+    const { balance } = live;
+    return c.json<CreditBalance>({
+      app,
+      balanceHundredths: balance.balanceHundredths,
+      // The alert threshold comes with the admin's per-app balances.
+      lowBalanceThresholdHundredths:
+        store.creditBalance(app)?.lowBalanceThresholdHundredths ?? 0,
+      asOf: balance.asOf,
+      pendingReports: store.pendingReports(app),
+      thresholdHundredths: balance.thresholdHundredths,
+      version: balance.version,
+      blocked: balance.blocked,
+    });
   });
 
   app.get(CONSUMPTION_API_PATHS.statement, (c) => {

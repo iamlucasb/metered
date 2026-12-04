@@ -6,7 +6,7 @@ import {
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { priceListSchema } from "@iamlucasb/metered-protocol";
+import { type ClientState, priceListSchema } from "@iamlucasb/metered-protocol";
 import { loadConfig } from "../config";
 import { createGateway, gatewayServerOptions, type LogLine } from "../gateway";
 import { createPricer } from "../pricing";
@@ -183,7 +183,27 @@ export type TestGateway = {
   readonly provider: FakeProvider;
   /** POST to the gateway with the app key and a JSON body. */
   post(path: string, init?: PostInit): Promise<Response>;
+  /**
+   * Has the gateway accept a new state of the test client, as the admin
+   * would send it: {@link TEST_CLIENT_STATE} with `fields`, under the next
+   * version.
+   */
+  sendClientState(fields?: Partial<Omit<ClientState, "version">>): void;
   stop(): void;
+};
+
+/**
+ * The state of the test client the gateway holds by default: `sample-app`
+ * with ample, fictitious credits, at a fictitious rate of 23 credits a
+ * dollar.
+ */
+export const TEST_CLIENT_STATE: ClientState = {
+  clientId: 1,
+  version: 1,
+  balanceHundredths: 1_000_000,
+  blockingThresholdHundredths: 0,
+  rateHundredthsPerMillionUsd: 2_300_000_000,
+  apps: ["sample-app"],
 };
 
 /**
@@ -212,6 +232,8 @@ export function startGateway(
     readonly store?: (store: Store) => Store;
     /** The server's idle timeout, in seconds; default: the gateway's. */
     readonly idleTimeoutSeconds?: number;
+    /** False: the gateway holds no client state; default: the test client's. */
+    readonly clientState?: boolean;
   } = {},
 ): TestGateway {
   const provider = startFakeProvider();
@@ -246,8 +268,22 @@ export function startGateway(
     fetch: app.fetch,
   });
   const url = `http://127.0.0.1:${server.port}`;
+  const versions = new Map<number, number>();
+  const sendClientState = (fields: Partial<ClientState> = {}) => {
+    const clientId = fields.clientId ?? TEST_CLIENT_STATE.clientId;
+    const version = (versions.get(clientId) ?? 0) + 1;
+    versions.set(clientId, version);
+    const accepted = store.acceptClientState(
+      { ...TEST_CLIENT_STATE, ...fields, version },
+      config.clientStateRules,
+      new Date().toISOString(),
+    );
+    if (accepted.kind !== "accepted") throw new Error(accepted.kind);
+  };
+  if (options.clientState !== false) sendClientState();
   return {
     url,
+    sendClientState,
     key,
     store,
     dataDir,

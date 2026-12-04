@@ -136,6 +136,45 @@ describe("app key limits", () => {
   });
 });
 
+describe("a store written before the live balance", () => {
+  it("counts, for a client state it held, only the calls ended after it was received", () => {
+    const path = join(dir, "gateway.sqlite");
+    const old = openStore(path);
+    old.recordUsage(call("2030-01-15T09:00:00.000Z", 1, 1_000_000));
+    old.recordUsage(call("2030-01-15T11:00:00.000Z", 1, 2_000_000));
+    old.close();
+    // The state as a store before the live balance held it.
+    const db = new Database(path, { strict: true });
+    db.run("DROP TABLE client_states");
+    db.run(`CREATE TABLE client_states (
+      client_id INTEGER PRIMARY KEY, version INTEGER NOT NULL,
+      balance_hundredths INTEGER NOT NULL,
+      blocking_threshold_hundredths INTEGER NOT NULL,
+      rate_hundredths_per_million_usd INTEGER NOT NULL,
+      received_at TEXT NOT NULL) STRICT`);
+    db.run(`INSERT INTO client_states VALUES
+      (1, 3, 10000, 0, 2300000000, '2030-01-15T10:00:00.000Z')`);
+    db.run("INSERT INTO client_state_apps VALUES (1, 'sample-app')");
+    db.close();
+
+    const store = openStore(path);
+    expect(store.clientSpend("sample-app")).toEqual({
+      kind: "state",
+      state: {
+        clientId: 1,
+        version: 3,
+        balanceHundredths: 10_000,
+        blockingThresholdHundredths: 0,
+        rateHundredthsPerMillionUsd: 2_300_000_000,
+        apps: ["sample-app"],
+      },
+      receivedAt: "2030-01-15T10:00:00.000Z",
+      spentMicroUsd: 2_000_000,
+    });
+    store.close();
+  });
+});
+
 describe("signature nonces", () => {
   it("claims a nonce once, across reopenings, and forgets it once expired", () => {
     const path = join(dir, "gateway.sqlite");

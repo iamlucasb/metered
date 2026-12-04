@@ -38,18 +38,32 @@ each of these requests needs the app key and a signature by the app's own
 Ed25519 key. The contract is in
 [`docs/consuming-apps.md`](../../docs/consuming-apps.md).
 
-| Gateway path               | What                                                                                   |
-| -------------------------- | -------------------------------------------------------------------------------------- |
-| `POST /v1/consumptions`    | A finished copy, `Idempotency-Key: <copyRef>`; the cost of its attempt is frozen then. |
-| `GET /v1/balance`          | The client's balance as the admin last sent it, its date, the reports not debited yet. |
-| `GET /v1/statement?month=` | The copies reported that month and their debits.                                       |
+| Gateway path               | What                                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/consumptions`    | A finished copy, `Idempotency-Key: <copyRef>`; the cost of its attempt is frozen then.                                     |
+| `GET /v1/balance`          | The client's live balance, threshold, state version and its date, whether the app is blocked, the reports not debited yet. |
+| `GET /v1/statement?month=` | The copies reported that month and their debits.                                                                           |
+
+Before each AI call, the gateway computes the client's live balance: the
+last state the admin sent for the client, less the cost of its apps' calls
+ended since, at its client rate, a call without a cost at its key's
+reserved cost
+([ADR 0032](../../docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
+Strictly under the client's blocking threshold, every new call of its apps
+is refused with `402 credits_exhausted`, `internal` calls included; calls
+in flight finish. Without a state of the app's client, `503
+balance_unknown`; an app attached to no client, `403 app_not_attached`.
+Every relayed response carries the live balance in `X-Metered-Balance`,
+`X-Metered-Threshold`, `X-Metered-Version` and `X-Metered-As-Of`, its body
+unchanged.
 
 Errors the gateway answers itself (`400` bad refs or a refused call, `401`
-bad key, `403` an operation or model the key may not use, or a model
-without a price, `404`, `408` body not received in time, `413` body too
-large, `429` too many calls in flight or a safety cap reached, `500`
-gateway failure, `502` provider unreachable, `503` provider not configured,
-`504` provider timeout) are JSON: `{"error": {"type": "…", "message":
+bad key, `402` credits exhausted, `403` an operation or model the key may
+not use, a model without a price, or an app attached to no client, `404`,
+`408` body not received in time, `413` body too large, `429` too many calls
+in flight or a safety cap reached, `500` gateway failure, `502` provider
+unreachable, `503` provider not configured or balance unknown, `504`
+provider timeout) are JSON: `{"error": {"type": "…", "message":
 "…"}}`, with the type in the `X-Metered-Error` header and a request id in
 `X-Metered-Request-Id`, also in the gateway's log line for the request.
 The type sets the status, as `METERED_ERROR_STATUS` of `packages/protocol`
@@ -66,7 +80,8 @@ and search tools; on Mistral OCR, annotations; and a body that names no
 `model` (OpenAI, Mistral). It forwards only
 `content-type`, `accept` and `openai-beta` (OpenAI) with the operator's
 credentials, and returns only `content-type`, `cache-control`,
-`retry-after`, `retry-after-ms`, `x-should-retry` and `x-request-id`.
+`retry-after`, `retry-after-ms`, `x-should-retry` and `x-request-id`, with
+its own balance headers.
 
 Each app key has limits, checked before the call is sent
 ([ADR 0024](../../docs/adr/0024-safety-caps-and-allowed-operations-and-models-per-app-key.md)):
