@@ -79,6 +79,10 @@ const NOTICES: Record<string, Notice> = {
   "client-created": { kind: "success", text: "Client créé." },
   "settings-saved": { kind: "success", text: "Paramètres enregistrés." },
   "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
+  "invalid-new-client": {
+    kind: "error",
+    text: "Il faut un nom et un mail de contact valable.",
+  },
   "invalid-client": {
     kind: "error",
     text: "Vérifiez le nom, le mail et les seuils (en crédits, deux décimales au plus ; le seuil d'alerte positif).",
@@ -495,7 +499,7 @@ export function addBillingRoutes(
     if (redirect !== null) return redirect;
     const parsed = newClientFormSchema.safeParse(await form(c));
     if (!parsed.success)
-      return c.redirect("/clients?error=invalid-client", 303);
+      return c.redirect("/clients?error=invalid-new-client", 303);
     const created = clients.create({
       ...parsed.data,
       notes: "",

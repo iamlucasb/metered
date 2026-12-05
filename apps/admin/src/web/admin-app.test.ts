@@ -1302,6 +1302,14 @@ describe("admin: clients", () => {
       actor: "operator",
       action: "client.created",
     });
+    const refused = await browser.form("/clients", {
+      name: "Autre Exemple",
+      billingEmail: "not a mail",
+    });
+    expect(refused.headers.get("location")).toBe(
+      "/clients?error=invalid-new-client",
+    );
+    expect(clients.list()).toHaveLength(1);
   });
 
   it("asks for a passkey check before any change when the last one is older than 15 minutes", async () => {
