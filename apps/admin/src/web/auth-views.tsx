@@ -19,7 +19,7 @@ export function SetupView() {
     <BarePage title="Première mise en service">
       <form data-action="setup" class="card">
         <p>
-          Collez le jeton affiché sur le serveur (30 minutes, une fois).{" "}
+          Collez le jeton du serveur (30 minutes, une fois).{" "}
           <Help id="setup-token">
             Le runbook dit comment l'obtenir. En démonstration,{" "}
             <code>bun run dev</code> l'affiche.
