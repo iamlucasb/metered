@@ -239,8 +239,9 @@ The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
 
 ## App keys
 
-The admin creates and revokes them (« Clés d'app »). Without the admin,
-run the command next to the gateway, on the same `DATA_DIR`
+The admin creates and revokes them (a client's « Apps » tab, or « Apps »).
+Without the admin, run the command next to the gateway, on the same
+`DATA_DIR`
 ([ADR 0014](../../docs/adr/0014-app-keys-before-the-admin.md)):
 
 ```sh
