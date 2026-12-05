@@ -35,3 +35,7 @@ instead of two.
 
 Settled in phase 2: the admin reads usage through the gateway's signed
 internal API, never the file (ADR 0015).
+
+Settled since: a call's record is written as started before the call is
+sent, and replaced when it ends, so a stop of the gateway leaves a trace
+(ADR 0034).

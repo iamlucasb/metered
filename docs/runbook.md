@@ -37,8 +37,9 @@ Placeholders used here:
     `/healthz`, a memory and process limit (`GATEWAY_MEM_LIMIT`, default
     `1g`; `ADMIN_MEM_LIMIT`, default `256m`) and no core dump (a dump of
     a call in flight would hold its content, ADR 0005). The gateway's limit
-    must hold `MAX_BODY_BYTES` for the calls in flight; at its limit, the
-    container restarts alone. On the host, keep swap off or encrypted for
+    must hold about three times `MAX_BYTES_IN_FLIGHT` (ADR 0034); at its
+    limit, the container restarts alone, and the calls it had in flight
+    are recorded as interrupted when it starts again. On the host, keep swap off or encrypted for
     the same reason.
 - **Host files**, outside the repository: the gateway's settings, a
   directory of the gateway's secrets (ADR 0025), the admin's settings, and

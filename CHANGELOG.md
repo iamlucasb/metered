@@ -9,6 +9,21 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Gateway
+
+- Lower defaults: `MAX_BODY_BYTES` 16 MiB (was 64 MiB) and
+  `MAX_CONCURRENT_CALLS_PER_KEY` 8 (was 32), and a new
+  `MAX_BYTES_IN_FLIGHT` (256 MiB) on the request bodies and JSON responses
+  of every call in flight together: a body without room gets
+  `429 too_many_concurrent_calls`; a response without room is relayed, its
+  usage unknown (ADR 0034). Upgrading: if an app sends bodies over 16 MiB,
+  raise `MAX_BODY_BYTES`, `MAX_BYTES_IN_FLIGHT` and `GATEWAY_MEM_LIMIT`
+  together.
+- Writes each call's usage record as `started` before sending it, replaced
+  when it ends; as it starts, it marks the records a stopped gateway left
+  as `interrupted`, unknown usage at the key's reserved cost in the live
+  balance and the safety caps, and logs `calls interrupted` (ADR 0034).
+
 ### Admin
 
 - Reads `ADMIN_SIGNING_KEY` and `SMTP_PASSWORD` from the files that

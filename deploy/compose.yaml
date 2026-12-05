@@ -32,7 +32,8 @@
 #   ADMIN_PORT             the host loopback port of the admin (default
 #                          8090), served to the tailnet by `tailscale serve`
 #   GATEWAY_MEM_LIMIT      the gateway's memory limit (default 1g); it must
-#                          hold MAX_BODY_BYTES for each call in flight
+#                          hold about three times MAX_BYTES_IN_FLIGHT
+#                          (ADR 0034)
 #   ADMIN_MEM_LIMIT        the admin's memory limit (default 256m)
 #
 # The consuming app reaches the gateway on its own network at

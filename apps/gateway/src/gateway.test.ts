@@ -57,8 +57,15 @@ afterEach(() => {
   gateway.stop();
 });
 
-async function recordsOnceWritten() {
-  await eventually(() => gateway.store.usageRecords().length > 0);
+/** The usage records, once `count` are written and no call is in flight. */
+async function recordsOnceWritten(count = 1) {
+  await eventually(() => {
+    const records = gateway.store.usageRecords();
+    return (
+      records.length >= count &&
+      records.every((record) => record.outcome !== "started")
+    );
+  });
   return gateway.store.usageRecords();
 }
 
@@ -950,6 +957,27 @@ describe("app key limits", () => {
     expect(third.status).toBe(200);
   });
 
+  it("counts a call in flight once at the reserved cost, before and after its started record", async () => {
+    limit({
+      safetyCapPerDayMicroUsd: 2_500_000,
+      reservedCostPerCallMicroUsd: 1_000_000,
+    });
+    const releases: (() => void)[] = [];
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        releases.push(() => resolve(jsonResponse("openai-responses.json")));
+      });
+    const first = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 2);
+    const third = await gateway.post("/openai/responses", { headers: REFS });
+    expect(third.status).toBe(429);
+    for (const release of releases) release();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+  });
+
   it("gives a key without limits of its own the default caps, every operation and every priced model", async () => {
     gateway.provider.respond = () => jsonResponse("openai-responses.json");
     pastCall(new Date(Date.now() - 60 * 60 * 1000), 19_000_000);
@@ -1074,8 +1102,7 @@ describe("credits: the client's live balance", () => {
     await expectMeteredError(next, gateway.logs, 402, "credits_exhausted");
     expect(await bytesOf(inFlight)).toEqual(stream);
     // The call that ended meanwhile, then the one in flight, metered.
-    await eventually(() => gateway.store.usageRecords().length === 2);
-    expect(gateway.store.usageRecords()[1]).toMatchObject({
+    expect((await recordsOnceWritten(2))[1]).toMatchObject({
       costMicroUsd: 3526,
       status: 200,
       outcome: "completed",
@@ -1671,6 +1698,82 @@ describe("resources", () => {
   });
 });
 
+describe("calls in flight on record", () => {
+  it("writes a started record before sending a call, at an unknown cost, and replaces it when the call ends", async () => {
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const response = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    expect(gateway.store.usageRecords()).toEqual([
+      expect.objectContaining({
+        app: "sample-app",
+        copyRef: REFS["X-Copy-Ref"],
+        attemptRef: REFS["X-Attempt-Ref"],
+        provider: "openai",
+        operation: "responses",
+        model: "example-openai-text-model",
+        status: 0,
+        outcome: "started",
+        usageUnknown: true,
+        costMicroUsd: null,
+      }),
+    ]);
+    release();
+    await (await response).text();
+    const records = await recordsOnceWritten();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      outcome: "completed",
+      usageUnknown: false,
+      costMicroUsd: 9470,
+    });
+  });
+
+  it("writes no record of a call refused before it is sent", async () => {
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: '{"model":"example-openai-text-model","background":true}',
+    });
+    expect(response.status).toBe(400);
+    expect(gateway.store.usageRecords()).toEqual([]);
+  });
+
+  it("ends, as it starts, the calls a stopped gateway left in flight: interrupted, at an unknown cost, and logged", () => {
+    gateway.stop();
+    gateway = startGateway({
+      store: (store) => {
+        store.recordCallStart({
+          at: new Date().toISOString(),
+          app: "sample-app",
+          keyId: store.listAppKeys()[0]?.id ?? 0,
+          copyRef: REFS["X-Copy-Ref"],
+          attemptRef: REFS["X-Attempt-Ref"],
+          provider: "openai",
+          operation: "responses",
+          model: "example-openai-text-model",
+          priceListVersion: "test-2030-01-01",
+        });
+        return store;
+      },
+    });
+    expect(gateway.store.usageRecords()).toEqual([
+      expect.objectContaining({
+        outcome: "interrupted",
+        usageUnknown: true,
+        costMicroUsd: null,
+      }),
+    ]);
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "calls interrupted",
+      calls: 1,
+    });
+  });
+});
+
 describe("usage records and logs", () => {
   it("records a model missing from the price list without a cost, and says so", async () => {
     gateway.provider.respond = () =>
@@ -1736,7 +1839,7 @@ describe("usage records and logs", () => {
     ).text();
     gateway.provider.respond = () => jsonResponse("mistral-ocr.json");
     await (await gateway.post("/v1/ocr", { headers: REFS })).text();
-    await eventually(() => gateway.store.usageRecords().length === 2);
+    await recordsOnceWritten(2);
 
     const logs = JSON.stringify(gateway.logs);
     const stored = ["gateway.sqlite", "gateway.sqlite-wal"]

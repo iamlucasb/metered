@@ -127,3 +127,8 @@ safety caps. The threshold is an overdraft meant to absorb it.
 - Retiring the admin's per-app balances (`/v1/credit-balances`): the
   low-balance threshold, and which apps are attached to a client without a
   state, would have to move into the client state first.
+
+Settled since: a call is recorded as started before it is sent, but the
+live balance still counts it only once it ends; a call a stopped gateway
+never ended counts, as interrupted, at its key's reserved cost
+(ADR 0034).

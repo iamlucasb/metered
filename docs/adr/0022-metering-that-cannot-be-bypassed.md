@@ -77,3 +77,7 @@ in the provider's answers.
   the rule; enabling it is a decision recorded here, with its price.
 - A ledger that debits clients must not debit an attempt whose calls have
   unknown usage as if it were complete.
+
+Settled since: a call is recorded as started before it is sent; one the
+gateway never ended (a crash, a kill) is recorded as interrupted when the
+gateway starts again, as unknown usage (ADR 0034).
