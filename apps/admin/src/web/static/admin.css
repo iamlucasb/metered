@@ -2028,3 +2028,15 @@ form.settings-form {
 td.actions form {
   display: inline-flex;
 }
+
+.app-panel > header h2 {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.key-group td.num,
+.key-group td.mono {
+  width: 1%;
+  white-space: nowrap;
+}
