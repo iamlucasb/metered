@@ -127,8 +127,9 @@ one form, not both.
 | `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                                                    |
 | `VERTEX_BASE_URL`              | from the location           |                                                                                                       |
 | `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                                                       |
-| `MAX_BODY_BYTES`               | `67108864`                  | Larger requests get `413`.                                                                            |
-| `MAX_CONCURRENT_CALLS_PER_KEY` | `32`                        | More calls in flight on one key get `429`.                                                            |
+| `MAX_BODY_BYTES`               | `16777216`                  | Larger requests get `413`; a larger JSON response has no usage read (unknown usage).                  |
+| `MAX_CONCURRENT_CALLS_PER_KEY` | `8`                         | More calls in flight on one key get `429`.                                                            |
+| `MAX_BYTES_IN_FLIGHT`          | `268435456`                 | The bodies all calls in flight hold together; past it, `429` (ADR 0034).                              |
 | `ADMIN_PUBLIC_KEY`             |                             | The admin's Ed25519 public key, or two, comma-separated, during a rotation; enables the internal API. |
 | `INTERNAL_PORT`                | `8081`                      | The internal API's port, for the admin alone.                                                         |
 | `INTERNAL_HOST`                | every address               | The internal API's address, or a host name resolved at start.                                         |

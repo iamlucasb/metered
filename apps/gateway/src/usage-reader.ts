@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CallBytes } from "./bytes-in-flight";
 import { NO_USAGE, type Usage } from "./pricing";
 import type { UpstreamCall } from "./upstream";
 
@@ -14,8 +15,9 @@ export type UsageReading = {
  * Reads the usage of a call from the response bytes as they pass, without
  * changing them: `push` every chunk relayed, then `finish`. Server-sent
  * events are read one event at a time and dropped; a JSON body is kept in
- * memory, up to `maxBytes`, only until `finish` parses it. Nothing read is
- * kept after `finish`.
+ * memory, up to `maxBytes` and while the gateway's cap on bytes in flight
+ * has room for it (`bytes`), only until `finish` parses it; one it cannot
+ * keep has no usage read. Nothing read is kept after `finish`.
  */
 export type UsageReader = {
   push(chunk: Uint8Array): void;
@@ -137,6 +139,7 @@ export function createUsageReader(
   call: UpstreamCall,
   contentType: string | null,
   maxBytes: number,
+  bytes: CallBytes,
 ): UsageReader {
   let model: string | null = call.model;
   let usage: Usage | null = null;
@@ -185,14 +188,21 @@ export function createUsageReader(
 
   let chunks: Uint8Array[] = [];
   let size = 0;
+  let kept = true;
   return {
     push(chunk) {
+      if (!kept) return;
       size += chunk.byteLength;
-      if (size <= maxBytes) chunks.push(chunk);
-      else chunks = [];
+      if (size <= maxBytes && bytes.take(chunk.byteLength)) {
+        chunks.push(chunk);
+        return;
+      }
+      kept = false;
+      chunks = [];
+      bytes.give(size - chunk.byteLength);
     },
     finish() {
-      if (size <= maxBytes) {
+      if (kept) {
         const value = parseJson(Buffer.concat(chunks).toString("utf8"));
         // A Gemini stream without `alt=sse` is one JSON array of responses.
         for (const item of Array.isArray(value) ? value : [value]) take(item);

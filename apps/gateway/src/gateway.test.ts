@@ -648,6 +648,76 @@ describe("limits", () => {
     release();
     expect((await first).status).toBe(200);
   });
+
+  /** A request of about `size` bytes naming a priced model. */
+  const requestOf = (size: number) =>
+    JSON.stringify({
+      model: "example-openai-text-model",
+      store: false,
+      input: "x".repeat(size - 70),
+    });
+
+  it("refuses a call whose body would pass the bytes in flight of the whole gateway with 429, forwarding nothing, and frees them when the calls end", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "4096", MAX_BYTES_IN_FLIGHT: "6000" },
+    });
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const first = gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3000),
+    });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3500),
+    });
+    expect(
+      await expectMeteredError(
+        second,
+        gateway.logs,
+        429,
+        "too_many_concurrent_calls",
+      ),
+    ).toEqual({
+      error: {
+        type: "too_many_concurrent_calls",
+        message: "Too many bytes in flight on the gateway.",
+      },
+    });
+    expect(gateway.provider.received).toHaveLength(1);
+    release();
+    await (await first).text();
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const third = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3500),
+    });
+    expect(third.status).toBe(200);
+  });
+
+  it("records a JSON response it has no room to keep at an unknown cost, never 0", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "2048", MAX_BYTES_IN_FLIGHT: "2048" },
+    });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(1000),
+    });
+    expect(await bytesOf(response)).toEqual(fixture("openai-responses.json"));
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      outcome: "completed",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+  });
 });
 
 describe("app key limits", () => {

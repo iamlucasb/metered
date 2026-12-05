@@ -5,6 +5,7 @@ import {
   readUsageRefs,
 } from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
+import { type CallBytes, createBytesInFlight } from "./bytes-in-flight";
 import { checkBody, refusalBeforeBody } from "./call-checks";
 import type { Config } from "./config";
 import {
@@ -127,16 +128,20 @@ function appKeyOf(headers: Headers): string | null {
 type BodyRead =
   | { readonly kind: "read"; readonly body: Uint8Array }
   | { readonly kind: "too-large" }
+  /** The gateway's cap on bytes in flight has no room for it. */
+  | { readonly kind: "no-room" }
   | { readonly kind: "cut" }
   | { readonly kind: "timeout" };
 
 /**
  * The request body, read as it comes: refused as soon as it passes
- * `maxBytes`, with or without a length, and given up after `deadlineMs`.
+ * `maxBytes`, with or without a length, or the room left under the
+ * gateway's cap on bytes in flight, and given up after `deadlineMs`.
  */
 async function readBody(
   request: Request,
   maxBytes: number,
+  bytes: CallBytes,
   deadlineMs: number,
 ): Promise<BodyRead> {
   if (Number(request.headers.get("content-length") ?? 0) > maxBytes) {
@@ -160,6 +165,10 @@ async function readBody(
       if (size > maxBytes) {
         await reader.cancel();
         return { kind: "too-large" };
+      }
+      if (!bytes.take(value.byteLength)) {
+        await reader.cancel();
+        return { kind: "no-room" };
       }
       chunks.push(value);
     }
@@ -265,6 +274,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   const { config, store, pricer, log } = dependencies;
   const upstream = dependencies.upstream ?? createUpstream(config);
   const callsInFlight = new Map<number, number>();
+  const bytesInFlight = createBytesInFlight(config.maxBytesInFlight);
 
   async function relay(
     request: Request,
@@ -367,12 +377,15 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     }
     // Counted before the body is read, so a key holds at most its limit of
     // bodies in memory at once; until it ends, the call counts against the
-    // safety caps at the reserved cost.
+    // safety caps at the reserved cost. Its bytes count against the
+    // gateway's cap until then too (ADR 0034).
     callsInFlight.set(owner.keyId, inFlight + 1);
+    const callBytes = bytesInFlight.hold();
     const release = () => {
       const count = (callsInFlight.get(owner.keyId) ?? 1) - 1;
       if (count === 0) callsInFlight.delete(owner.keyId);
       else callsInFlight.set(owner.keyId, count);
+      callBytes.release();
     };
     const refusedInFlight = (type: PlainMeteredErrorType, message: string) => {
       release();
@@ -382,6 +395,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const read = await readBody(
       request,
       config.maxBodyBytes,
+      callBytes,
       config.upstreamTimeoutMs,
     );
     switch (read.kind) {
@@ -389,6 +403,11 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         return refusedInFlight(
           "request_too_large",
           `The request is larger than ${config.maxBodyBytes} bytes.`,
+        );
+      case "no-room":
+        return refusedInFlight(
+          "too_many_concurrent_calls",
+          "Too many bytes in flight on the gateway.",
         );
       case "cut":
         return refusedInFlight("request_not_read", "The request body was cut.");
@@ -508,6 +527,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       call,
       response.headers.get("content-type"),
       config.maxBodyBytes,
+      callBytes,
     );
     reader = usageReader;
     const source = response.body.getReader();
