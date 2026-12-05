@@ -30,8 +30,48 @@ describe("loadConfig", () => {
         rawBaseUrl: "https://raw.githubusercontent.com",
         apiBaseUrl: "https://api.github.com",
       },
+      exchangeRate: {
+        ecbUrl: "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml",
+        maxChangePercent: 10,
+        staleAfterDays: 3,
+      },
       timeZone: "Europe/Paris",
     });
+  });
+
+  it("reads the ECB's file from a local copy only on this machine, for development and tests", () => {
+    expect(
+      loadConfig({
+        ...minimal,
+        ECB_RATES_URL: "http://127.0.0.1:4317/eurofxref-daily.xml",
+      }).exchangeRate.ecbUrl,
+    ).toBe("http://127.0.0.1:4317/eurofxref-daily.xml");
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ECB_RATES_URL: "https://rates.example.test/eurofxref-daily.xml",
+      }),
+    ).toThrow("ECB_RATES_URL");
+  });
+
+  it("reads the largest daily move of the rate and the days before it is stale", () => {
+    expect(
+      loadConfig({
+        ...minimal,
+        EXCHANGE_RATE_MAX_CHANGE_PERCENT: "5",
+        EXCHANGE_RATE_STALE_DAYS: "7",
+      }).exchangeRate,
+    ).toMatchObject({ maxChangePercent: 5, staleAfterDays: 7 });
+    for (const value of ["0", "101", "2.5"]) {
+      expect(() =>
+        loadConfig({ ...minimal, EXCHANGE_RATE_MAX_CHANGE_PERCENT: value }),
+      ).toThrow("EXCHANGE_RATE_MAX_CHANGE_PERCENT");
+    }
+    for (const value of ["0", "366", "1.5"]) {
+      expect(() =>
+        loadConfig({ ...minimal, EXCHANGE_RATE_STALE_DAYS: value }),
+      ).toThrow("EXCHANGE_RATE_STALE_DAYS");
+    }
   });
 
   it("reads the floor of the blocking thresholds, in whole credits", () => {

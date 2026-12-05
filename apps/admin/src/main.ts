@@ -6,6 +6,8 @@ import { createAuditLog } from "./audit-log";
 import { createAuth } from "./auth";
 import { createClientStates } from "./billing/client-states";
 import { createClients } from "./billing/clients";
+import { createEcbSource } from "./billing/ecb";
+import { createExchangeRateFeed } from "./billing/exchange-rate-feed";
 import { createLedger } from "./billing/ledger";
 import { createLedgerSync } from "./billing/ledger-sync";
 import { createSmtpMailer } from "./billing/mailer";
@@ -21,8 +23,9 @@ import { setDisplayTimeZone } from "./web/format";
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
 // pulls the gateway's consumption reports into the ledger, sends back the
-// balances and the clients' states, and sends the reminders due; once a day it checks the price list
-// against models.dev, an alert only. Any setup error stops it at once.
+// balances and the clients' states, and sends the reminders due; once a day
+// it reads the ECB's USD rate (ADR 0036) and checks the price list against
+// models.dev, an alert only. Any setup error stops it at once.
 // Logs are JSON lines: no session token, no key, no content.
 
 type LogLine = {
@@ -79,6 +82,15 @@ const clientStates = createClientStates({
   ledger,
   gateway,
   auditLog,
+});
+const exchangeRates = createExchangeRateFeed({
+  db,
+  clients,
+  auditLog,
+  source: createEcbSource({ url: config.exchangeRate.ecbUrl }),
+  maxChangePercent: config.exchangeRate.maxChangePercent,
+  staleAfterDays: config.exchangeRate.staleAfterDays,
+  log,
 });
 const sync = createLedgerSync({ gateway, ledger, clientStates, reminders });
 const prices = createPriceBook({
@@ -144,6 +156,30 @@ const BILLING_TICK_MS = 30_000;
 const billingTimer = setInterval(() => void billingTick(true), BILLING_TICK_MS);
 void billingTick(true);
 
+/**
+ * The daily ECB rate, in the automatic mode: a new rate changes every
+ * client's state, so the gateway gets them at once. A failed read is tried
+ * again at the next tick.
+ */
+async function exchangeRateTick() {
+  try {
+    const check = await exchangeRates.updateIfDue();
+    if (check?.outcome === "updated") void billingTick(false);
+  } catch (error) {
+    log({
+      level: "error",
+      msg: "exchange rate check failed",
+      reason: reason(error),
+    });
+  }
+}
+const EXCHANGE_RATE_TICK_MS = 60 * 60 * 1000;
+const exchangeRateTimer = setInterval(
+  () => void exchangeRateTick(),
+  EXCHANGE_RATE_TICK_MS,
+);
+void exchangeRateTick();
+
 /** The daily check of the price list against models.dev: it only alerts. */
 async function priceCheckTick() {
   try {
@@ -181,6 +217,8 @@ const app = createAdminApp({
     ledger,
     reminders,
     clientStates,
+    exchangeRates,
+    updateExchangeRateSoon: () => void exchangeRateTick(),
     thresholdFloorHundredths: config.thresholdFloorHundredths,
     syncSoon: () => void billingTick(false),
   },
@@ -207,6 +245,7 @@ async function shutdown(signal: string) {
   log({ level: "info", msg: "admin stopping", signal });
   clearInterval(billingTimer);
   clearInterval(priceCheckTimer);
+  clearInterval(exchangeRateTimer);
   await server.stop();
   db.close();
   process.exit(0);

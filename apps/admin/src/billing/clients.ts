@@ -269,7 +269,6 @@ export function createClients(dependencies: {
       } else {
         auditLog.append("system", "exchange_rate.set", {
           microEurPerUsd,
-          source: "ecb",
           rateDate,
         });
       }

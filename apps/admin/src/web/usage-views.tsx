@@ -8,6 +8,7 @@ import type {
   UsageDay,
   UsageMonth,
 } from "@iamlucasb/metered-protocol";
+import type { ExchangeRateFeedStatus } from "../billing/exchange-rate-feed";
 import type { CopyDebit, Invoice, WaitingReports } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { DriftCheck } from "../prices/price-book";
@@ -20,6 +21,7 @@ import {
   formatDateTime,
   formatDay,
   formatEuros,
+  formatRate,
   formatShare,
   formatUsd,
   formatUsdExact,
@@ -156,6 +158,8 @@ function attentionItems(input: {
   priceListVersion: string;
   openDrafts: number;
   today: string;
+  /** The daily ECB rate's state, and the rate in force now. */
+  exchangeRate: ExchangeRateAttentionInput;
 }): Attention[] {
   const items: Attention[] = [];
   const clientName = (id: number | null) =>
@@ -168,6 +172,7 @@ function attentionItems(input: {
       href: "/settings",
     });
   }
+  items.push(...exchangeRateAttention(input.exchangeRate));
   for (const client of input.session.clients) {
     if (client.standing === "blocked" || client.standing === "low") {
       items.push({
@@ -283,6 +288,48 @@ function attentionItems(input: {
   return items.sort((a, b) => order[a.level] - order[b.level]);
 }
 
+/** What « À traiter » reads of the daily ECB rate. */
+export type ExchangeRateAttentionInput = {
+  readonly feed: ExchangeRateFeedStatus;
+  readonly inForceMicroEurPerUsd: number | null;
+};
+
+/**
+ * In the automatic mode: a rate the ECB gave that was refused, and a rate
+ * not updated for the configured days (ADR 0036).
+ */
+function exchangeRateAttention(input: ExchangeRateAttentionInput): Attention[] {
+  const { feed, inForceMicroEurPerUsd } = input;
+  if (feed.mode !== "auto") return [];
+  const items: Attention[] = [];
+  const check = feed.lastCheck;
+  if (feed.stale !== null) {
+    items.push({
+      level: "warn",
+      title: `Taux USD → EUR non mis à jour depuis ${formatCountOf(feed.stale.days, "jour", "jours")}`,
+      detail: `${
+        check?.outcome === "implausible"
+          ? "le taux de la BCE a été refusé"
+          : `la BCE n'a pas pu être lue (${check?.reason ?? "aucune lecture"})`
+      } ; le dernier taux reste en vigueur`,
+      href: "/settings",
+    });
+  }
+  if (
+    check?.outcome === "implausible" &&
+    check.microEurPerUsd !== null &&
+    check.rateDate !== null
+  ) {
+    items.push({
+      level: "warn",
+      title: "Taux BCE refusé",
+      detail: `1 USD = ${formatRate(check.microEurPerUsd)} € le ${formatDay(check.rateDate)} : plus de ${feed.maxChangePercent} % d'écart avec ${inForceMicroEurPerUsd === null ? "le taux en vigueur" : `${formatRate(inForceMicroEurPerUsd)} €`} ; vérifiez-le et fixez le taux à la main s'il est juste`,
+      href: "/settings",
+    });
+  }
+  return items;
+}
+
 /** What the last check against models.dev and the open drafts call for. */
 function priceAttention(input: {
   priceCheck: DriftCheck | null;
@@ -364,6 +411,7 @@ export function OverviewView(props: {
   priceCheck: DriftCheck | null;
   openDrafts: number;
   today: string;
+  exchangeRate: ExchangeRateAttentionInput;
 }) {
   const total = totalOf(props.usage.rows);
   const providers = totalsBy(props.usage.rows, (row) => row.provider);
@@ -393,6 +441,7 @@ export function OverviewView(props: {
     priceListVersion: props.priceList.version,
     openDrafts: props.openDrafts,
     today: props.today,
+    exchangeRate: props.exchangeRate,
   });
   const urgent = attention.filter((a) => a.level === "urgent").length;
   return (

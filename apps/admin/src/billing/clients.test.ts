@@ -190,7 +190,6 @@ describe("pricing versions", () => {
     expect(entry?.action).toBe("exchange_rate.set");
     expect(entry?.details).toEqual({
       microEurPerUsd: 925_840,
-      source: "ecb",
       rateDate: "2029-12-31",
     });
   });

@@ -37,6 +37,8 @@ export type ExchangeRateFeedStatus = {
    * for how many whole days. Null otherwise.
    */
   readonly stale: { readonly since: string; readonly days: number } | null;
+  /** The largest move from the rate in force taken, in percent. */
+  readonly maxChangePercent: number;
 };
 
 /** What the feed logs: the ECB's day and rates, never anything else. */
@@ -266,6 +268,7 @@ export function createExchangeRateFeed(dependencies: {
         modeSince,
         lastCheck: last === null ? null : checkOf(last),
         stale,
+        maxChangePercent,
       };
     },
 

@@ -264,7 +264,7 @@ describe("exchange rate feed: the operator's own rate", () => {
       [
         "system",
         "exchange_rate.set",
-        { microEurPerUsd: 925_840, source: "ecb", rateDate: "2026-12-04" },
+        { microEurPerUsd: 925_840, rateDate: "2026-12-04" },
       ],
     ]);
   });

@@ -1,6 +1,10 @@
 /** @jsxImportSource hono/jsx */
 
 import type { ExchangeRate } from "../billing/clients";
+import type {
+  ExchangeRateFeedStatus,
+  RateCheck,
+} from "../billing/exchange-rate-feed";
 import type { WaitingReports } from "../billing/ledger";
 import type { ClientStanding } from "../billing/readiness";
 import {
@@ -8,6 +12,7 @@ import {
   formatCountOf,
   formatCredits,
   formatDateTime,
+  formatDay,
   formatEuros,
   formatRate,
 } from "./format";
@@ -306,9 +311,157 @@ export function ClientsView(props: {
   );
 }
 
+/** Where a rate version comes from, as « Réglages » names it. */
+export function rateSourceLabel(rate: ExchangeRate): string {
+  return rate.source === "ecb" && rate.rateDate !== null
+    ? `BCE, taux du ${formatDay(rate.rateDate)}`
+    : "manuel";
+}
+
+/** What the last read of the ECB's file gave. */
+function rateCheckText(check: RateCheck, maxChangePercent: number): string {
+  const read =
+    check.microEurPerUsd === null || check.rateDate === null
+      ? ""
+      : `1 USD = ${formatRate(check.microEurPerUsd)} € le ${formatDay(check.rateDate)}`;
+  switch (check.outcome) {
+    case "updated":
+      return `nouveau taux, ${read}.`;
+    case "unchanged":
+      return `taux inchangé, ${read}.`;
+    case "implausible":
+      return `${read} refusé : plus de ${maxChangePercent} % d'écart avec le taux en vigueur. Vérifiez-le et fixez le taux à la main s'il est juste.`;
+    case "failed":
+      return `échec (${check.reason ?? "inconnu"}) ; le dernier taux reste en vigueur, nouvel essai dans l'heure.`;
+  }
+}
+
+/** The USD → EUR rate: in force, its source, its mode and its history. */
+function ExchangeRatePanel(props: {
+  session: PageSession;
+  rates: readonly ExchangeRate[];
+  feed: ExchangeRateFeedStatus;
+}) {
+  const { session, feed } = props;
+  const [current, ...older] = props.rates;
+  return (
+    <Panel
+      title="Taux USD → EUR"
+      help={
+        <>
+          Les fournisseurs facturent en dollars ; le taux convertit le coût réel
+          des copies en euros. En mode automatique, l'admin lit chaque jour le
+          taux de référence de la Banque centrale européenne et en fait le
+          nouveau taux quand il change ; en mode manuel, votre taux reste en
+          vigueur. Un taux s'applique aux copies signalées après lui ; les
+          débits déjà faits gardent le leur.
+        </>
+      }
+    >
+      {current === undefined ? (
+        <p class="notice notice-warn">
+          Aucun taux : aucune copie ne peut être débitée.
+        </p>
+      ) : (
+        <p class="panel-note">
+          En vigueur depuis le {formatDateTime(current.fromAt)} :{" "}
+          <strong>1 USD = {formatRate(current.microEurPerUsd)} €</strong> (
+          {rateSourceLabel(current)}).
+        </p>
+      )}
+      <p class="panel-note">
+        Mode :{" "}
+        <strong>{feed.mode === "auto" ? "automatique" : "manuel"}</strong>
+        {feed.mode === "auto"
+          ? ", taux de référence de la BCE, lu chaque jour."
+          : " : la BCE n'est plus lue, votre taux reste en vigueur."}
+      </p>
+      {feed.mode === "auto" && feed.lastCheck !== null && (
+        <p class="panel-note">
+          Dernière lecture de la BCE le{" "}
+          {formatDateTime(feed.lastCheck.checkedAt)} :{" "}
+          {rateCheckText(feed.lastCheck, feed.maxChangePercent)}
+        </p>
+      )}
+      {feed.mode === "auto" && feed.stale !== null && (
+        <p class="notice notice-warn">
+          Aucun taux de la BCE accepté depuis le{" "}
+          {formatDateTime(feed.stale.since)} : le dernier taux reste en vigueur.
+        </p>
+      )}
+      {older.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Depuis le</th>
+              <th class="num">1 USD en €</th>
+              <th>Source</th>
+            </tr>
+          </thead>
+          <tbody>
+            {older.map((rate) => (
+              <tr class="muted">
+                <td class="mono">{formatDateTime(rate.fromAt)}</td>
+                <td class="num">{formatRate(rate.microEurPerUsd)}</td>
+                <td>{rateSourceLabel(rate)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <ActionForm
+        action="/settings/exchange-rate-mode"
+        csrfToken={session.csrfToken}
+        needsRecentCheck
+        class="inline panel-body"
+      >
+        <fieldset>
+          <legend>Mode du taux</legend>
+          <label class="checkbox">
+            <input
+              type="radio"
+              name="mode"
+              value="auto"
+              checked={feed.mode === "auto"}
+            />
+            Automatique (BCE, chaque jour)
+          </label>
+          <label class="checkbox">
+            <input
+              type="radio"
+              name="mode"
+              value="manual"
+              checked={feed.mode === "manual"}
+            />
+            Manuel
+          </label>
+        </fieldset>
+        <button type="submit">Changer de mode</button>
+      </ActionForm>
+      <ActionForm
+        action="/settings/exchange-rates"
+        csrfToken={session.csrfToken}
+        needsRecentCheck
+        class="inline panel-body"
+      >
+        <label>
+          1 USD en € (six décimales au plus)
+          <input name="rate" required inputmode="decimal" placeholder="0,90" />
+        </label>
+        <button type="submit">Nouveau taux</button>
+      </ActionForm>
+      <p class="hint">
+        Un taux fixé à la main passe en mode manuel : la BCE ne le remplace plus
+        tant que vous ne repassez pas en automatique.
+      </p>
+    </Panel>
+  );
+}
+
 export function SettingsView(props: {
   session: PageSession;
   rates: readonly ExchangeRate[];
+  rateFeed: ExchangeRateFeedStatus;
   mailer: string | null;
   operatorEmail: string | null;
   /** The name that signs the mails to clients; null when not set. */
@@ -316,7 +469,6 @@ export function SettingsView(props: {
   notice?: Notice | null;
 }) {
   const { session } = props;
-  const [current, ...older] = props.rates;
   return (
     <Page
       title="Réglages"
@@ -333,63 +485,11 @@ export function SettingsView(props: {
         </Help>
       </p>
       <div class="cols">
-        <Panel
-          title="Taux USD → EUR"
-          help={
-            <>
-              Les fournisseurs facturent en dollars ; le taux convertit le coût
-              réel des copies en euros. Il est fixé à la main et s'applique aux
-              copies signalées après lui ; les débits déjà faits gardent leur
-              taux.
-            </>
-          }
-        >
-          {current === undefined ? (
-            <p class="notice notice-warn">
-              Aucun taux : aucune copie ne peut être débitée.
-            </p>
-          ) : (
-            <p class="panel-note">
-              En vigueur depuis le {formatDateTime(current.fromAt)} :{" "}
-              <strong>1 USD = {formatRate(current.microEurPerUsd)} €</strong>.
-            </p>
-          )}
-          {older.length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th>Depuis le</th>
-                  <th class="num">1 USD en €</th>
-                </tr>
-              </thead>
-              <tbody>
-                {older.map((rate) => (
-                  <tr class="muted">
-                    <td class="mono">{formatDateTime(rate.fromAt)}</td>
-                    <td class="num">{formatRate(rate.microEurPerUsd)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <ActionForm
-            action="/settings/exchange-rates"
-            csrfToken={session.csrfToken}
-            needsRecentCheck
-            class="inline panel-body"
-          >
-            <label>
-              1 USD en € (six décimales au plus)
-              <input
-                name="rate"
-                required
-                inputmode="decimal"
-                placeholder="0,90"
-              />
-            </label>
-            <button type="submit">Nouveau taux</button>
-          </ActionForm>
-        </Panel>
+        <ExchangeRatePanel
+          session={session}
+          rates={props.rates}
+          feed={props.rateFeed}
+        />
 
         <Panel
           title="Opérateur"
