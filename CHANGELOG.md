@@ -30,6 +30,14 @@ contracts: read the upgrade notes of each version
   `ADMIN_SIGNING_KEY_FILE` and `SMTP_PASSWORD_FILE` name, as the gateway
   reads its secrets (ADR 0025). The compose mounts the admin's own secrets
   directory, `ADMIN_SECRETS_DIR` (required): see the runbook, "Upgrading".
+- `/client-states/restart` needs a session and its CSRF token, as every
+  other change: it no longer answers 500 without a session.
+
+### Docs
+
+- ADR 0035: the gateway reached over a private WireGuard-based network,
+  its assumptions and the compensations it requires; the runbook's "The
+  gateway on another host" and "Alerts", with a sample log watcher.
 
 ## [0.2.0] - 2026-12-04
 
