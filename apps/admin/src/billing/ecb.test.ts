@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { createFakeEcb } from "../testing/fake-ecb";
 import {
   createEcbSource,
   ECB_DAILY_RATES_URL,
@@ -184,6 +185,22 @@ describe("ECB source: the daily USD reference rate", () => {
     });
     await source.latest();
     expect(requested[0]?.url).toBe("http://127.0.0.1:4317/eurofxref-daily.xml");
+  });
+});
+
+describe("the development copy of the ECB's file", () => {
+  it("is read as the ECB's: today's day, 0.80 EUR a dollar", async () => {
+    const now = Date.parse("2030-01-15T08:00:00Z");
+    const source = createEcbSource({
+      url: "http://127.0.0.1:4317/eurofxref-daily.xml",
+      fetch: async (request) =>
+        createFakeEcb({ now: () => now }).fetch(request),
+      now: () => now,
+    });
+    expect(await source.latest()).toEqual({
+      rateDate: "2030-01-15",
+      microEurPerUsd: 800_000,
+    });
   });
 });
 

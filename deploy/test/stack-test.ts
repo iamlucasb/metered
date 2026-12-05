@@ -483,6 +483,8 @@ async function writeFiles(dir: string): Promise<Files> {
       "MAIL_FROM=metered (stack test) <billing@operator.example>",
       "OPERATOR_EMAIL=operator@operator.example",
       "MODELS_DEV_MIRROR_URL=http://127.0.0.1:4315",
+      // The ECB's file with a fictitious rate: the test never reaches the ECB.
+      "ECB_RATES_URL=http://127.0.0.1:4317/eurofxref-daily.xml",
       "",
     ].join("\n"),
     { mode: 0o600 },
@@ -1006,8 +1008,25 @@ async function operatorConfiguration(
   appSigningPublicKey: string,
 ): Promise<number> {
   step("Operator: rate, signing key, client, price, invoice");
+  // A new instance reads the ECB's rate at start (the fake's 1.25 USD a euro).
+  const ecbRate = await eventually(
+    async () => (await admin.get("/settings")).text,
+    (page) => page.includes("BCE, taux du"),
+    30_000,
+  );
+  check(
+    "a new instance has the ECB's USD → EUR rate, without any input",
+    ecbRate.includes("1 USD = 0,80 €") &&
+      ecbRate.includes("Mode : <strong>automatique</strong>"),
+  );
   let r = await admin.post("/settings/exchange-rates", { rate: "0.9" });
   check("USD → EUR rate set", r.path.includes("ok=rate-set"), r.path);
+  check(
+    "a rate set by hand switches to the manual mode",
+    (await admin.get("/settings")).text.includes(
+      "Mode : <strong>manuel</strong>",
+    ),
+  );
   r = await admin.post("/keys/signing-keys", {
     app: APP,
     publicKey: appSigningPublicKey,

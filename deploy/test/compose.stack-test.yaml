@@ -4,7 +4,7 @@
 #
 #   fake-providers  OpenAI, Vertex AI and Mistral on the gateway's egress
 #                   network, where its base URL settings point
-#   admin-fakes     models.dev and an SMTP server on the admin's own
+#   admin-fakes     models.dev, the ECB's rates file and an SMTP server on the admin's own
 #                   loopback, as its settings require (network namespace of
 #                   the admin's container)
 #   app-client      the consuming app, on the app network only
