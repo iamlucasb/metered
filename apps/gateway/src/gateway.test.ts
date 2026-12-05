@@ -707,6 +707,82 @@ describe("limits", () => {
     expect(third.status).toBe(200);
   });
 
+  /** The recorded stream, after one event of about `size` bytes. */
+  const streamWithEventOf = (size: number) =>
+    Buffer.concat([
+      Buffer.from(
+        `event: response.output_text.delta\ndata: ${JSON.stringify({
+          type: "response.output_text.delta",
+          delta: "x".repeat(size - 100),
+        })}\n\n`,
+      ),
+      fixture("openai-responses-stream.sse"),
+    ]);
+
+  it.each([
+    ["in small chunks", 64],
+    ["in one chunk", 8192],
+  ])(
+    "stops reading the usage of a stream at an event larger than MAX_BODY_BYTES, sent %s: relayed unchanged, at an unknown cost, never 0",
+    async (_case, size) => {
+      gateway.stop();
+      gateway = startGateway({ env: { MAX_BODY_BYTES: "2048" } });
+      const stream = streamWithEventOf(3000);
+      gateway.provider.respond = () =>
+        chunkedResponse(stream, {
+          size,
+          headers: { "content-type": "text/event-stream" },
+        });
+      const response = await gateway.post("/openai/responses", {
+        headers: REFS,
+      });
+      expect(await bytesOf(response)).toEqual(stream);
+      const [record] = await recordsOnceWritten();
+      expect(record).toMatchObject({
+        outcome: "completed",
+        usageUnknown: true,
+        costMicroUsd: null,
+      });
+    },
+  );
+
+  it("stops reading the usage of a stream whose event in progress has no room in the bytes in flight, at an unknown cost", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "4096", MAX_BYTES_IN_FLIGHT: "4096" },
+    });
+    const stream = streamWithEventOf(1500);
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, {
+        size: 64,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3000),
+    });
+    expect(await bytesOf(response)).toEqual(stream);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ usageUnknown: true, costMicroUsd: null });
+  });
+
+  it("reads the usage of a stream whose events fit, the bytes in flight given back as each event is read", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "2048", MAX_BYTES_IN_FLIGHT: "2048" },
+    });
+    // 2 151 bytes in all, 630 at most in one event.
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 64,
+        headers: { "content-type": "text/event-stream" },
+      });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ usageUnknown: false });
+    expect(record?.costMicroUsd).not.toBeNull();
+  });
+
   it("records a JSON response it has no room to keep at an unknown cost, never 0", async () => {
     gateway.stop();
     gateway = startGateway({
