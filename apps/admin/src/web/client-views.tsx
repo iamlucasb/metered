@@ -3,6 +3,7 @@
 import type {
   AppKeyListing,
   AppSigningKeyListing,
+  NewAppKey,
 } from "@iamlucasb/metered-protocol";
 import type { Child } from "hono/jsx";
 import type { BalanceProjection } from "../billing/balance-projection";
@@ -59,6 +60,12 @@ import {
   Panel,
   StandingBadge,
 } from "./layout";
+import {
+  type KeyLimitsFields,
+  KeyLimitsPanel,
+  keyLimitsNotice,
+  NewKeyOnce,
+} from "./operation-views";
 import { Kpi, MonthTabs } from "./usage-views";
 
 // A client's pages (ADR 0018, ADR 0020), in French: its data, its apps and
@@ -1000,6 +1007,7 @@ function ClientAppPanel(props: {
   return (
     <Panel
       title={app}
+      id={`app-${app}`}
       class="app-panel"
       meta={
         <>
@@ -1047,7 +1055,7 @@ function ClientAppPanel(props: {
                   <td class="actions">
                     <a
                       class="button secondary small"
-                      href={`/keys/${key.id}/limits`}
+                      href={`/clients/${props.clientId}/app-keys/${key.id}/limits`}
                     >
                       Limites
                     </a>
@@ -1167,6 +1175,8 @@ export function ClientAppsView(props: {
   apps: readonly ClientAppKeys[] | null;
   /** Apps with a key and no client, offered when adding one. */
   freeApps: readonly string[];
+  /** A key just created, shown once. */
+  newKey?: NewAppKey | null;
   notice?: Notice | null;
 }) {
   const { client, session } = props;
@@ -1177,6 +1187,13 @@ export function ClientAppsView(props: {
       tab="apps"
       notice={props.notice}
     >
+      {props.newKey != null && (
+        <NewKeyOnce
+          created={props.newKey}
+          limits={`/clients/${client.id}/app-keys/${props.newKey.id}/limits`}
+          signingKeys={`#app-${props.newKey.app}`}
+        />
+      )}
       <div class="toolbar">
         <DialogButton dialog="new-app">Ajouter une app</DialogButton>
         <span class="hint">{RECENT_HINT}</span>
@@ -1806,6 +1823,36 @@ export function ClientBillingView(props: {
           </table>
         )}
       </Panel>
+    </ClientPage>
+  );
+}
+
+/** A key's limits, within its client's « Apps » tab. */
+export function ClientKeyLimitsView(props: {
+  session: PageSession;
+  client: ClientRecord;
+  listing: AppKeyListing;
+  fields: KeyLimitsFields;
+  errors: readonly string[];
+}) {
+  const { client, listing } = props;
+  return (
+    <ClientPage
+      session={props.session}
+      client={client}
+      tab="apps"
+      title={`Limites de la clé n° ${listing.id}`}
+      notice={keyLimitsNotice(props.errors)}
+    >
+      <p class="toolbar">
+        <a href={clientTabPath(client.id, "apps")}>← Apps du client</a>
+      </p>
+      <KeyLimitsPanel
+        csrfToken={props.session.csrfToken}
+        listing={listing}
+        fields={props.fields}
+        action={`/clients/${client.id}/app-keys/${listing.id}/limits`}
+      />
     </ClientPage>
   );
 }

@@ -41,7 +41,12 @@ import {
 } from "./billing-routes";
 import { addClientAppRoutes } from "./client-app-routes";
 import { dayIn, monthOf, monthsUpTo } from "./format";
-import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
+import { createKeyFlash } from "./key-flash";
+import {
+  keyLimitsFieldsOf,
+  parseKeyLimitsForm,
+  saveKeyLimits,
+} from "./key-limits-form";
 import {
   BarePage,
   type Notice,
@@ -54,7 +59,6 @@ import {
   AuditView,
   KeyLimitsView,
   KeysView,
-  NewKeyView,
   SecurityView,
 } from "./operation-views";
 import { paletteItems } from "./palette";
@@ -117,6 +121,9 @@ const CONTENT_SECURITY_POLICY = [
 
 const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
 
+/** The flash slot of a key made from « Apps », for an app without a client. */
+const NO_CLIENT = 0;
+
 /**
  * Where a passkey check may send the operator back to: a page of the admin,
  * as a path of this origin. `//host` would leave it.
@@ -175,6 +182,8 @@ export function createAdminApp(
     now,
   });
   const app = new Hono<AdminEnv>();
+  // New app keys on their way to the page that shows them once.
+  const keyFlash = createKeyFlash({ now });
 
   function setSessionCookie(c: Context<AdminEnv>, token: string) {
     setCookie(c, cookieName, token, {
@@ -716,6 +725,7 @@ export function createAdminApp(
           }
           keys={keys}
           signingKeys={signingKeys}
+          newKey={keyFlash.take(signedInSession(c).id, NO_CLIENT)}
           notice={notice}
         />,
       ),
@@ -777,11 +787,9 @@ export function createAdminApp(
       keyId: created.id,
       app: created.app,
     });
-    return c.html(
-      document(
-        <NewKeyView session={pageSession(c, session)} created={created} />,
-      ),
-    );
+    // Post, redirect, get: shown once on the next page, never created twice.
+    keyFlash.put(session.id, NO_CLIENT, created);
+    return c.redirect("/keys?created=1", 303);
   });
 
   app.post("/keys/:id/revoke", async (c) => {
@@ -845,27 +853,10 @@ export function createAdminApp(
         400,
       );
     }
-    if (!(await gateway.setAppKeyLimits(listing.id, form.limits))) {
+    if (!(await saveKeyLimits({ gateway, auditLog }, listing, form.limits))) {
       return c.redirect("/keys?missing=1", 303);
     }
-    const { limits } = form;
-    auditLog.append("operator", "app_key.limits_set", {
-      keyId: listing.id,
-      app: listing.app,
-      safetyCapPerDayMicroUsd: limits.safetyCapPerDayMicroUsd,
-      safetyCapPer30DaysMicroUsd: limits.safetyCapPer30DaysMicroUsd,
-      reservedCostPerCallMicroUsd: limits.reservedCostPerCallMicroUsd,
-      operations: limits.operations?.join(", ") ?? null,
-      models: limits.models?.join(", ") ?? null,
-      allowUnpricedModels: limits.allowUnpricedModels,
-    });
-    const clientId = dependencies.billing.clients.clientOfApp(listing.app);
-    return c.redirect(
-      clientId === null
-        ? `/keys?limits-set=${listing.id}`
-        : `/clients/${clientId}/apps?ok=limits-set`,
-      303,
-    );
+    return c.redirect(`/keys?limits-set=${listing.id}`, 303);
   });
 
   app.get("/audit", (c) => {
@@ -991,6 +982,7 @@ export function createAdminApp(
       gateway,
       auditLog,
       syncSoon: dependencies.billing.syncSoon,
+      keyFlash,
     },
     routeTools,
   );

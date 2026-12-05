@@ -700,11 +700,16 @@ describe("admin: app keys", () => {
   it("creates a key after a recent passkey check, shows it once, and logs it without the key", async () => {
     const browser = await signedInBrowser();
     const response = await browser.form("/keys", { app: "sample-app-prod" });
-    const page = await response.text();
+    // Post, redirect, get: the key never in the URL, shown once.
+    expect(response.headers.get("location")).toBe("/keys?created=1");
+    const shown = await browser.request("/keys?created=1");
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    const page = await shown.text();
     const key = page.match(/mtr_[A-Za-z0-9_-]+/)?.[0];
     expect(key).toBeDefined();
     expect(page).toContain("elle ne sera plus affichée");
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await browser.page("/keys?created=1")).not.toContain(key);
+    expect(gateway.keys).toHaveLength(2);
     const entry = auditLog.entries({ limit: 1 })[0];
     expect(entry).toMatchObject({
       action: "app_key.created",
@@ -763,7 +768,7 @@ describe("admin: app keys", () => {
     });
     expect(renewed.status).toBe(200);
     const response = await browser.form("/keys", { app: "sample-app-prod" });
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(303);
     expect(gateway.keys).toHaveLength(2);
   });
 
@@ -2021,11 +2026,25 @@ describe("admin: a client's apps, keys and readiness", () => {
       `action="${base}/apps/sample-app-prod/signing-keys"`,
     );
     const created = await browser.form(`${base}/apps/sample-app-prod/app-keys`);
-    const shown = await created.text();
+    // Post, redirect, get: the key never in the URL.
+    expect(created.status).toBe(303);
+    expect(created.headers.get("location")).toBe(
+      `${base}/apps?ok=app-key-created`,
+    );
     const key = gateway.keys.at(-1);
     expect(key).toMatchObject({ id: 2, app: "sample-app-prod" });
+    const once = await browser.request(`${base}/apps?ok=app-key-created`);
+    expect(once.headers.get("cache-control")).toBe("no-store");
+    const shown = await once.text();
     expect(shown).toContain(`mtr_${"k".repeat(42)}2`);
-    expect(shown).toContain(`href="${base}/apps"`);
+    // In the client's Apps tab, not on a page of its own.
+    expect(shown).toContain(
+      `<a href="${base}/apps" aria-current="page">Apps</a>`,
+    );
+    // Reloaded: neither shown again nor created again.
+    const reloaded = await browser.page(`${base}/apps?ok=app-key-created`);
+    expect(reloaded).not.toContain(`mtr_${"k".repeat(42)}2`);
+    expect(gateway.keys).toHaveLength(2);
     // « Ajouter une clé de signature »: the public key only.
     const publicKey = generateRequestSigningKeys().publicKey;
     const signed = await browser.form(
@@ -2197,19 +2216,51 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(page).toContain('<option value="sample-app-preprod">');
   });
 
-  it("sends back to the client's apps after setting a key's limits", async () => {
+  it("sets a key's limits within the client's page, and sends back to its apps", async () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
     clients.attachApp(1, "sample-app-preprod");
-    await browser.page("/keys/1/limits");
-    const saved = await browser.form("/keys/1/limits", {
-      safetyCapPerDay: "20",
-      safetyCapPer30Days: "200",
+    const apps = await browser.page(`${base}/apps`);
+    expect(apps).toContain(`href="${base}/app-keys/1/limits"`);
+    const page = await browser.page(`${base}/app-keys/1/limits`);
+    expect(page).toContain(`<a href="${base}">Atelier Exemple</a>`);
+    expect(page).toContain(
+      `<a href="${base}/apps" aria-current="page">Apps</a>`,
+    );
+    const fields = {
+      safetyCapPerDay: "15",
+      safetyCapPer30Days: "150",
       reservedCostPerCall: "1",
       operationsMode: "all",
       models: "",
+    };
+    now += 16 * MINUTE;
+    const stale = await browser.form(`${base}/app-keys/1/limits`, fields);
+    expect(stale.headers.get("location")).toBe(
+      "/reauth?next=%2Fclients%2F1%2Fapp-keys%2F1%2Flimits",
+    );
+    now -= 16 * MINUTE;
+    const refused = await browser.form(`${base}/app-keys/1/limits`, {
+      ...fields,
+      safetyCapPerDay: "x",
     });
+    expect(refused.status).toBe(400);
+    const saved = await browser.form(`${base}/app-keys/1/limits`, fields);
     expect(saved.headers.get("location")).toBe(`${base}/apps?ok=limits-set`);
+    expect(gateway.keys[0]?.limits?.safetyCapPerDayMicroUsd).toBe(15_000_000);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      action: "app_key.limits_set",
+      details: { keyId: 1, app: "sample-app-preprod" },
+    });
+    // A key of an app the client does not hold is not its to set.
+    gateway.keys.push({
+      ...(gateway.keys[0] as AppKeyListing),
+      id: 2,
+      app: "sample-app-prod",
+    });
+    expect((await browser.request(`${base}/app-keys/2/limits`)).status).toBe(
+      303,
+    );
   });
 
   it("says when the gateway cannot be read, and lists no key", async () => {

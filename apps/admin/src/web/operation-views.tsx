@@ -117,6 +117,8 @@ function AppsPanel(props: {
 
 export function KeysView(props: {
   session: PageSession;
+  /** A key just created, shown once. */
+  newKey?: NewAppKey | null;
   apps: readonly AppOverviewRow[];
   callsThisMonth: ReadonlySet<string>;
   keys: readonly AppKeyListing[];
@@ -130,6 +132,12 @@ export function KeysView(props: {
       session={props.session}
       notice={props.notice}
     >
+      {props.newKey != null && (
+        <NewKeyOnce
+          created={props.newKey}
+          limits={`/keys/${props.newKey.id}/limits`}
+        />
+      )}
       <AppsPanel rows={props.apps} callsThisMonth={props.callsThisMonth} />
       <Panel
         title="Toutes les clés d'app"
@@ -410,190 +418,195 @@ export type KeyLimitsFields = {
   readonly allowUnpricedModels: boolean;
 };
 
+/** A key's limits form; `action`: where it posts. */
+export function KeyLimitsPanel(props: {
+  csrfToken: string;
+  listing: AppKeyListing;
+  fields: KeyLimitsFields;
+  action: string;
+}) {
+  const { listing, fields } = props;
+  return (
+    <Panel
+      title={`Limites de ${listing.app}`}
+      help={
+        <>
+          Des garde-fous contre une boucle qui s'emballe ou une clé volée,
+          jamais une limite de facturation : la passerelle refuse un appel (429)
+          quand le coût de la clé sur la fenêtre, plus le coût réservé de chaque
+          appel en cours et du nouveau, dépasserait le plafond. Un appel sans
+          coût connu compte au coût réservé.
+        </>
+      }
+    >
+      <ActionForm
+        action={props.action}
+        csrfToken={props.csrfToken}
+        needsRecentCheck
+        class="inline panel-body"
+      >
+        <label>
+          Plafond sur 24 h (USD)
+          <input
+            name="safetyCapPerDay"
+            required
+            inputmode="decimal"
+            value={fields.safetyCapPerDay}
+          />
+        </label>
+        <label>
+          Plafond sur 30 jours (USD)
+          <input
+            name="safetyCapPer30Days"
+            required
+            inputmode="decimal"
+            value={fields.safetyCapPer30Days}
+          />
+        </label>
+        <label>
+          Coût réservé par appel (USD)
+          <input
+            name="reservedCostPerCall"
+            required
+            inputmode="decimal"
+            value={fields.reservedCostPerCall}
+          />
+        </label>
+        <fieldset class="wide">
+          <legend>Opérations autorisées</legend>
+          <label class="checkbox">
+            <input
+              type="radio"
+              name="operationsMode"
+              value="all"
+              checked={fields.operationsMode === "all"}
+            />
+            Toutes
+          </label>
+          <label class="checkbox">
+            <input
+              type="radio"
+              name="operationsMode"
+              value="listed"
+              checked={fields.operationsMode === "listed"}
+            />
+            Seulement celles cochées :
+          </label>
+          {PROVIDER_OPERATIONS.map((operation) => (
+            <label class="checkbox">
+              <input
+                type="checkbox"
+                name="operation"
+                value={operation}
+                checked={fields.operations.includes(operation)}
+              />
+              <code>{operation}</code>
+            </label>
+          ))}
+        </fieldset>
+        <label class="wide">
+          Modèles autorisés, un par ligne, sous la forme{" "}
+          <code>fournisseur/modèle</code> (vide : tous les modèles de la grille
+          de prix)
+          <textarea name="models" rows={4} spellcheck={false}>
+            {fields.models}
+          </textarea>
+        </label>
+        <label class="checkbox wide">
+          <input
+            type="checkbox"
+            name="allowUnpricedModels"
+            value="yes"
+            checked={fields.allowUnpricedModels}
+          />
+          Accepter les modèles absents de la grille de prix (un essai) : leurs
+          appels comptent au coût réservé
+        </label>
+        <button type="submit">Enregistrer les limites</button>
+      </ActionForm>
+    </Panel>
+  );
+}
+
 export function KeyLimitsView(props: {
   session: PageSession;
   listing: AppKeyListing;
   fields: KeyLimitsFields;
   errors: readonly string[];
 }) {
-  const { listing, fields } = props;
+  const { listing } = props;
   return (
     <Page
       title={`Limites de la clé n° ${listing.id}`}
       screen="keys"
       crumbs={[{ href: "/keys", label: "Apps" }]}
       session={props.session}
-      notice={
-        props.errors.length === 0
-          ? null
-          : { kind: "error", text: props.errors.join(" ") }
-      }
+      notice={keyLimitsNotice(props.errors)}
     >
       <RecentCheckHint session={props.session} />
-      <Panel
-        title={`Limites de ${listing.app}`}
-        help={
-          <>
-            Des garde-fous contre une boucle qui s'emballe ou une clé volée,
-            jamais une limite de facturation : la passerelle refuse un appel
-            (429) quand le coût de la clé sur la fenêtre, plus le coût réservé
-            de chaque appel en cours et du nouveau, dépasserait le plafond. Un
-            appel sans coût connu compte au coût réservé.
-          </>
-        }
-      >
-        <ActionForm
-          action={`/keys/${listing.id}/limits`}
-          csrfToken={props.session.csrfToken}
-          needsRecentCheck
-          class="inline panel-body"
-        >
-          <label>
-            Plafond sur 24 h (USD)
-            <input
-              name="safetyCapPerDay"
-              required
-              inputmode="decimal"
-              value={fields.safetyCapPerDay}
-            />
-          </label>
-          <label>
-            Plafond sur 30 jours (USD)
-            <input
-              name="safetyCapPer30Days"
-              required
-              inputmode="decimal"
-              value={fields.safetyCapPer30Days}
-            />
-          </label>
-          <label>
-            Coût réservé par appel (USD)
-            <input
-              name="reservedCostPerCall"
-              required
-              inputmode="decimal"
-              value={fields.reservedCostPerCall}
-            />
-          </label>
-          <fieldset class="wide">
-            <legend>Opérations autorisées</legend>
-            <label class="checkbox">
-              <input
-                type="radio"
-                name="operationsMode"
-                value="all"
-                checked={fields.operationsMode === "all"}
-              />
-              Toutes
-            </label>
-            <label class="checkbox">
-              <input
-                type="radio"
-                name="operationsMode"
-                value="listed"
-                checked={fields.operationsMode === "listed"}
-              />
-              Seulement celles cochées :
-            </label>
-            {PROVIDER_OPERATIONS.map((operation) => (
-              <label class="checkbox">
-                <input
-                  type="checkbox"
-                  name="operation"
-                  value={operation}
-                  checked={fields.operations.includes(operation)}
-                />
-                <code>{operation}</code>
-              </label>
-            ))}
-          </fieldset>
-          <label class="wide">
-            Modèles autorisés, un par ligne, sous la forme{" "}
-            <code>fournisseur/modèle</code> (vide : tous les modèles de la
-            grille de prix)
-            <textarea name="models" rows={4} spellcheck={false}>
-              {fields.models}
-            </textarea>
-          </label>
-          <label class="checkbox wide">
-            <input
-              type="checkbox"
-              name="allowUnpricedModels"
-              value="yes"
-              checked={fields.allowUnpricedModels}
-            />
-            Accepter les modèles absents de la grille de prix (un essai) : leurs
-            appels comptent au coût réservé
-          </label>
-          <button type="submit">Enregistrer les limites</button>
-        </ActionForm>
-      </Panel>
+      <KeyLimitsPanel
+        csrfToken={props.session.csrfToken}
+        listing={listing}
+        fields={props.fields}
+        action={`/keys/${listing.id}/limits`}
+      />
     </Page>
   );
 }
 
-export function NewKeyView(props: {
-  session: PageSession;
+/** Why the limits form was refused, as a notice. */
+export function keyLimitsNotice(errors: readonly string[]): Notice | null {
+  return errors.length === 0 ? null : { kind: "error", text: errors.join(" ") };
+}
+
+/**
+ * A new app key, shown once: copy it now, then its next steps. `limits`:
+ * where its limits are set; `signingKeys`: where the app's signing key is
+ * added, when the key was made from its client's page.
+ */
+export function NewKeyOnce(props: {
   created: NewAppKey;
-  /** The client of the key's app, whose « Apps » tab it was created from. */
-  clientId?: number;
+  limits: string;
+  signingKeys?: string;
 }) {
-  const back =
-    props.clientId === undefined ? "/keys" : `/clients/${props.clientId}/apps`;
   return (
-    <Page
-      title="Nouvelle clé d'app"
-      screen="keys"
-      session={props.session}
-      notice={{
-        kind: "success",
-        text: `Clé n° ${props.created.id} créée pour ${props.created.app}.`,
-      }}
-    >
-      <div class="once">
-        <p>
-          <strong>Copiez-la maintenant : elle ne sera plus affichée.</strong> La
-          passerelle n'en garde qu'une empreinte.
-        </p>
-        <p class="secret">
-          <code id="new-key">{props.created.key}</code>
-          <button
-            type="button"
-            class="secondary"
-            data-action="copy"
-            data-target="new-key"
-          >
-            Copier
-          </button>
-        </p>
-        <p>
-          <a class="button" href={back}>
-            J'ai copié la clé
-          </a>
-        </p>
-      </div>
-      <Panel title="Ensuite">
-        <ul class="panel-body">
+    <section class="once" aria-labelledby="new-key-title">
+      <p id="new-key-title">
+        <strong>
+          Clé n° {props.created.id} de {props.created.app} : copiez-la
+          maintenant, elle ne sera plus affichée.
+        </strong>{" "}
+        La passerelle n'en garde qu'une empreinte.
+      </p>
+      <p class="secret">
+        <code id="new-key">{props.created.key}</code>
+        <button
+          type="button"
+          class="secondary"
+          data-action="copy"
+          data-target="new-key"
+        >
+          Copier
+        </button>
+      </p>
+      <ul>
+        <li>
+          <a href={props.limits}>Réglez ses limites</a> si celles par défaut ne
+          conviennent pas : plafonds de dépense, opérations et modèles.
+        </li>
+        {props.signingKeys === undefined ? (
           <li>
-            <a href={`/keys/${props.created.id}/limits`}>
-              Réglez les limites de la clé
-            </a>{" "}
-            : plafonds de dépense, opérations et modèles autorisés.
+            <a href="/clients">Rattachez l'app à un client</a> : sans client,
+            ses copies ne sont pas débitées.
           </li>
-          {props.clientId === undefined ? (
-            <li>
-              <a href="/clients">Rattachez l'app à un client</a> : sans client,
-              ses copies ne sont pas débitées.
-            </li>
-          ) : (
-            <li>
-              <a href={back}>Ajoutez la clé de signature de l'app</a> si elle
-              n'en a pas : sans elle, ses copies ne sont pas signalées.
-            </li>
-          )}
-        </ul>
-      </Panel>
-    </Page>
+        ) : (
+          <li>
+            <a href={props.signingKeys}>Ajoutez la clé de signature de l'app</a>{" "}
+            si elle n'en a pas : sans elle, ses copies ne sont pas signalées.
+          </li>
+        )}
+      </ul>
+    </section>
   );
 }
 

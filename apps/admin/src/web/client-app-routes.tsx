@@ -7,9 +7,18 @@ import type { ClientRecord, Clients } from "../billing/clients";
 import type { GatewayClient } from "../gateway-client";
 import type { AdminEnv } from "./admin-env";
 import { type BillingRouteTools, readGatewayKeys } from "./billing-routes";
-import { ClientAppsView, clientTabPath } from "./client-views";
+import {
+  ClientAppsView,
+  ClientKeyLimitsView,
+  clientTabPath,
+} from "./client-views";
+import type { KeyFlash } from "./key-flash";
+import {
+  keyLimitsFieldsOf,
+  parseKeyLimitsForm,
+  saveKeyLimits,
+} from "./key-limits-form";
 import type { Notice } from "./layout";
-import { NewKeyView } from "./operation-views";
 
 // The « Apps » tab of a client's page: its apps and their keys in one place
 // (ADR 0014, ADR 0024). An app's name is typed once, when it is added; every
@@ -30,6 +39,7 @@ const NOTICES: Record<string, Notice> = {
     kind: "error",
     text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
   },
+  "app-key-created": { kind: "success", text: "Clé d'app créée." },
   "app-key-revoked": { kind: "success", text: "Clé d'app révoquée." },
   "signing-key-added": {
     kind: "success",
@@ -66,10 +76,15 @@ export function addClientAppRoutes(
     readonly auditLog: AuditLog;
     /** Asks for a sync with the gateway soon: the client's apps changed. */
     readonly syncSoon: () => void;
+    /** New app keys on their way to the tab that shows them once. */
+    readonly keyFlash: KeyFlash;
   },
   tools: BillingRouteTools,
 ): void {
-  const { clients, gateway, auditLog } = dependencies;
+  const { clients, gateway, auditLog, keyFlash } = dependencies;
+
+  /** The session's id: the flash of a new key is the session's. */
+  const sessionIdOf = (c: Context<AdminEnv>) => c.get("session")?.id ?? 0;
 
   function clientOf(c: Context): ClientRecord | null {
     const id = Number(c.req.param("id"));
@@ -148,6 +163,7 @@ export function addClientAppRoutes(
                 .filter((app) => clients.clientOfApp(app) === null)
                 .sort()
         }
+        newKey={keyFlash.take(sessionIdOf(c), client.id)}
         notice={code === undefined ? null : (NOTICES[code] ?? null)}
       />,
     );
@@ -178,14 +194,9 @@ export function addClientAppRoutes(
       keyId: created.id,
       app: created.app,
     });
-    return tools.render(
-      c,
-      <NewKeyView
-        session={tools.pageSession(c)}
-        created={created}
-        clientId={client.id}
-      />,
-    );
+    // Post, redirect, get: the tab shows it once; a reload creates nothing.
+    keyFlash.put(sessionIdOf(c), client.id, created);
+    return "ok=app-key-created";
   });
 
   appChange("/clients/:id/apps/:app/signing-keys", async (c, client) => {
@@ -227,5 +238,73 @@ export function addClientAppRoutes(
       signingKeyId: id,
     });
     return "ok=signing-key-revoked";
+  });
+
+  /** The active key of the path, when its app is one of the client's. */
+  async function clientKeyOf(c: Context, client: ClientRecord) {
+    const id = keyIdOf(c);
+    const keys = await gateway.appKeys();
+    return (
+      keys.find(
+        (key) =>
+          key.id === id &&
+          key.revokedAt === null &&
+          key.limits !== null &&
+          client.apps.includes(key.app),
+      ) ?? null
+    );
+  }
+
+  routes.get("/clients/:id/app-keys/:keyId/limits", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const listing = await clientKeyOf(c, client);
+    if (listing?.limits == null) {
+      return c.redirect(
+        `${clientTabPath(client.id, "apps")}?error=key-missing`,
+        303,
+      );
+    }
+    return tools.render(
+      c,
+      <ClientKeyLimitsView
+        session={tools.pageSession(c)}
+        client={client}
+        listing={listing}
+        fields={keyLimitsFieldsOf(listing.limits)}
+        errors={[]}
+      />,
+    );
+  });
+
+  routes.post("/clients/:id/app-keys/:keyId/limits", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const back = clientTabPath(client.id, "apps");
+    const redirect = tools.recentCheckRedirect(
+      c,
+      `/clients/${client.id}/app-keys/${keyIdOf(c)}/limits`,
+    );
+    if (redirect !== null) return redirect;
+    const listing = await clientKeyOf(c, client);
+    if (listing === null) return c.redirect(`${back}?error=key-missing`, 303);
+    const form = parseKeyLimitsForm(await c.req.parseBody({ all: true }));
+    if (form.limits === null) {
+      return tools.render(
+        c,
+        <ClientKeyLimitsView
+          session={tools.pageSession(c)}
+          client={client}
+          listing={listing}
+          fields={form.fields}
+          errors={form.errors}
+        />,
+        400,
+      );
+    }
+    if (!(await saveKeyLimits({ gateway, auditLog }, listing, form.limits))) {
+      return c.redirect(`${back}?error=key-missing`, 303);
+    }
+    return c.redirect(`${back}?ok=limits-set`, 303);
   });
 }
