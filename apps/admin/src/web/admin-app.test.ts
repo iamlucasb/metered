@@ -476,8 +476,9 @@ describe("admin: signing in", () => {
   it("shows the recovery codes only once the passkey is enrolled, and says where the setup token comes from", async () => {
     const page = await new Browser().page("/setup");
     expect(page).toMatch(/<section data-role="recovery-codes" hidden=""/);
-    expect(page).toContain("docker exec");
+    expect(page).toContain("runbook");
     expect(page).toContain("bun run dev");
+    expect(page).not.toContain("docker exec");
     const css = await (await new Browser().request("/static/admin.css")).text();
     // Whatever display a class gives it, an element the page hides stays hidden.
     expect(css).toMatch(
@@ -519,7 +520,7 @@ describe("admin: signing in", () => {
     });
     expect(response.headers.get("location")).toBe("/security?recovered=1");
     expect(await browser.page("/security?recovered=1")).toContain(
-      "enregistrez une nouvelle passkey",
+      "ajoutez une passkey, retirez la perdue",
     );
   });
 
@@ -603,7 +604,7 @@ describe("admin: overview and usage", () => {
     await exchangeRates.updateIfDue();
     page = await browser.page("/?month=2030-01");
     expect(page).toContain("Taux USD → EUR non mis à jour depuis 3 jours");
-    expect(page).toContain("la BCE n&#39;a pas pu être lue (status 503)");
+    expect(page).toContain("BCE illisible (status 503)");
     // 1 EUR = 2 USD: 0.50 EUR a dollar, 37.5 % under 0.80.
     ecbAnswer = () => new Response(ecbFile("2030-01-17", "2"));
     now += 60 * MINUTE;
@@ -611,7 +612,7 @@ describe("admin: overview and usage", () => {
     page = await browser.page("/?month=2030-01");
     expect(page).toContain("Taux BCE refusé");
     expect(page).toContain(
-      "1 USD = 0,50 € le 17/01/2030 : plus de 10 % d&#39;écart avec 0,80 €",
+      "1 USD = 0,50 € le 17/01/2030, écart de plus de 10 % avec 0,80 €",
     );
   });
 
@@ -713,7 +714,7 @@ describe("admin: overview and usage", () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/usage?month=2030-01");
     expect(page).toContain(
-      "Aucun contenu n&#39;est conservé : seules les métadonnées des appels le sont.",
+      "Aucun contenu n&#39;est conservé, rien que les métadonnées.",
     );
     expect(page).toContain("sample-app-preprod");
     expect(page).toContain("sample-app-prod");
@@ -751,7 +752,7 @@ describe("admin: overview and usage", () => {
     const page = await browser.page(
       `/usage?ref=${encodeURIComponent("<script>")}`,
     );
-    expect(page).toContain("ne contient que");
+    expect(page).toContain("Référence : A-Z, a-z, 0-9, _ et - seulement.");
     expect(page).toContain('value="&lt;script&gt;"');
     expect(page).not.toContain('value="<script>"');
   });
@@ -942,7 +943,7 @@ describe("admin: app key limits", () => {
       },
     });
     expect(await browser.page("/keys?limits-set=1")).toContain(
-      "Limites de la clé n° 1 enregistrées",
+      "Limites de la clé n° 1 appliquées.",
     );
   });
 
@@ -1099,7 +1100,7 @@ describe("admin: price list from models.dev", () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/prices");
     expect(page).toContain("operator-7");
-    expect(page).toContain("active sur la passerelle");
+    expect(page).toContain("La passerelle facture avec cette grille.");
     expect(page).toMatch(
       /<tr class="to-confirm">\s*<td[^>]*>[\s\S]*?mistral-ocr-4-1/,
     );
@@ -1148,7 +1149,7 @@ describe("admin: price list from models.dev", () => {
     });
     expect(response.headers.get("location")).toBe("/prices?error=catalog");
     expect(await browser.page("/prices?error=catalog")).toContain(
-      "models.dev n&#39;a pas pu être lu",
+      "models.dev illisible : aucun brouillon créé.",
     );
   });
 
@@ -1272,10 +1273,10 @@ describe("admin: price list from models.dev", () => {
     await browser.page("/prices/own");
     await browser.form("/prices/own", OWN_PRICE);
     const notice = await browser.page("/prices?ok=own-price");
-    expect(notice).toContain("Le brouillon n° 1 ne contient pas ce prix");
+    expect(notice).toContain("Absent du brouillon n° 1 : réimportez-le.");
     expect(notice).toContain('action="/prices/drafts/1/reimport"');
     expect(await browser.page("/prices/drafts/1")).toContain(
-      "ne contient pas vos derniers prix",
+      "Sans vos derniers prix : approuvé tel quel",
     );
     const again = await browser.form("/prices/drafts/1/reimport");
     expect(again.headers.get("location")).toBe("/prices/drafts/2");
@@ -1470,13 +1471,13 @@ describe("admin: clients", () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
     expect(await browser.page(`${base}/settings`)).toContain(
-      "Fixez le tarif et le taux pour voir ce que coûte une copie.",
+      "Fixez tarif et taux pour voir un exemple.",
     );
     clients.setExchangeRate(800_000);
     await browser.form(`${base}/settings`, settingsForm);
     // 0,10 USD × 0,80 = 0,08 € × 2,5 = 0,20 € ÷ 0,50 € = 0,40 crédit.
     expect(await browser.page(`${base}/settings`)).toContain(
-      "Une copie qui coûte 0,10 USD (0,08\u00a0€) → 0,40 crédit → 0,20\u00a0€ pour le client.",
+      "Exemple : 0,10 USD (0,08\u00a0€) → 0,40 crédit → 0,20\u00a0€.",
     );
   });
 
@@ -1549,7 +1550,7 @@ describe("admin: clients", () => {
     expect(syncs).toBe(1);
     const page = await browser.page(`${base}/billing?ok=invoice-recorded`);
     expect(page).toContain("INV-2030-0001");
-    expect(page).toContain("ses crédits sont accordés");
+    expect(page).toContain("Facture enregistrée, crédits accordés.");
     await browser.form(`${base}/invoices/1/paid`, { paidOn: "2030-01-12" });
     expect(ledger.invoices(1)[0]?.paidOn).toBe("2030-01-12");
   });
@@ -1722,9 +1723,9 @@ describe("admin: clients", () => {
     const asked = await browser.form(`${base}/adjustments`, fields);
     expect(asked.status).toBe(200);
     const question = await asked.text();
-    expect(question).toContain("le solde passera à -100,00 crédits");
+    expect(question).toContain("Solde après : -100,00 crédits.");
     expect(question).toContain(
-      "Sous son seuil de blocage, ses appels seront refusés : le client et vous recevrez le mail « Seuil de crédits atteint ».",
+      "Sous le seuil de blocage : appels refusés, mail au client.",
     );
     expect(question).toContain('name="confirmNegative" value="yes"');
     expect(question).toContain('value="Wrong client"');
@@ -1788,7 +1789,7 @@ describe("admin: clients", () => {
       credits: "100",
     });
     expect(await browser.page(base)).toContain(
-      "Aucune consommation sur les 30 derniers jours",
+      "Aucune consommation sur 30 jours.",
     );
     ledger.recordReports([
       {
@@ -1809,7 +1810,7 @@ describe("admin: clients", () => {
       'aria-labelledby="balance-trend-title balance-trend-desc"',
     );
     // 5 credits in 30 days; 95 credits last 570 days from 2030-01-15.
-    expect(page).toContain("seuil de blocage atteint vers le 08/08/2031");
+    expect(page).toContain("Seuil de blocage vers le 08/08/2031");
     expect(page).toContain("<td>15/01/2030</td>");
   });
 
@@ -2098,7 +2099,7 @@ describe("admin: clients", () => {
       blockingThreshold: "-50,01",
     });
     expect(under.status).toBe(400);
-    expect(await under.text()).toContain("sous le plancher configuré");
+    expect(await under.text()).toContain("Seuil de blocage sous le plancher.");
     expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
   });
 
@@ -2106,7 +2107,7 @@ describe("admin: clients", () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
     expect(await browser.page(base)).toContain(
-      "Aucun état envoyé à la passerelle",
+      "Rien d&#39;envoyé à la passerelle : tarif et taux manquent.",
     );
     clients.setExchangeRate(800_000);
     clients.setPrice(1, {
@@ -2114,9 +2115,7 @@ describe("admin: clients", () => {
       creditPriceMicroEur: 500_000,
     });
     await clientStates.sync();
-    expect(await browser.page(base)).toContain(
-      "À jour sur la passerelle (version 1)",
-    );
+    expect(await browser.page(base)).toContain("À jour sur la passerelle.");
     await browser.form(`${base}/invoices`, {
       number: "INV-2030-0001",
       issuedOn: "2030-01-10",
@@ -2129,9 +2128,7 @@ describe("admin: clients", () => {
     expect(await browser.page(base)).toContain("En attente de la passerelle");
     gateway.failWith = null;
     await clientStates.sync();
-    expect(await browser.page(base)).toContain(
-      "À jour sur la passerelle (version 2)",
-    );
+    expect(await browser.page(base)).toContain("À jour sur la passerelle.");
     expect(gateway.clientStates).toMatchObject([
       { clientId: 1, version: 2, balanceHundredths: 10_000 },
     ]);
@@ -2158,7 +2155,8 @@ describe("admin: clients", () => {
     ];
     await clientStates.sync();
     const page = await browser.page(base);
-    expect(page).toContain("La passerelle détient la version 7");
+    expect(page).toContain("La passerelle est en avance sur l&#39;admin");
+    expect(page).not.toContain("version 7");
     expect(page).toContain("Reprendre au-dessus de la passerelle");
     now += 16 * MINUTE;
     const stale = await browser.form("/client-states/restart", {});
@@ -2262,7 +2260,8 @@ describe("admin: a client's apps, keys and readiness", () => {
     await clientStates.sync();
     const overview = await browser.page(base);
     expect(overview).toContain("Prêt : rien ne manque.");
-    expect(overview).toContain("À jour sur la passerelle (version 1)");
+    expect(overview).toContain("À jour sur la passerelle.");
+    expect(overview).not.toContain("version 1");
     expect(overview).toContain('<span class="badge badge-ok">actif</span>');
     expect(
       auditLog
@@ -2295,7 +2294,7 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(page).toContain('<a href="/settings">Fixer le taux</a>');
     expect(page).toContain(`<a href="${base}/settings">Fixer le tarif</a>`);
     expect(page).toContain(`<a href="${base}/apps">Régler les apps</a>`);
-    expect(page).toContain("Aucun état envoyé à la passerelle");
+    expect(page).toContain("Rien d&#39;envoyé à la passerelle");
     // An app with an app key but no signing key is not enough.
     readyClient(1);
     gateway.signingKeys.length = 0;
@@ -2463,12 +2462,12 @@ describe("admin: a client's apps, keys and readiness", () => {
     clients.attachApp(1, "sample-app-preprod");
     gateway.failWith = 503;
     const page = await browser.page(`${base}/apps`);
-    expect(page).toContain("La passerelle n&#39;a pas pu être lue");
+    expect(page).toContain("Passerelle injoignable : clés des apps inconnues.");
     expect(await browser.page(base)).toContain(
-      "Passerelle illisible : les clés des apps sont inconnues.",
+      "Passerelle injoignable : clés des apps inconnues.",
     );
     expect(await browser.page("/clients")).toContain(
-      "La passerelle n&#39;a pas pu être lue",
+      "Passerelle injoignable : l&#39;état des apps manque.",
     );
   });
 });
@@ -2552,7 +2551,7 @@ describe("admin: settings", () => {
     expect(page).toContain("1 USD = 0,80 €");
     expect(page).toContain("BCE, taux du 14/01/2030");
     expect(page).toContain("Mode : <strong>automatique</strong>");
-    expect(page).toContain("Dernière lecture de la BCE le 15/01/2030 09:00");
+    expect(page).toContain("Lecture BCE du 15/01/2030 09:00");
     expect(page).toMatch(/value="auto" checked/);
   });
 
@@ -2631,7 +2630,9 @@ describe("admin: settings", () => {
 
   it("says when no SMTP server is set", async () => {
     const browser = await signedInBrowser();
-    expect(await browser.page("/settings")).toContain("Aucun serveur SMTP");
+    const page = await browser.page("/settings");
+    expect(page).toContain("Aucun serveur de mail : les relances attendent.");
+    expect(page).not.toContain("SMTP_HOST");
     const response = await browser.form("/settings/test-mail");
     expect(response.headers.get("location")).toBe(
       "/settings?error=mail-not-configured",
@@ -2727,7 +2728,7 @@ describe("admin: ledger safeguards", () => {
     ]);
     ledger.debitPendingReports();
     const page = await browser.page("/clients/1");
-    expect(page).toContain("certains de leurs appels n&#39;ont pas de coût");
+    expect(page).toContain("des appels n&#39;ont pas de coût connu");
     expect(page).toContain("Débiter au coût connu");
     expect(ledger.balance(1)).toBe(0);
     const response = await browser.form("/clients/1/accept-known-cost");

@@ -133,6 +133,10 @@ const WAITING_SHORT: Record<WaitingReports["reason"], string> = {
   unknown_cost: "coût incomplet, à accepter",
 };
 
+/** Why some calls count no cost, behind a « ? ». */
+const UNCOSTED_HELP =
+  "Sans prix : modèle hors grille. Usage inconnu : réponse illisible ou coupée ; le fournisseur a pu la facturer. Les deux comptent sans coût.";
+
 /** An unpaid invoice older than this many days is urgent. */
 const LATE_INVOICE_DAYS = 30;
 
@@ -168,7 +172,7 @@ function attentionItems(input: {
     items.push({
       level: "urgent",
       title: "Aucun taux USD → EUR",
-      detail: "aucune copie ne peut être débitée ni la marge calculée",
+      detail: "aucune copie débitée, pas de marge",
       href: "/settings",
     });
   }
@@ -210,8 +214,7 @@ function attentionItems(input: {
     items.push({
       level: "urgent",
       title: `${formatCountOf(input.reportConflicts, "rapport", "rapports")} de la passerelle en conflit`,
-      detail:
-        "un id ou une copie déjà tenus, avec un autre contenu : rien n'est débité ; comparez les deux stockages (une restauration ?)",
+      detail: "rien n'est débité : comparez les deux stockages (runbook)",
       href: "/clients",
     });
   }
@@ -224,7 +227,7 @@ function attentionItems(input: {
     items.push({
       level: "urgent",
       title: `${key.app} : plafond de ${day ? "24 h" : "30 jours"} atteint`,
-      detail: `clé n° ${key.id}, ses appels sont refusés (429) : ${spentUsd(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
+      detail: `clé n° ${key.id}, appels refusés : ${spentUsd(day ? key.spend.lastDayMicroUsd : key.spend.last30DaysMicroUsd)} USD sur ${formatUsdShort(day ? key.limits.safetyCapPerDayMicroUsd : key.limits.safetyCapPer30DaysMicroUsd)} USD`,
       href: `/keys/${key.id}/limits`,
     });
   }
@@ -236,7 +239,7 @@ function attentionItems(input: {
     items.push({
       level: "warn",
       title: `${app} : app sans client`,
-      detail: `${formatCountOf(totals.calls, "appel", "appels")} ce mois-ci ; ses copies ne seront débitées qu'une fois l'app rattachée à un client`,
+      detail: `${formatCountOf(totals.calls, "appel", "appels")} ce mois-ci, non débités : rattachez-la`,
       href: "/clients",
     });
   }
@@ -258,7 +261,7 @@ function attentionItems(input: {
     items.push({
       level: "warn",
       title: `${key} : ${formatCountOf(calls, "appel", "appels")} sans prix`,
-      detail: "modèle absent de la grille de prix : fixez son prix",
+      detail: "modèle hors grille : fixez son prix",
       href: `/prices/own?provider=${provider}&model=${encodeURIComponent(model)}`,
       acknowledge: { topic, calls },
     });
@@ -269,8 +272,7 @@ function attentionItems(input: {
     items.push({
       level: "warn",
       title: `${formatCountOf(unknownCalls, "appel", "appels")} à usage inconnu`,
-      detail:
-        "réponse sans usage lisible, ou coupée : le fournisseur a pu les facturer",
+      detail: "le fournisseur a pu les facturer",
       href: `/usage?month=${input.month}`,
       acknowledge: { topic: unknownTopic, calls: unknownCalls },
     });
@@ -279,7 +281,7 @@ function attentionItems(input: {
     items.push({
       level: "info",
       title: `${formatCount(input.toConfirm)} prix à confirmer`,
-      detail: "dans la grille de prix en service",
+      detail: "dans la grille en service",
       href: "/prices",
     });
   }
@@ -309,9 +311,9 @@ function exchangeRateAttention(input: ExchangeRateAttentionInput): Attention[] {
       title: `Taux USD → EUR non mis à jour depuis ${formatCountOf(feed.stale.days, "jour", "jours")}`,
       detail: `${
         check?.outcome === "implausible"
-          ? "le taux de la BCE a été refusé"
-          : `la BCE n'a pas pu être lue (${check?.reason ?? "aucune lecture"})`
-      } ; le dernier taux reste en vigueur`,
+          ? "taux BCE refusé"
+          : `BCE illisible (${check?.reason ?? "aucune lecture"})`
+      }`,
       href: "/settings",
     });
   }
@@ -323,7 +325,7 @@ function exchangeRateAttention(input: ExchangeRateAttentionInput): Attention[] {
     items.push({
       level: "warn",
       title: "Taux BCE refusé",
-      detail: `1 USD = ${formatRate(check.microEurPerUsd)} € le ${formatDay(check.rateDate)} : plus de ${feed.maxChangePercent} % d'écart avec ${inForceMicroEurPerUsd === null ? "le taux en vigueur" : `${formatRate(inForceMicroEurPerUsd)} €`} ; vérifiez-le et fixez le taux à la main s'il est juste`,
+      detail: `1 USD = ${formatRate(check.microEurPerUsd)} € le ${formatDay(check.rateDate)}, écart de plus de ${feed.maxChangePercent} %${inForceMicroEurPerUsd === null ? "" : ` avec ${formatRate(inForceMicroEurPerUsd)} €`} : s'il est juste, fixez-le à la main`,
       href: "/settings",
     });
   }
@@ -342,7 +344,7 @@ function priceAttention(input: {
     items.push({
       level: "warn",
       title: "Contrôle de la grille impossible",
-      detail: `models.dev n'a pas pu être lu (${check.reason ?? "inconnu"})`,
+      detail: `models.dev illisible (${check.reason ?? "inconnu"})`,
       href: "/prices#check",
     });
   }
@@ -379,7 +381,7 @@ function priceAttention(input: {
     items.push({
       level: "info",
       title: `${formatCountOf(input.openDrafts, "brouillon", "brouillons")} de grille à approuver`,
-      detail: "rien ne change avant votre approbation",
+      detail: "rien ne change sans vous",
       href: "/prices#drafts",
     });
   }
@@ -511,7 +513,16 @@ export function OverviewView(props: {
       </section>
 
       <div class="cols uneven">
-        <Panel title="Facturé, coût et marge" meta={<span>6 mois, en €</span>}>
+        <Panel
+          title="Facturé, coût et marge"
+          meta={<span>6 mois, en €</span>}
+          help={
+            <>
+              Coût : tous les appels du mois, échecs et apps sans client
+              compris, au taux de fin de mois.
+            </>
+          }
+        >
           <ColumnChart
             id="margin-trend"
             title="Facturé, coût fournisseurs et marge, par mois"
@@ -540,10 +551,6 @@ export function OverviewView(props: {
             formatTick={tickEuros}
             width={680}
           />
-          <p class="panel-foot hint">
-            Coût : tous les appels du mois, apps sans client et tentatives en
-            échec comprises, au taux USD → EUR de fin de mois.
-          </p>
         </Panel>
         <Panel
           title="À traiter"
@@ -603,6 +610,7 @@ export function OverviewView(props: {
 
       <Panel
         title="Fournisseurs"
+        help={<>{UNCOSTED_HELP}</>}
         meta={
           <span>
             USD, {monthLabel(props.month)},{" "}
@@ -658,16 +666,6 @@ export function OverviewView(props: {
             </tfoot>
           </table>
         )}
-        <p class="panel-foot hint">
-          Grille de prix en service : <code>{props.priceList.version}</code>
-          {toConfirm > 0 && `, dont ${toConfirm} prix à confirmer`}.{" "}
-          {props.usage.priceListVersions.length > 0 &&
-            `Versions utilisées ce mois-ci : ${props.usage.priceListVersions.join(", ")}.`}{" "}
-          Un appel sans prix est compté sans coût : son modèle manque à la
-          grille. Un appel à usage inconnu aussi : le fournisseur a pu le
-          facturer, mais sa réponse ne disait pas son usage ou a été coupée
-          avant la fin.
-        </p>
       </Panel>
     </Page>
   );
@@ -742,11 +740,6 @@ export function UsageView(props: {
         </>
       }
     >
-      <p class="no-content">
-        Aucun contenu n'est conservé : seules les métadonnées des appels le
-        sont.
-      </p>
-
       <div class="cols">
         <Panel
           title="Coût par jour"
@@ -964,6 +957,13 @@ export function UsageView(props: {
       <Panel
         title="Copies"
         id="copies"
+        help={
+          <>
+            Le coût additionne toutes les tentatives ; <code>internal</code>{" "}
+            regroupe les appels sans copie. Aucun contenu n'est conservé, rien
+            que les métadonnées.
+          </>
+        }
         meta={
           <form method="get" action="/usage#copies" class="ref-search">
             <input type="hidden" name="month" value={props.month} />
@@ -989,16 +989,12 @@ export function UsageView(props: {
       >
         {props.refError ? (
           <p class="notice notice-error">
-            Une référence ne contient que A-Z, a-z, 0-9, _ et -.
+            Référence : A-Z, a-z, 0-9, _ et - seulement.
           </p>
         ) : (
-          <p class="panel-note hint">
-            {props.ref === null
-              ? `Copies de ${monthLabel(props.month)}, la plus récente d'abord.`
-              : "Recherche dans tous les mois."}{" "}
-            Le coût additionne toutes les tentatives ; la référence{" "}
-            <code>internal</code> regroupe les appels sans copie.
-          </p>
+          props.ref !== null && (
+            <p class="panel-note hint">Recherche dans tous les mois.</p>
+          )
         )}
         {props.copies.copies.length === 0 ? (
           <p class="empty">Aucune copie.</p>
@@ -1050,8 +1046,7 @@ export function UsageView(props: {
         )}
         {props.copies.truncated && (
           <p class="panel-foot hint">
-            Liste limitée aux 200 copies les plus récentes : affinez la
-            recherche.
+            200 copies au plus : affinez la recherche.
           </p>
         )}
       </Panel>

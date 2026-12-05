@@ -31,7 +31,6 @@ import {
   type Confirmation,
   ConfirmationPanel,
   Credits,
-  RECENT_HINT,
   WaitingNotice,
 } from "./billing-views";
 import { TrendChart } from "./charts";
@@ -167,11 +166,11 @@ function daysBetween(from: string, to: string): number {
 function projectionText(projection: BalanceProjection): string {
   switch (projection.kind) {
     case "blocked":
-      return "Sous le seuil de blocage : ses appels sont refusés. Recréditez-le par une facture ou un ajustement.";
+      return "Sous le seuil de blocage : appels refusés.";
     case "no_consumption":
-      return "Aucune consommation sur les 30 derniers jours : pas de projection.";
+      return "Aucune consommation sur 30 jours.";
     case "threshold_on":
-      return `Au rythme des 30 derniers jours (${formatCreditsOf(Math.round(projection.consumedHundredths / 30))} par jour), seuil de blocage atteint vers le ${formatDay(projection.day)}.`;
+      return `Seuil de blocage vers le ${formatDay(projection.day)}, à ${formatCreditsOf(Math.round(projection.consumedHundredths / 30))} par jour.`;
   }
 }
 
@@ -363,8 +362,8 @@ function ClientStateRefusal(props: {
     case "under_floor":
       return (
         <div class="notice notice-error" role="status" id="state-refusal">
-          <strong>La passerelle refuse la version {status.version}</strong> : le
-          seuil de blocage est sous son plancher.{" "}
+          <strong>La passerelle refuse l'état du client</strong> : seuil de
+          blocage sous son plancher.{" "}
           <a href={clientTabPath(props.clientId, "settings")}>
             Corrigez le seuil
           </a>
@@ -374,14 +373,8 @@ function ClientStateRefusal(props: {
     case "needs_restart":
       return (
         <div class="notice notice-error" role="status" id="state-refusal">
-          <strong>
-            La passerelle détient la version {status.gatewayVersion ?? "—"}
-          </strong>
-          , que l'admin ne peut pas suivre (version {status.version} ici) : un
-          admin ou une passerelle restauré d'une sauvegarde ? Rien n'est envoyé
-          tant que vous n'avez pas vérifié les soldes (runbook, «
-          Resynchronising the client states ») puis repris au-dessus de la
-          passerelle.
+          <strong>La passerelle est en avance sur l'admin</strong> (sauvegarde
+          restaurée ?) : vérifiez les soldes (runbook) avant de reprendre.
           <ActionForm
             action="/client-states/restart"
             csrfToken={props.csrfToken}
@@ -415,45 +408,45 @@ function readinessLine(
       item.status === "ok"
         ? { text: "Taux USD → EUR en vigueur.", fix: null }
         : {
-            text: "Aucun taux USD → EUR : aucune copie ne peut être débitée.",
+            text: "Aucun taux USD → EUR.",
             fix: { href: "/settings", label: "Fixer le taux" },
           },
     tariff: () =>
       item.status === "ok"
         ? { text: "Tarif fixé.", fix: null }
         : {
-            text: "Aucun tarif : ses copies ne peuvent pas être débitées.",
+            text: "Aucun tarif.",
             fix: { href: tab("settings"), label: "Fixer le tarif" },
           },
     app: () =>
       item.status === "ok"
         ? {
-            text: "Une app rattachée a sa clé d'app et sa clé de signature.",
+            text: "Une app a ses deux clés.",
             fix: null,
           }
         : item.status === "unknown"
           ? {
-              text: "Passerelle illisible : les clés des apps sont inconnues.",
+              text: "Passerelle injoignable : clés des apps inconnues.",
               fix: null,
             }
           : {
-              text: "Aucune app rattachée n'a à la fois une clé d'app et une clé de signature actives.",
+              text: "Aucune app avec clé d'app et clé de signature.",
               fix: { href: tab("apps"), label: "Régler les apps" },
             },
     gateway_state: () =>
       stateStatus.kind === "confirmed"
         ? {
-            text: `À jour sur la passerelle (version ${stateStatus.version}).`,
+            text: "À jour sur la passerelle.",
             fix: null,
           }
         : stateStatus.kind === "pending"
           ? {
-              text: "En attente de la passerelle : la dernière modification s'applique dès qu'elle confirme sa version (synchronisation toutes les 30 secondes).",
+              text: "En attente de la passerelle (30 s au plus).",
               fix: null,
             }
           : stateStatus.kind === "unpriced"
             ? {
-                text: "Aucun état envoyé à la passerelle : il lui faut le tarif du client et le taux (ci-dessus).",
+                text: "Rien d'envoyé à la passerelle : tarif et taux manquent.",
                 fix: null,
               }
             : {
@@ -464,7 +457,7 @@ function readinessLine(
       item.status === "ok"
         ? { text: "Solde au-dessus du seuil de blocage.", fix: null }
         : {
-            text: "Solde sous le seuil de blocage : la passerelle refuse ses appels.",
+            text: "Solde sous le seuil de blocage : appels refusés.",
             fix: { href: `${tab("billing")}#invoices`, label: "Créditer" },
           },
   };
@@ -569,8 +562,7 @@ export function LedgerView(props: {
         title="Mouvements"
         help={
           <>
-            Le solde est la somme de tous les mouvements. Aucun mouvement ne se
-            modifie ni ne s'efface : une erreur se corrige par un nouveau
+            Un mouvement ne s'efface pas : une erreur se corrige par un nouveau
             mouvement.
           </>
         }
@@ -712,6 +704,12 @@ export function StatementView(props: {
       </section>
       <Panel
         title="Copies débitées"
+        help={
+          <>
+            Coût réel : tous les appels des apps du client, échecs compris. Une
+            copie est débitée pour sa dernière tentative seulement.
+          </>
+        }
         meta={
           <>
             <MonthTabs
@@ -723,7 +721,7 @@ export function StatementView(props: {
               class="button secondary small"
               href={`/clients/${client.id}/statement/export?month=${props.month}`}
             >
-              Exporter (CSV pour tableur)
+              Exporter (CSV)
             </a>
           </>
         }
@@ -732,11 +730,9 @@ export function StatementView(props: {
           <p class="panel-note hint">
             Coût réel du mois : {formatUsd(props.margin.realCostMicroUsd)} USD,{" "}
             {props.margin.realCostMicroEur === null
-              ? "sans taux en vigueur"
-              : formatEuros(props.margin.realCostMicroEur)}{" "}
-            (tous les appels des apps du client, tentatives en échec et appels
-            internes compris). Une copie n'est débitée que pour sa dernière
-            tentative.
+              ? "sans taux"
+              : formatEuros(props.margin.realCostMicroEur)}
+            .
           </p>
         )}
         {props.lines.length === 0 ? (
@@ -991,14 +987,9 @@ function ClientAppPanel(props: {
       }
     >
       <div class="key-group">
-        <h3>
-          Clés d'app{" "}
-          <span class="dim">(l'app les présente à chaque appel)</span>
-        </h3>
+        <h3>Clés d'app</h3>
         {activeAppKeys.length === 0 ? (
-          <p class="empty">
-            Aucune clé d'app active : l'app ne peut pas appeler.
-          </p>
+          <p class="empty">Aucune clé d'app : l'app ne peut pas appeler.</p>
         ) : (
           <table>
             <tbody>
@@ -1044,13 +1035,10 @@ function ClientAppPanel(props: {
         </ActionForm>
       </div>
       <div class="key-group">
-        <h3>
-          Clés de signature{" "}
-          <span class="dim">(l'app signe ses rapports de consommation)</span>
-        </h3>
+        <h3>Clés de signature</h3>
         {activeSigningKeys.length === 0 ? (
           <p class="empty">
-            Aucune clé de signature active : ses copies ne sont pas signalées.
+            Aucune clé de signature : ses copies ne sont pas signalées.
           </p>
         ) : (
           <table>
@@ -1092,10 +1080,6 @@ function ClientAppPanel(props: {
           </DialogButton>
         </p>
         <Dialog id={signingDialog} title={`Clé de signature de ${app}`}>
-          <p class="hint">
-            L'app garde sa clé privée Ed25519 ; collez ici sa moitié publique.
-            Deux clés actives pendant une rotation.
-          </p>
           <ActionForm
             action={`${base}/${app}/signing-keys`}
             csrfToken={props.csrfToken}
@@ -1103,7 +1087,7 @@ function ClientAppPanel(props: {
             class="stack"
           >
             <label>
-              Clé publique (base64url, SPKI DER)
+              Clé publique Ed25519 de l'app (base64url)
               <textarea
                 name="publicKey"
                 required
@@ -1150,19 +1134,14 @@ export function ClientAppsView(props: {
       )}
       <div class="toolbar">
         <DialogButton dialog="new-app">Ajouter une app</DialogButton>
-        <span class="hint">{RECENT_HINT}</span>
       </div>
       {props.apps === null && (
         <p class="notice notice-error">
-          La passerelle n'a pas pu être lue : les clés des apps manquent.
-          Rechargez la page.
+          Passerelle injoignable : clés des apps inconnues. Rechargez la page.
         </p>
       )}
       {client.apps.length === 0 ? (
-        <p class="empty">
-          Aucune app : « Ajouter une app » la rattache à ce client ; ses copies
-          lui sont débitées.
-        </p>
+        <p class="empty">Aucune app.</p>
       ) : (
         props.apps?.map((keys) => (
           <ClientAppPanel
@@ -1198,9 +1177,7 @@ export function ClientAppsView(props: {
             ))}
           </datalist>
           <p class="hint">
-            Une app par environnement (<code>-prod</code>, <code>-preprod</code>
-            ) : minuscules, chiffres et tirets. Une app qui a déjà une clé et
-            pas de client est proposée.
+            Une par environnement : <code>-prod</code>, <code>-preprod</code>.
           </p>
           <button type="submit">Ajouter l'app</button>
         </ActionForm>
@@ -1281,9 +1258,8 @@ export function ClientSettingsView(props: {
           meta={<a href={`${base}/history`}>Historique</a>}
           help={
             <>
-              Un nouveau tarif s'applique aux copies signalées à partir de son
-              enregistrement ; les débits déjà faits gardent le leur, et chaque
-              version reste dans l'historique.
+              Un nouveau tarif vaut pour les copies suivantes ; les débits faits
+              gardent le leur.
             </>
           }
         >
@@ -1309,17 +1285,16 @@ export function ClientSettingsView(props: {
           </div>
           <p class="panel-note hint">
             {props.example === null
-              ? "Fixez le tarif et le taux pour voir ce que coûte une copie."
-              : `Une copie qui coûte ${formatEuros(props.example.costMicroUsd).slice(0, -2)} USD (${formatEuros(props.example.costMicroEur)}) → ${formatCreditsOf(props.example.debitHundredths)} → ${formatEuros(props.example.valueMicroEur)} pour le client.`}
+              ? "Fixez tarif et taux pour voir un exemple."
+              : `Exemple : ${formatEuros(props.example.costMicroUsd).slice(0, -2)} USD (${formatEuros(props.example.costMicroEur)}) → ${formatCreditsOf(props.example.debitHundredths)} → ${formatEuros(props.example.valueMicroEur)}.`}
           </p>
         </Panel>
         <Panel
           title="Seuils"
           help={
             <>
-              Sous le seuil d'alerte, le client et vous recevez un mail. Sous le
-              seuil de blocage, la passerelle refuse ses appels ; il peut être
-              négatif (un découvert), jusqu'au plancher configuré.
+              Alerte : un mail au client et à vous. Blocage : appels refusés ;
+              il peut être négatif, jusqu'au plancher.
             </>
           }
         >
@@ -1378,7 +1353,6 @@ export function ClientSettingsView(props: {
         </Panel>
         <div class="toolbar">
           <button type="submit">Enregistrer</button>
-          <span class="hint">{RECENT_HINT}</span>
         </div>
       </ActionForm>
     </ClientPage>
@@ -1481,10 +1455,10 @@ export function ClientBillingView(props: {
           aria-label="Autre opération"
         >
           <DialogButton dialog="adjust" class="link">
-            Ajuster le solde (crédits offerts, correction)
+            Ajuster le solde
           </DialogButton>
           <DialogButton dialog={CREDIT_NOTE_DIALOG} class="link">
-            Enregistrer un avoir (remboursement, facture annulée)
+            Enregistrer un avoir
           </DialogButton>
         </div>
       </div>
@@ -1493,18 +1467,14 @@ export function ClientBillingView(props: {
         id="invoices"
         help={
           <>
-            Les factures sont émises dans la plateforme de facturation
-            électronique, jamais ici : l'admin n'en garde que la référence. Une
-            facture enregistrée accorde ses crédits ; sans paiement, des
-            relances partent à 30, 45 et 60 jours. Une facture ne s'efface pas :
-            elle s'annule par un avoir.
+            Émises dans votre plateforme de facturation, enregistrées ici :
+            elles accordent leurs crédits. Relances à 30, 45 et 60 jours sans
+            paiement. Une facture s'annule par un avoir.
           </>
         }
       >
         {props.invoices.length === 0 ? (
-          <p class="empty">
-            Aucune facture : en enregistrer une accorde ses crédits au client.
-          </p>
+          <p class="empty">Aucune facture.</p>
         ) : (
           <table>
             <thead>
@@ -1640,8 +1610,11 @@ export function ClientBillingView(props: {
                   </td>
                   <td>
                     {reminder.withdrawn ? (
-                      <span class="badge badge-muted">
-                        retirée : facture payée ou annulée avant l'envoi
+                      <span
+                        class="badge badge-muted"
+                        title="Facture payée ou annulée avant l'envoi"
+                      >
+                        retirée
                       </span>
                     ) : reminder.sentAt === null ? (
                       <span class="badge badge-warn">
@@ -1732,22 +1705,15 @@ export function ClientBillingView(props: {
               placeholder="Crédits offerts"
             />
           </label>
-          <p class="hint">
-            Un solde qui passe sous le seuil d'alerte ou sous le seuil de
-            blocage envoie un mail au client, en copie à vous ; un solde négatif
-            est demandé en confirmation.
-          </p>
+          <p class="hint">Sous un seuil, le client reçoit un mail.</p>
           <button type="submit">Ajuster le solde</button>
         </ActionForm>
       </Dialog>
 
       <Dialog id={CREDIT_NOTE_DIALOG} title="Enregistrer un avoir">
         <p class="hint">
-          Émettez d'abord l'avoir dans la plateforme de facturation, puis
-          enregistrez-le ici : des crédits remboursés en argent (fin de
-          contrat), ou une facture annulée en tout ou en partie. Ses crédits
-          sortent du solde ; une facture annulée n'est plus due ni relancée.
-          Pour rendre le débit d'une copie : « Rembourser » dans le registre.
+          Émettez d'abord l'avoir dans votre plateforme de facturation. Une
+          copie se rembourse depuis le registre.
         </p>
         <ActionForm
           action={`${base}/credit-notes`}

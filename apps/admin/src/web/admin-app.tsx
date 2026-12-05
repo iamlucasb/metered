@@ -664,7 +664,7 @@ export function createAdminApp(
     if (limitsSet !== undefined && /^\d+$/.test(limitsSet)) {
       return {
         kind: "success",
-        text: `Limites de la clé n° ${limitsSet} enregistrées : la passerelle les applique dès maintenant.`,
+        text: `Limites de la clé n° ${limitsSet} appliquées.`,
       };
     }
     const added = c.req.query("signing-key-added");
@@ -684,7 +684,7 @@ export function createAdminApp(
     if (c.req.query("invalid-signing-key") !== undefined) {
       return {
         kind: "error",
-        text: "Il faut un nom d'app et une clé publique Ed25519 (base64url, SPKI DER).",
+        text: "Il faut un nom d'app et une clé publique Ed25519 (base64url).",
       };
     }
     return null;
@@ -784,7 +784,7 @@ export function createAdminApp(
         c,
         {
           kind: "error",
-          text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
+          text: "Nom d'app : minuscules, chiffres et tirets.",
         },
         400,
       );
@@ -900,7 +900,7 @@ export function createAdminApp(
     const notices: Record<string, Notice> = {
       recovered: {
         kind: "info",
-        text: "Connecté avec un code de secours : enregistrez une nouvelle passkey et retirez celle que vous avez perdue.",
+        text: "Connecté par un code de secours : ajoutez une passkey, retirez la perdue.",
       },
       added: { kind: "success", text: "Passkey ajoutée." },
       removed: {
@@ -909,7 +909,7 @@ export function createAdminApp(
       },
       "not-removed": {
         kind: "error",
-        text: "Cette passkey n'a pas été retirée (la dernière ne peut pas l'être).",
+        text: "La dernière passkey ne peut pas être retirée.",
       },
     };
     const key = Object.keys(notices).find((name) => c.req.query(name));
@@ -1027,7 +1027,7 @@ export function createAdminApp(
     const content = (
       <p class="notice notice-error">
         {unavailable
-          ? "L'admin n'a pas pu lire la passerelle. Vérifiez qu'elle tourne et que son API interne connaît la clé publique de l'admin, puis rechargez la page."
+          ? "Passerelle injoignable : vérifiez qu'elle tourne (voir le runbook), puis rechargez la page."
           : "Une erreur est survenue. Rechargez la page."}
       </p>
     );

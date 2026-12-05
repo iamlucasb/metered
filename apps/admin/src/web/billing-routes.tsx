@@ -104,31 +104,31 @@ const NOTICES: Record<string, Notice> = {
   "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
   "alert-not-above-block": {
     kind: "error",
-    text: "Le seuil d'alerte doit dépasser le seuil de blocage : sinon aucun mail ne prévient le client avant que ses appels soient refusés.",
+    text: "Le seuil d'alerte doit dépasser le seuil de blocage.",
   },
   "invalid-client": {
     kind: "error",
-    text: "Vérifiez le nom, le mail et les seuils (en crédits, deux décimales au plus ; le seuil d'alerte positif).",
+    text: "Vérifiez le nom, le mail et les seuils (crédits, deux décimales).",
   },
   "threshold-under-floor": {
     kind: "error",
-    text: "Le seuil de blocage est sous le plancher configuré (THRESHOLD_FLOOR_CREDITS) : la passerelle le refuserait.",
+    text: "Seuil de blocage sous le plancher.",
   },
   "gateway-unreachable": {
     kind: "error",
-    text: "La passerelle ne répond pas : rien n'a changé. Réessayez.",
+    text: "Passerelle injoignable : rien n'a changé. Réessayez.",
   },
   "client-states-restarted": {
     kind: "success",
-    text: "Versions reprises au-dessus de celles de la passerelle : les états des clients lui sont renvoyés.",
+    text: "États des clients renvoyés à la passerelle.",
   },
   "invalid-price": {
     kind: "error",
-    text: "Le multiple (trois décimales au plus) et le prix du crédit (six décimales au plus) doivent être positifs.",
+    text: "Prix du crédit et multiple : positifs.",
   },
   "invoice-recorded": {
     kind: "success",
-    text: "Facture enregistrée : ses crédits sont accordés.",
+    text: "Facture enregistrée, crédits accordés.",
   },
   "invoice-duplicate": {
     kind: "error",
@@ -136,7 +136,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "invalid-invoice": {
     kind: "error",
-    text: "Vérifiez le numéro, la date, le montant (deux décimales au plus) et les crédits (positifs).",
+    text: "Vérifiez le numéro, la date, le montant et les crédits.",
   },
   "invoice-paid": { kind: "success", text: "Facture marquée payée." },
   "invoice-not-paid": {
@@ -145,7 +145,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "credit-note-recorded": {
     kind: "success",
-    text: "Avoir enregistré : ses crédits sont retirés.",
+    text: "Avoir enregistré, crédits retirés.",
   },
   "credit-note-duplicate": {
     kind: "error",
@@ -157,11 +157,11 @@ const NOTICES: Record<string, Notice> = {
   },
   "invoice-cancelled": {
     kind: "success",
-    text: "Facture annulée par l'avoir : elle n'est plus due, aucune relance ne partira, et ses crédits sont retirés du solde.",
+    text: "Facture annulée par l'avoir, crédits retirés.",
   },
   "over-invoice": {
     kind: "error",
-    text: "Cet avoir dépasse ce qui reste de la facture : son montant ou ses crédits.",
+    text: "L'avoir dépasse le reste de la facture.",
   },
   "unknown-invoice": {
     kind: "error",
@@ -170,20 +170,20 @@ const NOTICES: Record<string, Notice> = {
   adjusted: { kind: "success", text: "Ajustement enregistré." },
   "adjustment-replayed": {
     kind: "info",
-    text: "Cet ajustement était déjà enregistré : il n'a pas été compté deux fois.",
+    text: "Ajustement déjà enregistré : compté une fois.",
   },
   "invalid-adjustment": {
     kind: "error",
-    text: "Un ajustement demande un nombre de crédits non nul (deux décimales au plus) et une note.",
+    text: "Il faut des crédits non nuls et une note.",
   },
   refunded: { kind: "success", text: "Débit rendu au client." },
   "known-cost-accepted": {
     kind: "success",
-    text: "Les copies au coût incomplet seront débitées à leur coût connu.",
+    text: "Copies débitées au coût connu.",
   },
   "over-limit": {
     kind: "error",
-    text: "Ce montant dépasse le plafond d'un mouvement (MAX_MOVEMENT_CREDITS) : vérifiez-le, ou découpez-le.",
+    text: "Montant au-dessus du plafond d'un mouvement : vérifiez-le ou découpez-le.",
   },
   "refund-refused": {
     kind: "error",
@@ -195,7 +195,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "rate-set": {
     kind: "success",
-    text: "Nouveau taux en vigueur, en mode manuel : la BCE ne le change plus.",
+    text: "Nouveau taux en vigueur (mode manuel).",
   },
   "rate-mode-set": { kind: "success", text: "Mode du taux enregistré." },
   "invalid-rate-mode": {
@@ -204,24 +204,24 @@ const NOTICES: Record<string, Notice> = {
   },
   "invalid-rate": {
     kind: "error",
-    text: "Le taux doit être positif, six décimales au plus.",
+    text: "Taux positif, six décimales au plus.",
   },
   "mail-sent": { kind: "success", text: "Mail de test envoyé." },
   "operator-set": {
     kind: "success",
-    text: "Nom de l'opérateur enregistré : il signe les prochains mails.",
+    text: "Nom enregistré.",
   },
   "invalid-operator": {
     kind: "error",
-    text: "Le nom tient en 120 caractères au plus.",
+    text: "120 caractères au plus.",
   },
   "mail-failed": {
     kind: "error",
-    text: "Le mail de test n'est pas parti : voir les journaux de l'admin.",
+    text: "Mail de test non parti : voir les journaux de l'admin.",
   },
   "mail-not-configured": {
     kind: "error",
-    text: "Aucun serveur SMTP n'est réglé.",
+    text: "Aucun serveur de mail réglé.",
   },
 };
 
@@ -529,7 +529,7 @@ export function addBillingRoutes(
     const threshold = clients.get(clientId)?.blockingThresholdHundredths ?? 0;
     const mailed = before >= threshold && after < threshold;
     return {
-      text: `Après ce mouvement, le solde passera à ${formatCreditsOf(after)}.${mailed ? " Sous son seuil de blocage, ses appels seront refusés : le client et vous recevrez le mail « Seuil de crédits atteint »." : ""} Confirmez-vous ?`,
+      text: `Solde après : ${formatCreditsOf(after)}.${mailed ? " Sous le seuil de blocage : appels refusés, mail au client." : ""}`,
       action: new URL(c.req.url).pathname,
       fields: textFields(fields),
       confirmField: "confirmNegative",
@@ -798,7 +798,7 @@ export function addBillingRoutes(
       const gap = invoiced - BigInt(tariff);
       if ((gap < 0n ? -gap : gap) * 10n > BigInt(tariff)) {
         return {
-          text: `Cette facture revient à ${formatEuros(Number(invoiced))} le crédit, alors que le tarif du client est de ${formatEuros(tariff)} le crédit (écart de ${formatShare(Number(gap), tariff)}). Vérifiez le montant et les crédits. Confirmez-vous ?`,
+          text: `${formatEuros(Number(invoiced))} le crédit, tarif ${formatEuros(tariff)} (écart ${formatShare(Number(gap), tariff)}) : vérifiez le montant et les crédits.`,
           action: new URL(c.req.url).pathname,
           fields: textFields(fields),
           confirmField: "confirmTariff",
