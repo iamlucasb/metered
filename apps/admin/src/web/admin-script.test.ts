@@ -169,6 +169,16 @@ describe("the sign-in ceremony", () => {
     expect(page.sent).toEqual(["/sign-in/options", "/sign-in/options"]);
   });
 
+  it("when the tab shows again, fetches options whose renewal failed", async () => {
+    const { page } = signInPage();
+    await page.answer("/sign-in/options", start("c1", "Y2hhbA"));
+    await page.advance(4 * MINUTE);
+    await page.answer("/sign-in/options", { error: "rate_limited" }, 429);
+    expect(page.sent).toHaveLength(2);
+    page.fire("visibilitychange", null);
+    expect(page.sent).toHaveLength(3);
+  });
+
   it("names a browser's refusal, and has new options ready for the next click", async () => {
     const { page, button, card } = signInPage();
     await page.answer("/sign-in/options", start("c1", "Y2hhbA"));
@@ -300,6 +310,12 @@ describe("adding a passkey", () => {
     await page.answer("/reauth/verify", { ok: true });
     expect(page.credentialCalls).toHaveLength(1);
     await page.answer("/security/passkeys/options", start("a1", "bmV3"));
+    // The check went through: no other one is fetched.
+    expect(page.sent).toEqual([
+      "/reauth/options",
+      "/reauth/verify",
+      "/security/passkeys/options",
+    ]);
     expect(page.errorText(form)).toBe(
       "Identité confirmée : cliquez de nouveau pour ajouter la passkey.",
     );

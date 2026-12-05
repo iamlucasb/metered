@@ -180,19 +180,23 @@ const CEREMONY_URLS = {
   "add-passkey": "/security/passkeys/options",
 };
 
-/** The server keeps a ceremony 5 minutes: renewed after 4, for the margin. */
+/**
+ * The server keeps a ceremony 5 minutes (`CEREMONY_LIFETIME_MS`, `auth.ts`):
+ * renewed after 4, which leaves the operator a minute or more in the prompt.
+ */
 const CEREMONY_FRESH_MS = 4 * 60_000;
 
 /**
- * By purpose, the ceremony fetched ahead: `body`, what it is fetched with;
- * `request`, the fetch under way; `ready`, the server's start and when it
- * came; `renewal`, the timer that renews it.
+ * By purpose, the options fetched ahead of the click: `body`, what they are
+ * fetched with; `wanted`, whether the page still needs them; `request`, the
+ * fetch under way; `ready`, the server's start and when it came; `renewal`,
+ * the timer that renews it.
  */
-const ahead = {};
+const prefetches = {};
 
-function slot(purpose) {
-  if (!ahead[purpose]) ahead[purpose] = {};
-  return ahead[purpose];
+function prefetchOf(purpose) {
+  if (!prefetches[purpose]) prefetches[purpose] = {};
+  return prefetches[purpose];
 }
 
 function sameBody(a, b) {
@@ -209,29 +213,28 @@ function markReady(purpose, on) {
   else document.body.removeAttribute(`data-ready-${purpose}`);
 }
 
-function drop(purpose) {
-  const ceremony = slot(purpose);
-  clearTimeout(ceremony.renewal);
-  ceremony.ready = undefined;
+function dropPrefetched(purpose) {
+  const entry = prefetchOf(purpose);
+  clearTimeout(entry.renewal);
+  entry.ready = undefined;
   markReady(purpose, false);
 }
 
 /** Fetches a ceremony's options ahead of the click, a fetch under way kept. */
-function prepare(purpose, body) {
-  const ceremony = slot(purpose);
-  if (ceremony.request && sameBody(ceremony.body, body)) {
-    return ceremony.request;
-  }
-  drop(purpose);
-  ceremony.body = body;
+function prefetch(purpose, body) {
+  const entry = prefetchOf(purpose);
+  entry.wanted = true;
+  if (entry.request && sameBody(entry.body, body)) return entry.request;
+  dropPrefetched(purpose);
+  entry.body = body;
   const request = postJSON(CEREMONY_URLS[purpose], body)
     .then(
       (start) => {
-        if (ceremony.request !== request) return;
-        ceremony.ready = { start, at: Date.now() };
+        if (entry.request !== request) return;
+        entry.ready = { start, at: Date.now() };
         markReady(purpose, true);
-        ceremony.renewal = setTimeout(
-          () => prepareQuietly(purpose, body),
+        entry.renewal = setTimeout(
+          () => prefetchQuietly(purpose, body),
           CEREMONY_FRESH_MS,
         );
       },
@@ -243,50 +246,51 @@ function prepare(purpose, body) {
         // The passkey check expired since the page came: it comes first.
         if (error.message === "recent_check_required") {
           document.body.dataset.recent = "no";
-          prepareQuietly("reauth");
+          prefetchQuietly("reauth");
         }
         throw error;
       },
     )
     .finally(() => {
-      if (ceremony.request === request) ceremony.request = undefined;
+      if (entry.request === request) entry.request = undefined;
     });
-  ceremony.request = request;
+  entry.request = request;
   return request;
 }
 
-/** `prepare` in the background: a refusal shows on the click. */
-function prepareQuietly(purpose, body) {
-  prepare(purpose, body).catch(() => {});
+/** `prefetch` in the background: a refusal shows on the click. */
+function prefetchQuietly(purpose, body) {
+  prefetch(purpose, body).catch(() => {});
 }
 
-/** Prepares a ceremony unless one is ready or on its way. */
+/** Prefetches a ceremony unless it is ready or on its way. */
 function want(purpose, body) {
-  const ceremony = slot(purpose);
-  if (ceremony.request && sameBody(ceremony.body, body)) return;
-  if (isFresh(ceremony.ready) && sameBody(ceremony.body, body)) return;
-  prepareQuietly(purpose, body);
+  const entry = prefetchOf(purpose);
+  if (entry.request && sameBody(entry.body, body)) return;
+  if (isFresh(entry.ready) && sameBody(entry.body, body)) return;
+  prefetchQuietly(purpose, body);
 }
 
 /** The fresh options of a ceremony, used up; null when none is ready. */
-function take(purpose, body) {
-  const ceremony = slot(purpose);
-  const ready = ceremony.ready;
-  drop(purpose);
-  return isFresh(ready) && sameBody(ceremony.body, body) ? ready.start : null;
+function takePrefetched(purpose, body) {
+  const entry = prefetchOf(purpose);
+  const ready = entry.ready;
+  entry.wanted = false;
+  dropPrefetched(purpose);
+  return isFresh(ready) && sameBody(entry.body, body) ? ready.start : null;
 }
 
 /**
  * A ceremony on the operator's click: `begin` calls WebAuthn at once, within
- * the click, with options fetched ahead; `end` gets its ceremony id and the
- * browser's answer. Without fresh options, new ones come and the operator
- * clicks again.
+ * the click, with options fetched ahead; `finish` sends the browser's answer
+ * to the server; `after`, once it is accepted, goes on. Without fresh
+ * options, new ones come and the operator clicks again.
  */
-function ceremony(container, purpose, body, begin, end) {
-  const start = take(purpose, body);
+function runCeremony(container, purpose, body, begin, finish, after) {
+  const start = takePrefetched(purpose, body);
   if (start === null) {
     run(container, async () => {
-      await prepare(purpose, body);
+      await prefetch(purpose, body);
       throw new Error("renewed");
     });
     return;
@@ -298,19 +302,21 @@ function ceremony(container, purpose, body, begin, end) {
     answer = Promise.reject(error);
   }
   run(container, async () => {
+    let done;
     try {
-      await end(start.ceremonyId, await answer);
+      done = await finish(start.ceremonyId, await answer);
     } catch (error) {
-      // Used up either way: the next click gets a new one.
-      prepareQuietly(purpose, body);
+      // Used up: the next click gets new options.
+      prefetchQuietly(purpose, body);
       throw error;
     }
+    if (after) await after(done);
   });
 }
 
 /** A passkey check for sensitive operations; renews the session cookie. */
-function recentCheck(container, then) {
-  ceremony(
+function recentCheck(container, after) {
+  runCeremony(
     container,
     "reauth",
     undefined,
@@ -318,8 +324,8 @@ function recentCheck(container, then) {
     async (ceremonyId, response) => {
       await postJSON("/reauth/verify", { ceremonyId, response });
       document.body.dataset.recent = "yes";
-      await then();
     },
+    after,
   );
 }
 
@@ -339,7 +345,7 @@ function wantSetup(form) {
 const handlers = {
   setup(form) {
     const passkeyName = String(new FormData(form).get("passkeyName") || "");
-    ceremony(
+    runCeremony(
       form,
       "setup",
       setupBody(form),
@@ -369,13 +375,13 @@ const handlers = {
     // Two ceremonies need two clicks: the check, then the new passkey.
     if (document.body.dataset.recent !== "yes") {
       recentCheck(form, async () => {
-        await prepare("add-passkey");
+        await prefetch("add-passkey");
         throw new Error("checked");
       });
       return;
     }
     const name = String(new FormData(form).get("name") || "");
-    ceremony(
+    runCeremony(
       form,
       "add-passkey",
       undefined,
@@ -430,7 +436,7 @@ document.addEventListener("click", (event) => {
   if (!button) return;
   const container = button.closest(".card") || document.body;
   if (button.dataset.action === "sign-in") {
-    ceremony(
+    runCeremony(
       container,
       "sign-in",
       undefined,
@@ -498,9 +504,9 @@ document.addEventListener("focusin", headingForCheck);
 // A hidden tab's timers may sleep past the renewal: renewed on its return.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
-  for (const [purpose, ceremony] of Object.entries(ahead)) {
-    if (ceremony.ready && !isFresh(ceremony.ready)) {
-      prepareQuietly(purpose, ceremony.body);
+  for (const [purpose, entry] of Object.entries(prefetches)) {
+    if (entry.wanted && !entry.request && !isFresh(entry.ready)) {
+      prefetchQuietly(purpose, entry.body);
     }
   }
 });
