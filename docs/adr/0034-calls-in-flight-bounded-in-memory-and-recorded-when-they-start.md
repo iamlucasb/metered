@@ -29,7 +29,10 @@ caps (ADR 0024).
     gateway.", before anything reaches the provider;
   - a JSON response without room, or larger than `MAX_BODY_BYTES`, is
     relayed unchanged but not kept: its usage is unknown (ADR 0022),
-    counted at the reserved cost, never free.
+    counted at the reserved cost, never free;
+  - a stream of server-sent events is read one event at a time and each
+    event dropped once read: the event under way, at most
+    `MAX_BODY_BYTES`, is left out of the cap.
 
   A body goes through a few copies (its chunks, the body, what `fetch`
   sends), so the container's memory limit should hold about three times
@@ -51,8 +54,9 @@ caps (ADR 0024).
     nothing. The final record's new id keeps that rule when a state
     arrives during the call: the call counts once it ends.
   - In the **usage views and consumption reports**, as a call of unknown
-    usage: a copy reported while one of its calls is still in flight shows
-    a call without a known cost, instead of missing it.
+    usage, not a failed one: a copy reported while one of its calls is
+    still in flight shows a call without a known cost, instead of missing
+    it.
 - **Interrupted calls.** When the gateway starts, every record still
   started was left by a gateway that stopped before its call ended (a
   crash, a kill, the memory limit): it becomes **interrupted**, under a new

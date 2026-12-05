@@ -241,7 +241,7 @@ describe("calls in flight on record", () => {
     priceListVersion: "test-1",
   });
 
-  it("keeps a started call as unknown usage, counted at the reserved cost against its key's caps", () => {
+  it("keeps a started call as unknown usage, not failed, counted at the reserved cost against its key's caps", () => {
     const store = openStore(join(dir, "gateway.sqlite"));
     store.recordCallStart(start("2030-01-15T11:00:00.000Z"));
     expect(store.usageRecords()).toEqual([
@@ -258,6 +258,13 @@ describe("calls in flight on record", () => {
     expect(
       store.keySpend(1, Date.parse("2030-01-15T12:00:00.000Z"), 1000),
     ).toEqual({ lastDayMicroUsd: 1000, last30DaysMicroUsd: 1000 });
+    expect(store.usageMonths()).toEqual([
+      expect.objectContaining({
+        calls: 1,
+        callsWithUnknownUsage: 1,
+        failedCalls: 0,
+      }),
+    ]);
     store.close();
   });
 

@@ -275,6 +275,51 @@ function errorFields(error: unknown): LogFields {
 /** A key's calls in flight, and how many of them have no started record. */
 type KeyCalls = { readonly calls: number; readonly notRecorded: number };
 
+/** One call in flight, as its key counts it. */
+type CallInFlight = {
+  /** Its started record is written: the file reserves it from now on. */
+  recorded(): void;
+  /** It has ended, or was refused. */
+  leave(): void;
+};
+
+/**
+ * The calls in flight of each key: their count against the key's
+ * concurrency limit, and those not recorded yet, which only memory
+ * reserves against its safety caps (ADR 0024, ADR 0034).
+ */
+function createCallsInFlight() {
+  const byKey = new Map<number, KeyCalls>();
+  const change = (keyId: number, calls: number, notRecorded: number) => {
+    const held = byKey.get(keyId) ?? { calls: 0, notRecorded: 0 };
+    const changed = {
+      calls: held.calls + calls,
+      notRecorded: held.notRecorded + notRecorded,
+    };
+    if (changed.calls === 0) byKey.delete(keyId);
+    else byKey.set(keyId, changed);
+  };
+  return {
+    of(keyId: number): KeyCalls {
+      return byKey.get(keyId) ?? { calls: 0, notRecorded: 0 };
+    },
+    enter(keyId: number): CallInFlight {
+      change(keyId, 1, 1);
+      let recorded = false;
+      return {
+        recorded() {
+          if (recorded) return;
+          recorded = true;
+          change(keyId, 0, -1);
+        },
+        leave() {
+          change(keyId, -1, recorded ? 0 : -1);
+        },
+      };
+    },
+  };
+}
+
 /**
  * The gateway: checks the app key and the refs, relays the call to its
  * provider unchanged, streams the response back unchanged, and writes one
@@ -289,17 +334,8 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   if (interrupted > 0) {
     log({ level: "warn", msg: "calls interrupted", calls: interrupted });
   }
-  const callsInFlight = new Map<number, KeyCalls>();
+  const callsInFlight = createCallsInFlight();
   const bytesInFlight = createBytesInFlight(config.maxBytesInFlight);
-  const changeCalls = (keyId: number, calls: number, notRecorded: number) => {
-    const held = callsInFlight.get(keyId) ?? { calls: 0, notRecorded: 0 };
-    const changed = {
-      calls: held.calls + calls,
-      notRecorded: held.notRecorded + notRecorded,
-    };
-    if (changed.calls === 0) callsInFlight.delete(keyId);
-    else callsInFlight.set(keyId, changed);
-  };
 
   async function relay(
     request: Request,
@@ -370,10 +406,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       const now = liveBalanceOf(store, owner.app);
       return now.kind === "live" ? now.balance : live.balance;
     };
-    const inFlight = callsInFlight.get(owner.keyId) ?? {
-      calls: 0,
-      notRecorded: 0,
-    };
+    const inFlight = callsInFlight.of(owner.keyId);
     if (inFlight.calls >= config.maxConcurrentCallsPerKey) {
       return refused(
         "too_many_concurrent_calls",
@@ -407,12 +440,10 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     // bodies in memory at once; until it ends, the call counts against the
     // safety caps at the reserved cost. Its bytes count against the
     // gateway's cap until then too (ADR 0034).
-    changeCalls(owner.keyId, 1, 1);
+    const keyCall = callsInFlight.enter(owner.keyId);
     const callBytes = bytesInFlight.hold();
-    // Once its started record is written, the file reserves the call.
-    let startedId: number | null = null;
     const release = () => {
-      changeCalls(owner.keyId, -1, startedId === null ? -1 : 0);
+      keyCall.leave();
       callBytes.release();
     };
     const refusedInFlight = (type: PlainMeteredErrorType, message: string) => {
@@ -471,6 +502,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
 
     // A trace before anything reaches the provider: if the gateway stops
     // before the call ends, the record stays, as unknown usage (ADR 0034).
+    let startedId: number | null = null;
     try {
       startedId = store.recordCallStart({
         at: new Date().toISOString(),
@@ -483,7 +515,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         model: call.model ?? checked.model,
         priceListVersion: pricer.version,
       });
-      changeCalls(owner.keyId, 0, -1);
+      keyCall.recorded();
     } catch (error) {
       log({
         level: "error",
@@ -691,7 +723,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     };
     let written = true;
     try {
-      store.recordUsage(record, ended.startedId ?? undefined);
+      store.recordUsage(record, ended.startedId);
     } catch (error) {
       written = false;
       log({

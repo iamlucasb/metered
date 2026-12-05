@@ -226,7 +226,7 @@ export type Store = {
    * record, under a new id: the live balance counts it once it ends, as if
    * no started record had been written.
    */
-  recordUsage(record: UsageRecord, startedId?: number): void;
+  recordUsage(record: UsageRecord, startedId?: number | null): void;
   /**
    * Ends the calls a stopped gateway left started, as interrupted, each
    * under a new id so the live balance counts it at its key's reserved
@@ -454,11 +454,14 @@ type ReportRow = {
   refunded: number;
 };
 
-/** The totals every usage view shows; a failed call is not a completed 2xx or 3xx. */
+/**
+ * The totals every usage view shows; a failed call is not a completed 2xx
+ * or 3xx, and a call still in flight (started) has not failed yet.
+ */
 const CALL_TOTALS = `COUNT(*) AS calls,
   SUM(cost_micro_usd IS NULL AND usage_unknown = 0) AS calls_without_price,
   SUM(usage_unknown) AS calls_with_unknown_usage,
-  SUM(outcome <> 'completed' OR status >= 400) AS failed_calls,
+  SUM(outcome NOT IN ('completed', 'started') OR status >= 400) AS failed_calls,
   COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd`;
 
 type CallTotalsRow = {
@@ -1022,7 +1025,7 @@ export function openStore(path: string): Store {
       });
     },
     recordUsage(record, startedId) {
-      if (startedId === undefined) writeUsage(record);
+      if (startedId === undefined || startedId === null) writeUsage(record);
       else replaceStarted.immediate(record, startedId);
     },
     endInterruptedCalls() {
