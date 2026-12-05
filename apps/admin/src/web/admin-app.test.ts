@@ -1819,7 +1819,10 @@ describe("admin: clients", () => {
         ),
       );
     }
-    const css = await (await browser.request("/static/admin.css")).text();
+    // The stylesheet's address is versioned by its content (#41): read it from the page.
+    const cssPath = page.match(/href="(\/static\/admin\.[0-9a-f]+\.css)"/)?.[1];
+    expect(cssPath).toBeDefined();
+    const css = await (await browser.request(cssPath ?? "")).text();
     const anchored = css.slice(css.indexOf("@supports (anchor-name: --a)"));
     // A named anchor, not the invoker's implicit one that some Safari lack.
     const rule = (selector: string) =>
