@@ -1930,6 +1930,283 @@ describe("admin: clients", () => {
   });
 });
 
+describe("admin: a client's apps, keys and readiness", () => {
+  async function newClient(browser: Browser): Promise<string> {
+    await browser.page("/clients");
+    await browser.form("/clients", {
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+    });
+    await browser.page("/clients/1");
+    return "/clients/1";
+  }
+
+  it("sets a new client up from its page alone, its app's name typed once", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.setExchangeRate(800_000);
+    // Priced from « Paramètres ».
+    await browser.page(`${base}/settings`);
+    await browser.form(`${base}/settings`, settingsForm);
+    // « Ajouter une app »: created and attached in one step.
+    const apps = await browser.page(`${base}/apps`);
+    expect(apps).toContain('popovertarget="new-app"');
+    const added = await browser.form(`${base}/apps`, {
+      app: "sample-app-prod",
+    });
+    expect(added.headers.get("location")).toBe(`${base}/apps?ok=app-attached`);
+    expect(clients.get(1)?.apps).toEqual(["sample-app-prod"]);
+    // « Générer une clé d'app »: the app comes from the path, the key is shown once.
+    const page = await browser.page(`${base}/apps`);
+    expect(page).toContain(`action="${base}/apps/sample-app-prod/app-keys"`);
+    expect(page).toContain(
+      `action="${base}/apps/sample-app-prod/signing-keys"`,
+    );
+    const created = await browser.form(`${base}/apps/sample-app-prod/app-keys`);
+    const shown = await created.text();
+    const key = gateway.keys.at(-1);
+    expect(key).toMatchObject({ id: 2, app: "sample-app-prod" });
+    expect(shown).toContain(`mtr_${"k".repeat(42)}2`);
+    expect(shown).toContain(`href="${base}/apps"`);
+    // « Ajouter une clé de signature »: the public key only.
+    const publicKey = generateRequestSigningKeys().publicKey;
+    const signed = await browser.form(
+      `${base}/apps/sample-app-prod/signing-keys`,
+      { publicKey },
+    );
+    expect(signed.headers.get("location")).toBe(
+      `${base}/apps?ok=signing-key-added`,
+    );
+    expect(gateway.signingKeys).toMatchObject([
+      { id: 1, app: "sample-app-prod", publicKey, revokedAt: null },
+    ]);
+    // Credited from « Facturation ».
+    await browser.page(`${base}/billing`);
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "100",
+    });
+    await clientStates.sync();
+    const overview = await browser.page(base);
+    expect(overview).toContain("Prêt : rien ne manque.");
+    expect(overview).toContain("À jour sur la passerelle (version 1)");
+    expect(overview).toContain('<span class="badge badge-ok">actif</span>');
+    expect(
+      auditLog
+        .entries({ limit: 20 })
+        .map((entry) => [entry.action, entry.details["app"] ?? null]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["client.app_attached", "sample-app-prod"],
+        ["app_key.created", "sample-app-prod"],
+        ["app_signing_key.added", "sample-app-prod"],
+      ]),
+    );
+    // No folded form on any tab of the client.
+    for (const tab of ["", "/apps", "/settings", "/billing"]) {
+      const content = (await browser.page(`${base}${tab}`)).split(
+        '<main class="content">',
+      )[1];
+      expect(content, tab).not.toMatch(/<details(?! class="chart-data")/);
+    }
+  });
+
+  it("says what a new client lacks, each item linked to where to fix it", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    const page = await browser.page(base);
+    expect(page).toContain("Ce qui manque");
+    expect(page).toContain('<a href="/settings">Fixer le taux</a>');
+    expect(page).toContain(`<a href="${base}/settings">Fixer le tarif</a>`);
+    expect(page).toContain(`<a href="${base}/apps">Régler les apps</a>`);
+    expect(page).toContain("Aucun état envoyé à la passerelle");
+    // An app with an app key but no signing key is not enough.
+    readyClient(1);
+    gateway.signingKeys.length = 0;
+    await clientStates.sync();
+    const half = await browser.page(base);
+    expect(half).toContain(`<a href="${base}/apps">Régler les apps</a>`);
+    expect(half).not.toContain("Fixer le tarif");
+    expect(await browser.page(`${base}/apps`)).toContain(
+      "sans clé de signature",
+    );
+    // Under the blocking threshold, the gateway refuses its calls.
+    ledger.adjust(1, {
+      hundredths: -100,
+      note: "Spent",
+      idempotencyKey: "form-0001",
+    });
+    expect(await browser.page(base)).toContain(
+      "Solde sous le seuil de blocage",
+    );
+  });
+
+  it("revokes the keys of the client's apps only, after a passkey check, journaled", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    readyClient(1);
+    clients.create({
+      name: "Autre Exemple",
+      billingEmail: "billing@other.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
+      active: true,
+    });
+    clients.attachApp(2, "sample-app-prod");
+    gateway.keys.push({
+      ...(gateway.keys[0] as AppKeyListing),
+      id: 2,
+      app: "sample-app-prod",
+    });
+    await browser.page(`${base}/apps`);
+    // A key of another client's app is not this client's to revoke.
+    const other = await browser.form(`${base}/app-keys/2/revoke`);
+    expect(other.headers.get("location")).toBe(
+      `${base}/apps?error=key-missing`,
+    );
+    expect(gateway.keys[1]?.revokedAt).toBeNull();
+    // Nor is an app of another client keyed from this one.
+    const foreign = await browser.form(`${base}/apps/sample-app-prod/app-keys`);
+    expect(foreign.headers.get("location")).toBe(
+      `${base}/apps?error=invalid-app`,
+    );
+    expect(gateway.keys).toHaveLength(2);
+    now += 16 * MINUTE;
+    const stale = await browser.form(`${base}/app-keys/1/revoke`);
+    expect(stale.headers.get("location")).toBe(
+      "/reauth?next=%2Fclients%2F1%2Fapps",
+    );
+    now -= 16 * MINUTE;
+    const revoked = await browser.form(`${base}/app-keys/1/revoke`);
+    expect(revoked.headers.get("location")).toBe(
+      `${base}/apps?ok=app-key-revoked`,
+    );
+    expect(gateway.keys[0]?.revokedAt).not.toBeNull();
+    const unsigned = await browser.form(`${base}/signing-keys/1/revoke`);
+    expect(unsigned.headers.get("location")).toBe(
+      `${base}/apps?ok=signing-key-revoked`,
+    );
+    expect(gateway.signingKeys[0]?.revokedAt).not.toBeNull();
+    expect(auditLog.entries({ limit: 2 }).map((entry) => entry.action)).toEqual(
+      ["app_signing_key.revoked", "app_key.revoked"],
+    );
+  });
+
+  it("refuses an app attached to another client, a bad name, or a key the gateway does not take", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.create({
+      name: "Autre Exemple",
+      billingEmail: "billing@other.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
+      active: true,
+    });
+    clients.attachApp(2, "sample-app-prod");
+    await browser.page(`${base}/apps`);
+    expect(
+      (
+        await browser.form(`${base}/apps`, { app: "sample-app-prod" })
+      ).headers.get("location"),
+    ).toBe(`${base}/apps?error=app-taken`);
+    expect(
+      (await browser.form(`${base}/apps`, { app: "Some App!" })).headers.get(
+        "location",
+      ),
+    ).toBe(`${base}/apps?error=invalid-app`);
+    await browser.form(`${base}/apps`, { app: "sample-app-preprod" });
+    const refused = await browser.form(
+      `${base}/apps/sample-app-preprod/signing-keys`,
+      { publicKey: "not-a-key" },
+    );
+    expect(refused.headers.get("location")).toBe(
+      `${base}/apps?error=invalid-signing-key`,
+    );
+    expect(gateway.signingKeys).toEqual([]);
+  });
+
+  it("offers the apps with a key and no client when adding one", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    const page = await browser.page(`${base}/apps`);
+    expect(page).toContain('<option value="sample-app-preprod">');
+  });
+
+  it("sends back to the client's apps after setting a key's limits", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    await browser.page("/keys/1/limits");
+    const saved = await browser.form("/keys/1/limits", {
+      safetyCapPerDay: "20",
+      safetyCapPer30Days: "200",
+      reservedCostPerCall: "1",
+      operationsMode: "all",
+      models: "",
+    });
+    expect(saved.headers.get("location")).toBe(`${base}/apps?ok=limits-set`);
+  });
+
+  it("says when the gateway cannot be read, and lists no key", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    gateway.failWith = 503;
+    const page = await browser.page(`${base}/apps`);
+    expect(page).toContain("La passerelle n&#39;a pas pu être lue");
+    expect(await browser.page(base)).toContain(
+      "Passerelle illisible : les clés des apps sont inconnues.",
+    );
+    expect(await browser.page("/clients")).toContain(
+      "La passerelle n&#39;a pas pu être lue",
+    );
+  });
+});
+
+describe("admin: apps overview", () => {
+  it("lists every app with its client, active keys, last call and readiness", async () => {
+    const browser = await signedInBrowser();
+    clients.create({
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
+      active: true,
+    });
+    readyClient(1);
+    gateway.keys.push({
+      ...(gateway.keys[0] as AppKeyListing),
+      id: 2,
+      app: "sample-app-loose",
+    });
+    const page = await browser.page("/keys");
+    const row = (app: string) =>
+      page.slice(page.indexOf(`<code>${app}</code>`)).split("</tr>")[0] ?? "";
+    expect(row("sample-app-preprod")).toContain(
+      '<a href="/clients/1/apps">Atelier Exemple</a>',
+    );
+    expect(row("sample-app-preprod")).toContain("03/01/2030");
+    expect(row("sample-app-preprod")).toContain(
+      '<span class="badge badge-ok">prête</span>',
+    );
+    expect(row("sample-app-loose")).toContain("non rattachée");
+    expect(row("sample-app-loose")).toContain("pas prête");
+    // An app with calls this month whose last copy is not listed.
+    clients.attachApp(1, "sample-app-prod");
+    const again = await browser.page("/keys");
+    expect(
+      again
+        .slice(again.indexOf("<code>sample-app-prod</code>"))
+        .split("</tr>")[0],
+    ).toContain("ce mois-ci");
+  });
+});
+
 describe("admin: settings", () => {
   it("sets a new USD to EUR rate and keeps the history", async () => {
     const browser = await signedInBrowser();
