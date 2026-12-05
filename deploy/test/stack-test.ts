@@ -1019,6 +1019,13 @@ async function operatorConfiguration(
   );
   r = await admin.post("/keys", { app: UI_APP });
   const uiKey = /(mtr_[A-Za-z0-9_-]{43})/.exec(r.text)?.[1] ?? "";
+  // The key shown once names its number: the one to revoke below. The
+  // apps overview above the keys lists the app too, so the page's first
+  // revoke form after the app's name may be another app's key.
+  const uiKeyId = must(
+    new RegExp(`Clé n° (\\d+) de ${UI_APP}`).exec(r.text)?.[1],
+    "the new key's number",
+  );
   check("« Clés d'app » makes a key and shows it once", uiKey !== "");
   const uiCall = () =>
     probeOne(CONTAINERS.client, aiCall(PATHS.ocr, ocrBody(), uiKey)).status;
@@ -1027,10 +1034,11 @@ async function operatorConfiguration(
     "the new key passes the gateway, its app refused for want of a client",
     [403, 503].includes(uiCall()),
   );
-  const keysPage = (await admin.get("/keys")).text;
-  const uiKeyId = must(
-    new RegExp(`${UI_APP}[\\s\\S]*?/keys/(\\d+)/revoke`).exec(keysPage)?.[1],
-    "the new key in « Clés d'app »",
+  check(
+    "the new key in « Clés d'app », with its revoke form",
+    new RegExp(
+      `id="key-${uiKeyId}"(?:(?!</tr>)[\\s\\S])*?<code>${UI_APP}</code>(?:(?!</tr>)[\\s\\S])*?/keys/${uiKeyId}/revoke`,
+    ).test((await admin.get("/keys")).text),
   );
   r = await admin.post(`/keys/${uiKeyId}/revoke`);
   check(
@@ -1039,17 +1047,34 @@ async function operatorConfiguration(
     r.path,
   );
   check("a revoked key: 401 at once", uiCall() === 401);
+  // « Nouveau client » sets the tariff with the client: no separate form.
   r = await admin.post("/clients", {
     name: "Client fictif",
     billingEmail: "billing@client.example",
     lowBalanceThreshold: "100",
     blockingThreshold: "0",
-    notes: "",
+    costMultiple: "2.5",
+    creditPrice: "0.5",
   });
   const clientId = Number(
     must(/^\/clients\/(\d+)\?ok=client-created/.exec(r.path)?.[1], "a client"),
   );
   check("client created", clientId > 0);
+  const tariff = await admin.browser.evaluate<{
+    costMultiple: string;
+    creditPrice: string;
+  }>(`(async () => {
+    const html = await (await fetch("/clients/${clientId}/settings")).text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const value = (name) => doc.querySelector(\`[name="\${name}"]\`)?.value ?? "";
+    return { costMultiple: value("costMultiple"), creditPrice: value("creditPrice") };
+  })()`);
+  check(
+    "client's price set, in « Paramètres »",
+    tariff.costMultiple.replace(",", ".").startsWith("2.5") &&
+      tariff.creditPrice.replace(",", ".").startsWith("0.5"),
+    tariff,
+  );
   r = await admin.post(`/clients/${clientId}/apps`, { app: APP });
   check(
     "app attached to the client",
@@ -1063,11 +1088,32 @@ async function operatorConfiguration(
     r.path.includes("ok=app-attached"),
     r.path,
   );
-  r = await admin.post(`/clients/${clientId}/prices`, {
-    costMultiple: "2.5",
-    creditPrice: "0.5",
-  });
-  check("client's price set", r.path.includes("ok=price-set"), r.path);
+  // The client's « Apps » tab makes a key for one of its apps, shows it
+  // once, and revokes it.
+  r = await admin.post(`/clients/${clientId}/apps/${APP}/app-keys`);
+  const tabKey = /(mtr_[A-Za-z0-9_-]{43})/.exec(r.text)?.[1] ?? "";
+  const tabKeyId = /Clé n° (\d+) de /.exec(r.text)?.[1] ?? "";
+  check(
+    "the client's « Apps » tab makes a key and shows it once",
+    r.path === `/clients/${clientId}/apps?ok=app-key-created` &&
+      tabKey !== "" &&
+      tabKeyId !== "" &&
+      !(await admin.get(`/clients/${clientId}/apps`)).text.includes(tabKey),
+    r.path,
+  );
+  // A route the gateway does not relay: the key is checked first, and
+  // nothing reaches a provider or the usage records.
+  const tabCall = () =>
+    probeOne(CONTAINERS.client, aiCall("/openai/chat/completions", {}, tabKey))
+      .status;
+  check("the tab's key passes the gateway", tabCall() === 404);
+  r = await admin.post(`/clients/${clientId}/app-keys/${tabKeyId}/revoke`);
+  check(
+    "revoked in the client's « Apps » tab",
+    r.path === `/clients/${clientId}/apps?ok=app-key-revoked`,
+    r.path,
+  );
+  check("the tab's revoked key: 401 at once", tabCall() === 401);
   r = await admin.post(`/clients/${clientId}/invoices`, {
     number: "F-STACK-0001",
     issuedOn: daysAgo(40),
@@ -1823,18 +1869,18 @@ async function corrections(
     reminderMail,
   );
   const reminders = await j.admin.texts(
-    `/clients/${j.clientId}`,
+    `/clients/${j.clientId}/billing`,
     ".panel tbody tr",
   );
   check(
-    "the client's page lists the reminder and when it was sent",
+    "the client's « Facturation » tab lists the reminder and when it was sent",
     reminders.some((t) => t.includes("F-STACK-0001") && /\d{2}:\d{2}/.test(t)),
     reminders,
   );
   const invoiceId = await j.admin.browser.evaluate<
     string | null
   >(`(async () => {
-    const html = await (await fetch("/clients/${j.clientId}")).text();
+    const html = await (await fetch("/clients/${j.clientId}/billing")).text();
     return /\\/invoices\\/(\\d+)\\/paid/.exec(html)?.[1] ?? null;
   })()`);
   const paid = await j.admin.post(
@@ -1899,19 +1945,25 @@ async function liveBalanceAlerts(j: Omit<Journey, "copies">) {
   step("Balance alerts on the live balance: threshold reached, restored");
   const live = (await settledBalance(j)).balanceHundredths ?? 0;
   // One hundredth under the live balance: one call takes it past.
+  // « Paramètres » sends the whole form: the tariff as it stands, and an
+  // alert threshold kept above the blocking one.
   const setThreshold = (hundredths: number) =>
-    j.admin.post(`/clients/${j.clientId}`, {
+    j.admin.post(`/clients/${j.clientId}/settings`, {
       name: "Client fictif",
       billingEmail: "billing@client.example",
-      lowBalanceThreshold: "100",
+      lowBalanceThreshold: (Math.max(10_000, hundredths + 100) / 100).toFixed(
+        2,
+      ),
       blockingThreshold: (hundredths / 100).toFixed(2),
+      costMultiple: "2.5",
+      creditPrice: "0.5",
       notes: "",
       active: "yes",
     });
   const raised = await setThreshold(live - 1);
   check(
     "a blocking threshold just under the live balance",
-    raised.path.includes("ok=client-updated"),
+    raised.path.includes("ok=settings-saved"),
     raised.path,
   );
   await eventually(
@@ -1949,7 +2001,7 @@ async function liveBalanceAlerts(j: Omit<Journey, "copies">) {
   const lowered = await setThreshold(0);
   check(
     "the blocking threshold back to 0",
-    lowered.path.includes("ok=client-updated"),
+    lowered.path.includes("ok=settings-saved"),
     lowered.path,
   );
   check(
@@ -2498,7 +2550,9 @@ async function backupAndRestore(j: Omit<Journey, "copies">) {
   ).stdout;
   check(
     "restore.sh checks the gateway backup (keys, usage, reports)",
-    /app keys: 3/.test(restored) && /consumption reports: \d+/.test(restored),
+    // Two from the command line, one from « Clés d'app », one from the
+    // client's « Apps » tab; revoked keys stay listed.
+    /app keys: 4/.test(restored) && /consumption reports: \d+/.test(restored),
     restored,
   );
   check(
