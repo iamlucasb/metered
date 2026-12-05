@@ -2148,8 +2148,32 @@ form.stack .pair {
 }
 
 /* Where the browser can, the help and the menu open under their button
-   rather than in the middle of the screen. */
-@supports (position-area: bottom) {
+   rather than in the middle of the screen. The button, right before its
+   panel, is named as the anchor while the panel is open: some Safari do
+   not tie a popover to its button implicitly, and without an anchor the
+   panel would sit in the top-left corner. At most one menu and one help
+   are open at once (a help may open in a dialog the menu opened), so one
+   name for each kind serves them all. Elsewhere the panel stays centred. */
+@supports (anchor-name: --a) and (position-area: bottom) {
+  button:has(+ .menu:popover-open) {
+    anchor-name: --menu-button;
+  }
+
+  button:has(+ .help-tip:popover-open) {
+    anchor-name: --help-button;
+  }
+
+  .menu {
+    position-anchor: --menu-button;
+  }
+
+  /* Never squeezed against the window's edge: it opens towards the left
+     of its button instead. */
+  .help-tip {
+    position-anchor: --help-button;
+    min-width: min(240px, calc(100vw - 40px));
+  }
+
   .help-tip,
   .menu {
     margin: 4px 0;
