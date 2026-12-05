@@ -1,5 +1,4 @@
 /** @jsxImportSource hono/jsx */
-import { readFileSync } from "node:fs";
 import {
   appNameSchema,
   monthSchema,
@@ -40,6 +39,7 @@ import {
   readGatewayKeys,
 } from "./billing-routes";
 import { addClientAppRoutes } from "./client-app-routes";
+import { compressAnswers } from "./compression";
 import { dayIn, monthOf, monthsUpTo } from "./format";
 import { createKeyFlash } from "./key-flash";
 import {
@@ -64,6 +64,7 @@ import {
 import { paletteItems } from "./palette";
 import { addPriceRoutes } from "./price-routes";
 import { createRateLimiter } from "./rate-limit";
+import { staticAsset } from "./static-assets";
 import { type AppClient, OverviewView, UsageView } from "./usage-views";
 
 export type AdminAppDependencies = {
@@ -92,17 +93,6 @@ export type AdminLogLine = {
   readonly msg: "gateway unavailable" | "request failed";
   readonly reason: string;
 };
-
-const STATIC = {
-  "admin.css": {
-    body: readFileSync(new URL("./static/admin.css", import.meta.url)),
-    type: "text/css; charset=utf-8",
-  },
-  "admin.js": {
-    body: readFileSync(new URL("./static/admin.js", import.meta.url)),
-    type: "text/javascript; charset=utf-8",
-  },
-} as const;
 
 /**
  * Scripts and styles from this origin only, no inline code but the theme
@@ -264,14 +254,12 @@ export function createAdminApp(
     }),
   );
 
+  app.use(compressAnswers);
+
   app.get("/healthz", (c) => c.text("ok"));
   app.get("/static/:name", (c) => {
-    const asset = STATIC[c.req.param("name") as keyof typeof STATIC];
-    if (asset === undefined) return c.notFound();
-    return c.body(asset.body, 200, {
-      "content-type": asset.type,
-      "cache-control": "no-cache",
-    });
+    const asset = staticAsset(c.req.path, c.req.header("accept-encoding"));
+    return asset ?? c.notFound();
   });
 
   // Every change comes from the admin's own pages.
@@ -996,7 +984,8 @@ export function createAdminApp(
   addPriceRoutes(app, { prices: dependencies.prices, gateway }, routeTools);
 
   app.notFound((c) => {
-    const session = c.get("session");
+    // Unset on the paths answered before the session is read: /static/.
+    const session = c.get("session") ?? null;
     const content = <p>Cette page n'existe pas.</p>;
     return c.html(
       document(

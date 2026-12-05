@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
   type AppKeyListing,
   DEFAULT_APP_KEY_LIMITS,
@@ -238,6 +239,17 @@ class Browser {
   }
 }
 
+/** The stylesheet and the script a page links, by their paths. */
+function assetsOf(page: string): { css: string; js: string } {
+  return {
+    css: page.match(/<link rel="stylesheet" href="([^"]+)"/)?.[1] ?? "",
+    js: page.match(/<script src="([^"]+)"/)?.[1] ?? "",
+  };
+}
+
+const staticFile = (name: string) =>
+  readFileSync(new URL(`./static/${name}`, import.meta.url));
+
 async function setUp(browser: Browser): Promise<string[]> {
   const token = auth.issueSetupToken();
   const start = (await (
@@ -288,9 +300,9 @@ describe("admin: security of every response", () => {
       // Two script elements: the theme line, inline, and admin.js.
       const scripts = page.toLowerCase().split("<script").slice(1);
       expect(scripts).toHaveLength(2);
-      expect(
-        scripts[1]?.startsWith(' src="/static/admin.js" defer=""></script>'),
-      ).toBe(true);
+      expect(scripts[1]).toMatch(
+        /^ src="\/static\/admin\.[0-9a-f]{16}\.js" defer=""><\/script>/,
+      );
       const theme = scripts[0] ?? "";
       expect(theme.startsWith(">")).toBe(true);
       const hash = createHash("sha256")
@@ -313,7 +325,7 @@ describe("admin: security of every response", () => {
       /<button type="button" class="menu-toggle" aria-expanded="false" aria-controls="side-menu" data-menu-toggle="true">Menu<\/button>/,
     );
     expect(page).toContain('<div class="side-menu" id="side-menu">');
-    const css = await (await browser.request("/static/admin.css")).text();
+    const css = await (await browser.request(assetsOf(page).css)).text();
     expect(css).toMatch(/@media \(max-width: 720px\)/);
   });
 
@@ -437,6 +449,94 @@ describe("admin: security of every response", () => {
   });
 });
 
+describe("admin: pages over a slow network", () => {
+  it("links its stylesheet and script under versioned names, kept for a year by the browser", async () => {
+    const page = await new Browser().page("/setup");
+    const assets = assetsOf(page);
+    expect(assets.css).toMatch(/^\/static\/admin\.[0-9a-f]{16}\.css$/);
+    expect(assets.js).toMatch(/^\/static\/admin\.[0-9a-f]{16}\.js$/);
+    for (const [path, file, type] of [
+      [assets.css, "admin.css", "text/css; charset=utf-8"],
+      [assets.js, "admin.js", "text/javascript; charset=utf-8"],
+    ] as const) {
+      const response = await new Browser().request(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe(type);
+      expect(response.headers.get("cache-control")).toBe(
+        "public, max-age=31536000, immutable",
+      );
+      expect(response.headers.get("content-security-policy")).toContain(
+        "default-src 'none'",
+      );
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(
+        staticFile(file),
+      );
+    }
+    // Every page links the same versions.
+    const browser = await signedInBrowser();
+    expect(assetsOf(await browser.page("/usage"))).toEqual(assets);
+  });
+
+  it("serves no asset under another name than its current version", async () => {
+    for (const path of [
+      "/static/admin.css",
+      "/static/admin.js",
+      "/static/admin.0123456789abcdef.css",
+      "/static/other.0123456789abcdef.js",
+    ]) {
+      expect((await new Browser().request(path)).status).toBe(404);
+    }
+  });
+
+  it("compresses assets and pages with brotli or gzip, as the browser accepts, never a tiny answer", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/");
+    const { css } = assetsOf(page);
+    for (const path of [css, "/"]) {
+      const plain = Buffer.from(
+        await (await browser.request(path)).arrayBuffer(),
+      );
+      const brotli = await browser.request(path, {
+        headers: { "accept-encoding": "gzip, deflate, br, zstd" },
+      });
+      expect(brotli.headers.get("content-encoding")).toBe("br");
+      expect(brotli.headers.get("vary")).toContain("accept-encoding");
+      expect(brotli.headers.get("content-security-policy")).toContain(
+        "default-src 'none'",
+      );
+      const brotliBody = Buffer.from(await brotli.arrayBuffer());
+      expect(brotliBody.length).toBeLessThan(plain.length / 3);
+      const unpacked = brotliDecompressSync(brotliBody).toString();
+      // A page masks its CSRF token anew each time: the rest is the same.
+      const unmasked = (text: string) =>
+        text.replace(
+          /(name="csrf(?:-token)?" (?:content|value)=")[^"]+/g,
+          "$1",
+        );
+      expect(unmasked(unpacked)).toBe(unmasked(plain.toString()));
+      for (const accepted of ["gzip", "br;q=0, gzip;q=0.8"]) {
+        const gzip = await browser.request(path, {
+          headers: { "accept-encoding": accepted },
+        });
+        expect(gzip.headers.get("content-encoding")).toBe("gzip");
+        expect(unmasked(gunzipSync(await gzip.arrayBuffer()).toString())).toBe(
+          unmasked(plain.toString()),
+        );
+      }
+      const identity = await browser.request(path, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(identity.headers.get("content-encoding")).toBeNull();
+    }
+    const health = await browser.request("/healthz", {
+      headers: { "accept-encoding": "br, gzip" },
+    });
+    expect(health.headers.get("content-encoding")).toBeNull();
+    expect(await health.text()).toBe("ok");
+  });
+});
+
 describe("admin: limits", () => {
   it("counts the sign-in requests per private network user when the network names one", async () => {
     await signedInBrowser();
@@ -479,7 +579,7 @@ describe("admin: signing in", () => {
     expect(page).toContain("runbook");
     expect(page).toContain("bun run dev");
     expect(page).not.toContain("docker exec");
-    const css = await (await new Browser().request("/static/admin.css")).text();
+    const css = await (await new Browser().request(assetsOf(page).css)).text();
     // Whatever display a class gives it, an element the page hides stays hidden.
     expect(css).toMatch(
       /\[hidden\]\s*\{(\s*\/\*[^*]*\*\/)?\s*display:\s*none\s*!important;?\s*\}/,
