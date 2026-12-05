@@ -254,6 +254,10 @@ export type Ledger = {
   monthTotals(month: string): ClientMonthTotal[];
 };
 
+/** A client's balance: exported for the test of its query plan. */
+export const BALANCE_SQL =
+  "SELECT COALESCE(SUM(hundredths), 0) AS balance FROM ledger_movements WHERE client_id = ?";
+
 type MovementRow = {
   id: number;
   client_id: number;
@@ -415,9 +419,7 @@ export function createLedger(dependencies: {
   migrateBilling(db);
   const isoNow = () => new Date(now()).toISOString();
 
-  const balanceOf = db.query<{ balance: number }, [number]>(
-    "SELECT COALESCE(SUM(hundredths), 0) AS balance FROM ledger_movements WHERE client_id = ?",
-  );
+  const balanceOf = db.query<{ balance: number }, [number]>(BALANCE_SQL);
   const balance = (clientId: number) => balanceOf.get(clientId)?.balance ?? 0;
   const keyTaken = db.query<{ id: number }, [string]>(
     "SELECT id FROM ledger_movements WHERE idempotency_key = ?",

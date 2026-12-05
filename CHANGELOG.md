@@ -32,6 +32,38 @@ contracts: read the upgrade notes of each version
 - `bun run dev` runs a fake Vertex AI too, so `/genai/…` and `/eu/genai/…`
   relay locally.
 
+## [0.3.4] - 2026-12-05
+
+Passkey ceremonies start before the click, so Safari accepts them on slow
+links (#48). Upgrading from 0.3.3: nothing to do.
+
+## [0.3.3] - 2026-12-05
+
+A faster admin (versioned, cached and compressed assets, compressed pages,
+indexed reads) and menus and help bubbles placed under their button in
+every browser. Upgrading from 0.3.2: nothing to do.
+
+Faster admin pages over a slow link (#41). Upgrading: nothing to do; the
+admin adds an index to its file at start.
+
+### Admin
+
+- The stylesheet and the script are served under names that change with
+  their content and kept a year by the browser: a page is one request once
+  they are held, instead of three. Pages, assets and the palette's answers
+  are compressed (brotli or gzip).
+- The CSRF token a page holds is masked anew in every page (compressed
+  pages, BREACH).
+- The sidebar's balances are summed from an index; `/favicon.ico` is
+  answered without rendering a page.
+- The runbook says how to tell the admin's time from the network's
+  ("Slow pages").
+
+### Gateway
+
+- A month's usage (the admin's overview, usage and apps pages) is read
+  through the time index instead of scanning every usage record.
+
 ## [0.3.2] - 2026-12-05
 
 Less text on every admin screen and visual fixes from an audit of every
@@ -219,7 +251,9 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/iamlucasb/metered/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/iamlucasb/metered/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/iamlucasb/metered/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/iamlucasb/metered/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/iamlucasb/metered/compare/v0.2.0...v0.3.0

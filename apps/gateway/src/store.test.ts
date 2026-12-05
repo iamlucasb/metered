@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { DEFAULT_APP_KEY_LIMITS } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NO_USAGE } from "./pricing";
-import { CLIENT_SPEND_SQL, CLIENT_STATE_OF_APP_SQL, openStore } from "./store";
+import {
+  CLIENT_SPEND_SQL,
+  CLIENT_STATE_OF_APP_SQL,
+  MONTH_SQL,
+  openStore,
+} from "./store";
 
 let dir: string;
 
@@ -355,6 +360,70 @@ describe("the live balance's queries", () => {
     const state = plan(CLIENT_STATE_OF_APP_SQL, "sample-app");
     for (const detail of [...spend, ...state]) {
       expect(detail).not.toMatch(/^SCAN /);
+    }
+    db.close();
+  });
+});
+
+describe("a month's usage", () => {
+  it("counts the calls of the month only, from its first millisecond to its last, December included", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    for (const at of [
+      "2029-12-31T23:59:59.999Z",
+      "2030-01-01T00:00:00.000Z",
+      "2030-01-31T23:59:59.999Z",
+      "2030-02-01T00:00:00.000Z",
+      "2030-12-31T23:59:59.999Z",
+      "2031-01-01T00:00:00.000Z",
+    ]) {
+      store.recordUsage({ ...call(at, 1, 1_000), copyRef: `copy-${at}` });
+    }
+    for (const [month, days] of [
+      ["2030-01", ["2030-01-01", "2030-01-31"]],
+      ["2030-12", ["2030-12-31"]],
+      ["2029-12", ["2029-12-31"]],
+    ] as const) {
+      expect(store.monthUsage(month).models[0]?.calls).toBe(days.length);
+      expect(store.monthUsage(month).priceListVersions).toEqual(["test-1"]);
+      expect(store.monthUsageByApp(month)[0]?.calls).toBe(days.length);
+      expect(store.usageDays(month).map((day) => day.day)).toEqual(days);
+      expect(store.copyUsage({ month, limit: 10 }).copies).toHaveLength(
+        days.length,
+      );
+    }
+    expect(store.monthUsage("2030-03").models).toEqual([]);
+    expect(store.usageDays("2030-03")).toEqual([]);
+    expect(store.copyUsage({ limit: 10 }).copies).toHaveLength(6);
+    expect(
+      store.copyUsage({ month: "2030-01", ref: "copy-2030-01-31", limit: 10 })
+        .copies,
+    ).toEqual([
+      expect.objectContaining({ copyRef: "copy-2030-01-31T23:59:59.999Z" }),
+    ]);
+    store.close();
+  });
+
+  // The admin's pages read a month at a time: with years of records, each
+  // read must search the month's records through the time index, not scan
+  // the table.
+  it("is read through the time index, scanning no table", () => {
+    const path = join(dir, "gateway.sqlite");
+    openStore(path).close();
+    const db = new Database(path, { strict: true });
+    for (const [name, sql] of Object.entries(MONTH_SQL)) {
+      const params = Math.max(
+        ...[...sql.matchAll(/\?(\d)/g)].map((match) => Number(match[1])),
+      );
+      const plan = db
+        .query<{ detail: string }, (string | number | null)[]>(
+          `EXPLAIN QUERY PLAN ${sql}`,
+        )
+        .all(...["2030-01", "2030-02", null, 10].slice(0, params))
+        .map((row) => row.detail);
+      expect(plan, name).toContain(
+        "SEARCH usage_records USING INDEX usage_records_by_time (at>? AND at<?)",
+      );
+      for (const detail of plan) expect(detail, name).not.toMatch(/^SCAN /);
     }
     db.close();
   });
