@@ -2045,3 +2045,27 @@ form.stack .pair {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+
+/* « Autre opération »: a short menu of buttons, opened without script. */
+.menu {
+  margin: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 18rem;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px var(--shadow);
+}
+
+.menu button.link {
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.menu button.link:hover {
+  background: var(--hover);
+}

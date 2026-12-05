@@ -1473,12 +1473,15 @@ describe("admin: clients", () => {
     });
     expect(await browser.page("/")).toContain("INV-2030-0001 à encaisser");
     const form = await browser.page(`${base}/billing`);
-    expect(form).toContain("Annuler la facture");
+    // One way to a credit note: the invoice's « Annuler » opens the same dialog.
+    expect(form).toContain('popovertarget="new-credit-note"');
+    expect(form).not.toContain("/invoices/1/cancel");
     now += 16 * MINUTE;
     await browser.page(base);
     expect(
       (
-        await browser.form(`${base}/invoices/1/cancel`, {
+        await browser.form(`${base}/credit-notes`, {
+          invoiceId: "1",
           number: "CN-2030-0001",
           issuedOn: "2030-01-11",
           amount: "50,00",
@@ -1489,7 +1492,8 @@ describe("admin: clients", () => {
     ).toBe("/reauth?next=%2Fclients%2F1%2Fbilling");
     now -= 16 * MINUTE;
     await browser.page(base);
-    const cancelled = await browser.form(`${base}/invoices/1/cancel`, {
+    const cancelled = await browser.form(`${base}/credit-notes`, {
+      invoiceId: "1",
       number: "CN-2030-0001",
       issuedOn: "2030-01-11",
       amount: "50,00",
@@ -1511,6 +1515,31 @@ describe("admin: clients", () => {
     expect(
       auditLog.entries().find((e) => e.action === "invoice.cancelled"),
     ).toMatchObject({ actor: "operator", details: { invoiceId: 1 } });
+  });
+
+  it("shows invoices first, the other panels only once they have rows, the other operations in one menu", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const content = (page: string) =>
+      page.split('<main class="content">')[1] ?? "";
+    const empty = content(await browser.page(`${base}/billing`));
+    expect(empty).toContain("<h2>Factures</h2>");
+    for (const title of ["Ajustements", "Avoirs", "Relances et alertes"]) {
+      expect(empty, title).not.toContain(`<h2>${title}</h2>`);
+    }
+    expect(empty).toContain('popovertarget="other-operation"');
+    expect(empty).toContain('popovertarget="adjust"');
+    expect(empty.match(/id="new-credit-note"/g)).toHaveLength(1);
+    ledger.adjust(1, {
+      hundredths: 1_000,
+      note: "Credits offered",
+      idempotencyKey: "form-0001",
+    });
+    const adjusted = content(await browser.page(`${base}/billing`));
+    expect(adjusted.indexOf("<h2>Factures</h2>")).toBeLessThan(
+      adjusted.indexOf("<h2>Ajustements</h2>"),
+    );
+    expect(adjusted).not.toContain("<h2>Avoirs</h2>");
   });
 
   it("refuses a credit note beyond what is left of the invoice it cancels", async () => {
@@ -1806,7 +1835,7 @@ describe("admin: clients", () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
     const dot = (page: string) =>
-      /class="side-client"[^]*?aria-label="([^"]+)"/.exec(page)?.[1];
+      /class="side-client"[\s\S]*?aria-label="([^"]+)"/.exec(page)?.[1];
     const badge = (page: string) =>
       /<td><span class="badge [^"]+">([^<]+)<\/span><\/td>/.exec(page)?.[1];
     const fresh = await browser.page("/clients");

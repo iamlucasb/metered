@@ -869,7 +869,7 @@ export function addBillingRoutes(
       : "ok=credit-note-recorded";
   }
 
-  /** An invoice id of a form or a path; 0, which none has, when it is not one. */
+  /** An invoice id of a form; 0, which none has, when it is not one. */
   const invoiceIdOf = (value: unknown) => {
     const id = Number(value);
     return Number.isSafeInteger(id) && id > 0 ? id : 0;
@@ -889,13 +889,6 @@ export function addBillingRoutes(
           : invoiceIdOf(invoiceId),
       );
     },
-  );
-
-  clientChange(
-    "/clients/:id/invoices/:invoiceId/cancel",
-    "billing",
-    (c, clientId, fields) =>
-      creditNote(c, clientId, fields, invoiceIdOf(c.req.param("invoiceId"))),
   );
 
   clientChange("/clients/:id/adjustments", "billing", (c, clientId, fields) => {

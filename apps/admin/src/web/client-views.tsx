@@ -306,27 +306,27 @@ function InvoiceState(props: {
   );
 }
 
-/** The actions on an invoice still due: mark it paid, or cancel it. */
+/**
+ * The actions on an invoice still due: mark it paid, or cancel it, by the
+ * one credit note dialog of the tab (ADR 0029).
+ */
 function InvoiceActions(props: {
   invoice: Invoice;
-  /** The invoice's path: `/paid` and `/cancel` follow it. */
+  /** The invoice's path: `/paid` follows it. */
   action: string;
   csrfToken: string;
   today: string;
 }) {
   const { invoice } = props;
   if (invoice.dueCents <= 0) return null;
-  const leftCredits =
-    invoice.creditsHundredths - invoice.cancelledCreditsHundredths;
   const paid = `paid-${invoice.id}`;
-  const cancel = `cancel-${invoice.id}`;
   return (
     <>
       <DialogButton dialog={paid} class="secondary small">
         Marquer payée
       </DialogButton>{" "}
-      <DialogButton dialog={cancel} class="secondary small">
-        Annuler la facture
+      <DialogButton dialog={CREDIT_NOTE_DIALOG} class="secondary small">
+        Annuler par un avoir
       </DialogButton>
       <Dialog id={paid} title={`Facture ${invoice.number} payée`}>
         <ActionForm
@@ -342,58 +342,12 @@ function InvoiceActions(props: {
           <button type="submit">Marquer payée</button>
         </ActionForm>
       </Dialog>
-      <Dialog id={cancel} title={`Annuler la facture ${invoice.number}`}>
-        <p class="hint">
-          Émettez d'abord l'avoir dans la plateforme de facturation, puis
-          enregistrez-le ici : la facture n'est plus due pour le montant annulé,
-          et les crédits indiqués sortent du solde. Un montant plus petit que ce
-          qui reste l'annule en partie.
-        </p>
-        <ActionForm
-          action={`${props.action}/cancel`}
-          csrfToken={props.csrfToken}
-          needsRecentCheck
-          confirm={`Annuler la facture ${invoice.number} par cet avoir ? Les crédits indiqués sortent du solde ; ce qui en est annulé n'est plus relancé.`}
-          class="stack"
-        >
-          <label>
-            N° d'avoir
-            <input name="number" required maxlength={64} />
-          </label>
-          <label>
-            Date
-            <input name="issuedOn" type="date" required value={props.today} />
-          </label>
-          <label>
-            Montant annulé (€)
-            <input
-              name="amount"
-              required
-              inputmode="decimal"
-              value={formatCents(invoice.dueCents).slice(0, -2)}
-            />
-          </label>
-          <label>
-            Crédits retirés
-            <input
-              name="credits"
-              required
-              inputmode="decimal"
-              value={formatCredits(leftCredits)}
-            />
-          </label>
-          <label>
-            Note (obligatoire)
-            <input name="note" required maxlength={500} />
-          </label>
-          <button type="submit" class="danger">
-            Annuler la facture
-          </button>
-        </ActionForm>
-      </Dialog>
     </>
   );
 }
+
+/** The one dialog that records a credit note, an invoice's or not. */
+const CREDIT_NOTE_DIALOG = "new-credit-note";
 
 /**
  * The gateway refuses the client's state (ADR 0031): why, and the way out.
@@ -1474,7 +1428,11 @@ export function ClientPriceHistoryView(props: {
   );
 }
 
-/** Invoices, adjustments, credit notes and reminders, each with its dialog. */
+/**
+ * Invoices first; adjustments, credit notes and reminders once they have
+ * rows; every action a button opening its dialog, the rare ones under
+ * « Autre opération ».
+ */
 export function ClientBillingView(props: {
   session: PageSession;
   client: ClientRecord;
@@ -1493,6 +1451,7 @@ export function ClientBillingView(props: {
   const { client, session } = props;
   const base = clientTabPath(client.id, "overview");
   const back = clientTabPath(client.id, "billing");
+  const open = props.invoices.filter((i) => !invoiceCancelled(i));
   return (
     <ClientPage
       session={session}
@@ -1507,14 +1466,31 @@ export function ClientBillingView(props: {
           back={back}
         />
       )}
+      <div class="toolbar">
+        <DialogButton dialog="new-invoice">
+          Enregistrer une facture
+        </DialogButton>
+        <DialogButton dialog="other-operation" class="secondary">
+          Autre opération
+        </DialogButton>
+        <div
+          id="other-operation"
+          popover="auto"
+          class="menu"
+          role="menu"
+          aria-label="Autre opération"
+        >
+          <DialogButton dialog="adjust" class="link">
+            Ajuster le solde (crédits offerts, correction)
+          </DialogButton>
+          <DialogButton dialog={CREDIT_NOTE_DIALOG} class="link">
+            Enregistrer un avoir (remboursement, facture annulée)
+          </DialogButton>
+        </div>
+      </div>
       <Panel
         title="Factures"
         id="invoices"
-        meta={
-          <DialogButton dialog="new-invoice" class="small">
-            Enregistrer une facture
-          </DialogButton>
-        }
         help={
           <>
             Les factures sont émises dans la plateforme de facturation
@@ -1574,62 +1550,9 @@ export function ClientBillingView(props: {
           </table>
         )}
       </Panel>
-      <Dialog id="new-invoice" title="Enregistrer une facture">
-        <ActionForm
-          action={`${base}/invoices`}
-          csrfToken={session.csrfToken}
-          needsRecentCheck
-          class="stack"
-        >
-          <label>
-            N° de facture
-            <input
-              name="number"
-              required
-              maxlength={64}
-              placeholder="F-2030-0001"
-            />
-          </label>
-          <label>
-            Date
-            <input name="issuedOn" type="date" required value={props.today} />
-          </label>
-          <label>
-            Montant (€)
-            <input
-              name="amount"
-              required
-              inputmode="decimal"
-              placeholder="100,00"
-            />
-          </label>
-          <label>
-            Crédits accordés
-            <input
-              name="credits"
-              required
-              inputmode="decimal"
-              placeholder="200"
-            />
-          </label>
-          <button type="submit">Enregistrer la facture</button>
-        </ActionForm>
-      </Dialog>
 
-      <Panel
-        title="Ajustements"
-        meta={
-          <DialogButton dialog="adjust" class="small">
-            Ajuster le solde
-          </DialogButton>
-        }
-      >
-        {props.adjustments.length === 0 ? (
-          <p class="empty">
-            Aucun ajustement : un ajustement ajoute ou retire des crédits sans
-            facture, par exemple des crédits offerts.
-          </p>
-        ) : (
+      {props.adjustments.length > 0 && (
+        <Panel title="Ajustements">
           <table>
             <thead>
               <tr>
@@ -1650,61 +1573,11 @@ export function ClientBillingView(props: {
               ))}
             </tbody>
           </table>
-        )}
-      </Panel>
-      <Dialog id="adjust" title="Ajuster le solde">
-        <ActionForm
-          action={`${base}/adjustments`}
-          csrfToken={session.csrfToken}
-          needsRecentCheck
-          class="stack"
-        >
-          <input
-            type="hidden"
-            name="idempotencyKey"
-            value={props.adjustmentKey}
-          />
-          <label>
-            Crédits (+ pour en offrir, − pour en retirer)
-            <input
-              name="credits"
-              required
-              inputmode="decimal"
-              placeholder="10"
-            />
-          </label>
-          <label>
-            Note (obligatoire)
-            <input
-              name="note"
-              required
-              maxlength={500}
-              placeholder="Crédits offerts"
-            />
-          </label>
-          <p class="hint">
-            Un solde qui passe sous le seuil d'alerte ou sous le seuil de
-            blocage envoie un mail au client, en copie à vous ; un solde négatif
-            est demandé en confirmation.
-          </p>
-          <button type="submit">Ajuster le solde</button>
-        </ActionForm>
-      </Dialog>
+        </Panel>
+      )}
 
-      <Panel
-        title="Avoirs"
-        meta={
-          <DialogButton dialog="new-credit-note" class="small">
-            Enregistrer un avoir
-          </DialogButton>
-        }
-      >
-        {props.creditNotes.length === 0 ? (
-          <p class="empty">
-            Aucun avoir : un avoir rembourse des crédits en argent ou annule une
-            facture, et ses crédits sortent du solde.
-          </p>
-        ) : (
+      {props.creditNotes.length > 0 && (
+        <Panel title="Avoirs">
           <table>
             <thead>
               <tr>
@@ -1737,63 +1610,11 @@ export function ClientBillingView(props: {
               ))}
             </tbody>
           </table>
-        )}
-      </Panel>
-      <Dialog id="new-credit-note" title="Enregistrer un avoir">
-        <p class="hint">
-          Un avoir émis dans la plateforme de facturation : des crédits
-          remboursés en argent (fin de contrat), ou une facture annulée en tout
-          ou en partie. Pour rendre le débit d'une copie, utilisez « Rembourser
-          » dans le registre.
-        </p>
-        <ActionForm
-          action={`${base}/credit-notes`}
-          csrfToken={session.csrfToken}
-          needsRecentCheck
-          class="stack"
-        >
-          <label>
-            N° d'avoir
-            <input name="number" required maxlength={64} />
-          </label>
-          <label>
-            Date
-            <input name="issuedOn" type="date" required value={props.today} />
-          </label>
-          <label>
-            Montant (€)
-            <input name="amount" required inputmode="decimal" />
-          </label>
-          <label>
-            Crédits retirés
-            <input name="credits" required inputmode="decimal" />
-          </label>
-          <label>
-            Facture annulée
-            <select name="invoiceId">
-              <option value="">aucune : crédits remboursés</option>
-              {props.invoices
-                .filter((i) => !invoiceCancelled(i))
-                .map((i) => (
-                  <option value={String(i.id)}>{i.number}</option>
-                ))}
-            </select>
-          </label>
-          <label>
-            Note (obligatoire)
-            <input name="note" required maxlength={500} />
-          </label>
-          <button type="submit">Enregistrer l'avoir</button>
-        </ActionForm>
-      </Dialog>
+        </Panel>
+      )}
 
-      <Panel title="Relances et alertes">
-        {props.reminders.length === 0 ? (
-          <p class="empty">
-            Aucune : les relances de factures impayées et les alertes de solde
-            partent d'elles-mêmes, par mail.
-          </p>
-        ) : (
+      {props.reminders.length > 0 && (
+        <Panel title="Relances et alertes">
           <table>
             <thead>
               <tr>
@@ -1836,8 +1657,140 @@ export function ClientBillingView(props: {
               ))}
             </tbody>
           </table>
-        )}
-      </Panel>
+        </Panel>
+      )}
+
+      <Dialog id="new-invoice" title="Enregistrer une facture">
+        <ActionForm
+          action={`${base}/invoices`}
+          csrfToken={session.csrfToken}
+          needsRecentCheck
+          class="stack"
+        >
+          <label>
+            N° de facture
+            <input
+              name="number"
+              required
+              maxlength={64}
+              placeholder="F-2030-0001"
+            />
+          </label>
+          <label>
+            Date
+            <input name="issuedOn" type="date" required value={props.today} />
+          </label>
+          <label>
+            Montant (€)
+            <input
+              name="amount"
+              required
+              inputmode="decimal"
+              placeholder="100,00"
+            />
+          </label>
+          <label>
+            Crédits accordés
+            <input
+              name="credits"
+              required
+              inputmode="decimal"
+              placeholder="200"
+            />
+          </label>
+          <button type="submit">Enregistrer la facture</button>
+        </ActionForm>
+      </Dialog>
+
+      <Dialog id="adjust" title="Ajuster le solde">
+        <ActionForm
+          action={`${base}/adjustments`}
+          csrfToken={session.csrfToken}
+          needsRecentCheck
+          class="stack"
+        >
+          <input
+            type="hidden"
+            name="idempotencyKey"
+            value={props.adjustmentKey}
+          />
+          <label>
+            Crédits (+ pour en offrir, − pour en retirer)
+            <input
+              name="credits"
+              required
+              inputmode="decimal"
+              placeholder="10"
+            />
+          </label>
+          <label>
+            Note (obligatoire)
+            <input
+              name="note"
+              required
+              maxlength={500}
+              placeholder="Crédits offerts"
+            />
+          </label>
+          <p class="hint">
+            Un solde qui passe sous le seuil d'alerte ou sous le seuil de
+            blocage envoie un mail au client, en copie à vous ; un solde négatif
+            est demandé en confirmation.
+          </p>
+          <button type="submit">Ajuster le solde</button>
+        </ActionForm>
+      </Dialog>
+
+      <Dialog id={CREDIT_NOTE_DIALOG} title="Enregistrer un avoir">
+        <p class="hint">
+          Émettez d'abord l'avoir dans la plateforme de facturation, puis
+          enregistrez-le ici : des crédits remboursés en argent (fin de
+          contrat), ou une facture annulée en tout ou en partie. Ses crédits
+          sortent du solde ; une facture annulée n'est plus due ni relancée.
+          Pour rendre le débit d'une copie : « Rembourser » dans le registre.
+        </p>
+        <ActionForm
+          action={`${base}/credit-notes`}
+          csrfToken={session.csrfToken}
+          needsRecentCheck
+          class="stack"
+        >
+          <label>
+            Facture annulée
+            <select name="invoiceId">
+              <option value="">aucune : crédits remboursés</option>
+              {open.map((i) => (
+                <option value={String(i.id)}>
+                  {i.number}
+                  {i.dueCents > 0 &&
+                    ` (reste ${formatCents(i.dueCents)}, ${formatCreditsOf(i.creditsHundredths - i.cancelledCreditsHundredths)})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            N° d'avoir
+            <input name="number" required maxlength={64} />
+          </label>
+          <label>
+            Date
+            <input name="issuedOn" type="date" required value={props.today} />
+          </label>
+          <label>
+            Montant (€)
+            <input name="amount" required inputmode="decimal" />
+          </label>
+          <label>
+            Crédits retirés
+            <input name="credits" required inputmode="decimal" />
+          </label>
+          <label>
+            Note (obligatoire)
+            <input name="note" required maxlength={500} />
+          </label>
+          <button type="submit">Enregistrer l'avoir</button>
+        </ActionForm>
+      </Dialog>
     </ClientPage>
   );
 }
