@@ -40,6 +40,7 @@ import {
 } from "./billing-routes";
 import { addClientAppRoutes } from "./client-app-routes";
 import { compressAnswers } from "./compression";
+import { isMaskedCsrfToken, maskCsrfToken } from "./csrf";
 import { dayIn, monthOf, monthsUpTo } from "./format";
 import { createKeyFlash } from "./key-flash";
 import {
@@ -209,7 +210,8 @@ export function createAdminApp(
   /** A page's session: the request's session and the gateway's keys. */
   function pageSession(c: Context<AdminEnv>, session: Session): PageSession {
     return {
-      csrfToken: session.csrfToken,
+      // Masked anew for each page (BREACH): see `csrf.ts`.
+      csrfToken: maskCsrfToken(session.csrfToken),
       recent: auth.isRecent(session),
       verifiedWith: session.verifiedWith,
       clients: sidebarClients(c.get("gatewayKeys") ?? null),
@@ -324,7 +326,7 @@ export function createAdminApp(
       const presented = wantsJson(c)
         ? c.req.header("x-csrf-token")
         : await formField(c, "csrf");
-      if (presented !== session.csrfToken) {
+      if (!isMaskedCsrfToken(presented, session.csrfToken)) {
         return c.text("Requête refusée.", 403);
       }
     }

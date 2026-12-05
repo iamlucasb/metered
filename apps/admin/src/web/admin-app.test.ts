@@ -427,6 +427,35 @@ describe("admin: security of every response", () => {
     expect(gateway.keys).toHaveLength(1);
   });
 
+  it("masks the CSRF token anew in every page, never shows it as the session holds it, and accepts each mask", async () => {
+    const browser = await signedInBrowser();
+    const held = auth.session(browser.cookie ?? "")?.csrfToken ?? "";
+    expect(held).not.toBe("");
+    const masks: string[] = [];
+    for (const path of ["/", "/usage", "/"]) {
+      const page = await browser.page(path);
+      expect(page).not.toContain(held);
+      // One mask per page: its forms post what its meta tag holds.
+      expect(page).toContain(`name="csrf" value="${browser.csrf}"`);
+      masks.push(browser.csrf ?? "");
+    }
+    expect(new Set(masks).size).toBe(3);
+    for (const csrf of masks) {
+      const accepted = await browser.request("/attention/acknowledge", {
+        form: { csrf },
+      });
+      expect(accepted.status).toBe(303);
+    }
+    const [first = ""] = masks;
+    const altered = `${first.slice(0, -2)}${first.endsWith("AA") ? "BB" : "AA"}`;
+    for (const csrf of [held, altered, `${first}A`, ""]) {
+      const refused = await browser.request("/attention/acknowledge", {
+        form: { csrf },
+      });
+      expect(refused.status).toBe(403);
+    }
+  });
+
   it("limits the sign-in requests per minute, and logs it once", async () => {
     await signedInBrowser();
     const browser = new Browser();
