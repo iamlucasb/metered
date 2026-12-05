@@ -1242,15 +1242,44 @@ describe("admin: price list from models.dev", () => {
   });
 });
 
+/** The settings form of a client, all fields. */
+const settingsForm = {
+  name: "Atelier Exemple",
+  billingEmail: "billing@client.example",
+  notes: "Fictitious client",
+  lowBalanceThreshold: "10",
+  blockingThreshold: "-5",
+  creditPrice: "0,5",
+  costMultiple: "2,5",
+  active: "yes",
+};
+
+/**
+ * Everything a client needs but its balance: a rate, a tariff, an app with
+ * an app key and a signing key on the gateway.
+ */
+function readyClient(clientId: number) {
+  clients.setExchangeRate(800_000);
+  clients.setPrice(clientId, {
+    costMultipleThousandths: 2_500,
+    creditPriceMicroEur: 500_000,
+  });
+  clients.attachApp(clientId, "sample-app-preprod");
+  gateway.signingKeys.push({
+    id: gateway.signingKeys.length + 1,
+    app: "sample-app-preprod",
+    publicKey: generateRequestSigningKeys().publicKey,
+    createdAt: "2030-01-01T09:00:00.000Z",
+    revokedAt: null,
+  });
+}
+
 describe("admin: clients", () => {
   async function withClient(browser: Browser): Promise<string> {
     await browser.page("/clients");
     const created = await browser.form("/clients", {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
-      lowBalanceThreshold: "10",
-      blockingThreshold: "0",
-      notes: "",
     });
     expect(created.status).toBe(303);
     const location = created.headers.get("location") ?? "";
@@ -1264,7 +1293,10 @@ describe("admin: clients", () => {
     await withClient(browser);
     expect(clients.get(1)).toMatchObject({
       name: "Atelier Exemple",
-      lowBalanceThresholdHundredths: 1_000,
+      billingEmail: "billing@client.example",
+      lowBalanceThresholdHundredths: 0,
+      blockingThresholdHundredths: 0,
+      active: true,
     });
     expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
       actor: "operator",
@@ -1284,28 +1316,41 @@ describe("admin: clients", () => {
       credits: "100",
     });
     expect(response.headers.get("location")).toBe(
-      "/reauth?next=%2Fclients%2F1",
+      "/reauth?next=%2Fclients%2F1%2Fbilling",
     );
     expect(ledger.balance(1)).toBe(0);
   });
 
-  it("lists the clients with their balance, the month's consumption and the margin", async () => {
+  it("lists the clients with their balance and whether they are active, not ready or blocked", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
-    clients.setExchangeRate(800_000);
-    clients.attachApp(1, "sample-app-preprod");
+    const empty = await browser.page("/clients");
+    expect(empty).toContain("Atelier Exemple");
+    expect(empty).toContain('<span class="badge badge-warn">pas prêt</span>');
+    // « Nouveau client » opens a dialog, without script.
+    expect(empty).toContain('popovertarget="new-client"');
+    expect(empty).toContain('id="new-client" popover="auto"');
+    readyClient(1);
+    await clientStates.sync();
     await browser.form(`${base}/invoices`, {
       number: "INV-2030-0001",
       issuedOn: "2030-01-10",
       amount: "50",
       credits: "100",
     });
-    const page = await browser.page("/clients?month=2030-01");
-    expect(page).toContain("Atelier Exemple");
-    expect(page).toContain("100,00");
-    // 12.595678 USD of calls at 0.80 = 10.08 EUR of real cost, nothing debited.
-    expect(page).toContain("10,08\u00a0€");
-    expect(page).toContain("-10,08\u00a0€");
+    await clientStates.sync();
+    const ready = await browser.page("/clients");
+    expect(ready).toContain("100,00");
+    expect(ready).toContain('<span class="badge badge-ok">actif</span>');
+    ledger.adjust(1, {
+      hundredths: -20_000,
+      note: "Spent",
+      idempotencyKey: "form-0001",
+    });
+    await clientStates.sync();
+    expect(await browser.page("/clients")).toContain(
+      '<span class="badge badge-error">bloqué</span>',
+    );
   });
 
   it("records an invoice reference: its credits are granted, the gateway is told", async () => {
@@ -1318,11 +1363,11 @@ describe("admin: clients", () => {
       credits: "100",
     });
     expect(response.headers.get("location")).toBe(
-      `${base}?ok=invoice-recorded`,
+      `${base}/billing?ok=invoice-recorded`,
     );
     expect(ledger.balance(1)).toBe(10_000);
     expect(syncs).toBe(1);
-    const page = await browser.page(`${base}?ok=invoice-recorded`);
+    const page = await browser.page(`${base}/billing?ok=invoice-recorded`);
     expect(page).toContain("INV-2030-0001");
     expect(page).toContain("ses crédits sont accordés");
     await browser.form(`${base}/invoices/1/paid`, { paidOn: "2030-01-12" });
@@ -1339,7 +1384,7 @@ describe("admin: clients", () => {
       credits: "100",
     });
     expect(await browser.page("/")).toContain("INV-2030-0001 à encaisser");
-    const form = await browser.page(base);
+    const form = await browser.page(`${base}/billing`);
     expect(form).toContain("Annuler la facture");
     now += 16 * MINUTE;
     await browser.page(base);
@@ -1353,7 +1398,7 @@ describe("admin: clients", () => {
           note: "Recorded for the wrong client",
         })
       ).headers.get("location"),
-    ).toBe("/reauth?next=%2Fclients%2F1");
+    ).toBe("/reauth?next=%2Fclients%2F1%2Fbilling");
     now -= 16 * MINUTE;
     await browser.page(base);
     const cancelled = await browser.form(`${base}/invoices/1/cancel`, {
@@ -1364,14 +1409,16 @@ describe("admin: clients", () => {
       note: "Recorded for the wrong client",
     });
     expect(cancelled.headers.get("location")).toBe(
-      `${base}?ok=invoice-cancelled`,
+      `${base}/billing?ok=invoice-cancelled`,
     );
     expect(ledger.balance(1)).toBe(0);
     expect(syncs).toBe(2);
-    const page = await browser.page(`${base}?ok=invoice-cancelled`);
+    const page = await browser.page(`${base}/billing?ok=invoice-cancelled`);
     expect(page).toContain("annulée par l&#39;avoir CN-2030-0001");
     expect(page).not.toContain("Marquer payée");
-    expect(page).toMatch(/Impayé<\/dt><dd class="num">0,00\u00a0€/);
+    expect(await browser.page(base)).toMatch(
+      /Impayé<\/dt><dd class="num">0,00\u00a0€/,
+    );
     expect(await browser.page("/")).not.toContain("INV-2030-0001");
     expect(
       auditLog.entries().find((e) => e.action === "invoice.cancelled"),
@@ -1395,7 +1442,9 @@ describe("admin: clients", () => {
       note: "Too much",
       invoiceId: "1",
     });
-    expect(refused.headers.get("location")).toBe(`${base}?error=over-invoice`);
+    expect(refused.headers.get("location")).toBe(
+      `${base}/billing?error=over-invoice`,
+    );
     const partial = await browser.form(`${base}/credit-notes`, {
       number: "CN-2030-0001",
       issuedOn: "2030-01-11",
@@ -1405,15 +1454,17 @@ describe("admin: clients", () => {
       invoiceId: "1",
     });
     expect(partial.headers.get("location")).toBe(
-      `${base}?ok=credit-note-recorded`,
+      `${base}/billing?ok=credit-note-recorded`,
     );
-    expect(await browser.page(base)).toContain("reste 30,00\u00a0€");
+    expect(await browser.page(`${base}/billing`)).toContain(
+      "reste 30,00\u00a0€",
+    );
   });
 
   it("refuses an adjustment without a note, and counts a form sent twice once", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
-    const page = await browser.page(base);
+    const page = await browser.page(`${base}/billing`);
     const key = /name="idempotencyKey" value="([^"]+)"/.exec(page)?.[1] ?? "";
     const missing = await browser.form(`${base}/adjustments`, {
       credits: "-2,50",
@@ -1421,7 +1472,7 @@ describe("admin: clients", () => {
       idempotencyKey: key,
     });
     expect(missing.headers.get("location")).toBe(
-      `${base}?error=invalid-adjustment`,
+      `${base}/billing?error=invalid-adjustment`,
     );
     for (let i = 0; i < 2; i += 1) {
       await browser.form(`${base}/adjustments`, {
@@ -1439,7 +1490,7 @@ describe("admin: clients", () => {
       idempotencyKey: key,
     });
     expect(again.headers.get("location")).toBe(
-      `${base}?ok=adjustment-replayed`,
+      `${base}/billing?ok=adjustment-replayed`,
     );
   });
 
@@ -1452,7 +1503,7 @@ describe("admin: clients", () => {
       amount: "50",
       credits: "100",
     });
-    const page = await browser.page(base);
+    const page = await browser.page(`${base}/billing`);
     const key = /name="idempotencyKey" value="([^"]+)"/.exec(page)?.[1] ?? "";
     const fields = {
       credits: "-200",
@@ -1507,7 +1558,9 @@ describe("admin: clients", () => {
       amount: "100",
       credits: "100",
     });
-    expect(fair.headers.get("location")).toBe(`${base}?ok=invoice-recorded`);
+    expect(fair.headers.get("location")).toBe(
+      `${base}/billing?ok=invoice-recorded`,
+    );
   });
 
   it("charts the client's balance and dates its zero at the last 30 days' pace", async () => {
@@ -1685,39 +1738,77 @@ describe("admin: clients", () => {
       note: "Goodwill gesture",
       idempotencyKey: "form-0001",
     });
-    const page = await browser.page(base);
+    const page = await browser.page(`${base}/billing`);
     expect(page).toContain("Goodwill gesture");
     expect(page).toContain("+2,50");
   });
 
-  it("keeps the tariff typed when it refuses it", async () => {
+  it("keeps the settings typed when it refuses them", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
-    const refused = await browser.form(`${base}/prices`, {
+    await browser.page(`${base}/settings`);
+    const refused = await browser.form(`${base}/settings`, {
+      ...settingsForm,
       costMultiple: "2,5x",
       creditPrice: "0,75",
+      notes: "Typed note",
     });
     expect(refused.status).toBe(400);
     const page = await refused.text();
     expect(page).toContain('value="2,5x"');
     expect(page).toContain('value="0,75"');
+    expect(page).toContain('value="Typed note"');
+    expect(clients.prices(1)).toEqual([]);
+    expect(clients.get(1)?.notes).toBe("");
   });
 
-  it("shows a past month's balance at its end, and none before the client", async () => {
+  it("saves tariff, thresholds and contact details with one button, a new tariff version only when it changes", async () => {
     const browser = await signedInBrowser();
-    await withClient(browser);
-    ledger.recordInvoice(1, {
-      number: "INV-2030-0001",
-      issuedOn: "2030-01-15",
-      amountCents: 5_000,
-      creditsHundredths: 10_000,
+    const base = await withClient(browser);
+    const form = await browser.page(`${base}/settings`);
+    expect(form).not.toContain("<details");
+    // One button saves the tab; the other one signs out.
+    expect(form.match(/type="submit"/g)?.length).toBe(2);
+    expect(form).toContain(">Enregistrer</button>");
+    const saved = await browser.form(`${base}/settings`, settingsForm);
+    expect(saved.headers.get("location")).toBe(
+      `${base}/settings?ok=settings-saved`,
+    );
+    expect(clients.get(1)).toMatchObject({
+      lowBalanceThresholdHundredths: 1_000,
+      blockingThresholdHundredths: -500,
+      notes: "Fictitious client",
     });
-    const before = await browser.page("/clients?month=2029-12");
-    expect(before).toContain('title="Client créé après ce mois"');
-    expect(before).toContain("Solde en fin de mois");
-    const now = await browser.page("/clients?month=2030-01");
-    expect(now).not.toContain('title="Client créé après ce mois"');
-    expect(now).toMatch(/<td class="num"><span>100,00<\/span><\/td>/);
+    expect(clients.prices(1)).toMatchObject([
+      { costMultipleThousandths: 2_500, creditPriceMicroEur: 500_000 },
+    ]);
+    expect(syncs).toBe(1);
+    // The form as shown, sent again: nothing changes, no new version.
+    const shown = await browser.page(`${base}/settings`);
+    expect(shown).toContain('value="0,50"');
+    expect(shown).toContain('value="2,5"');
+    expect(shown).toContain('value="-5,00"');
+    await browser.form(`${base}/settings`, {
+      ...settingsForm,
+      creditPrice: "0,50",
+      blockingThreshold: "-5,00",
+    });
+    expect(clients.prices(1)).toHaveLength(1);
+    expect(syncs).toBe(1);
+    now += MINUTE;
+    await browser.form(`${base}/settings`, {
+      ...settingsForm,
+      creditPrice: "0,60",
+    });
+    expect(clients.prices(1).map((p) => p.creditPriceMicroEur)).toEqual([
+      600_000, 500_000,
+    ]);
+    const history = await browser.page(`${base}/settings/history`);
+    expect(history).toContain("0,60\u00a0€");
+    expect(history).toContain("0,50\u00a0€");
+    expect(
+      auditLog.entries({ limit: 10 }).map((entry) => entry.action),
+    ).toEqual(expect.arrayContaining(["client.updated", "client.price_set"]));
   });
 
   it("escapes what the operator typed", async () => {
@@ -1726,9 +1817,6 @@ describe("admin: clients", () => {
     await browser.form("/clients", {
       name: "<script>alert(1)</script>",
       billingEmail: "billing@client.example",
-      lowBalanceThreshold: "0",
-      blockingThreshold: "0",
-      notes: "",
     });
     const page = await browser.page("/clients");
     expect(page).not.toContain("<script>alert(1)</script>");
@@ -1738,29 +1826,23 @@ describe("admin: clients", () => {
   it("sets a blocking threshold per client, possibly negative, never under the floor", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
-    const fields = {
-      name: "Atelier Exemple",
-      billingEmail: "billing@client.example",
-      lowBalanceThreshold: "10",
-      notes: "",
-      active: "yes",
-    };
-    const set = await browser.form(base, {
-      ...fields,
+    const set = await browser.form(`${base}/settings`, {
+      ...settingsForm,
       blockingThreshold: "-5",
     });
-    expect(set.headers.get("location")).toBe(`${base}?ok=client-updated`);
+    expect(set.headers.get("location")).toBe(
+      `${base}/settings?ok=settings-saved`,
+    );
     expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
-    const page = await browser.page(base);
+    const page = await browser.page(`${base}/settings`);
     expect(page).toContain("Seuil de blocage");
     expect(page).toContain("plancher : -50,00");
-    const under = await browser.form(base, {
-      ...fields,
+    const under = await browser.form(`${base}/settings`, {
+      ...settingsForm,
       blockingThreshold: "-50,01",
     });
-    expect(under.headers.get("location")).toBe(
-      `${base}?error=threshold-under-floor`,
-    );
+    expect(under.status).toBe(400);
+    expect(await under.text()).toContain("sous le plancher configuré");
     expect(clients.get(1)?.blockingThresholdHundredths).toBe(-500);
   });
 
@@ -1941,9 +2023,6 @@ describe("admin: ledger safeguards", () => {
     await browser.form("/clients", {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
-      lowBalanceThreshold: "0",
-      blockingThreshold: "0",
-      notes: "",
     });
     await browser.page("/clients/1");
     const response = await browser.form("/clients/1/invoices", {
@@ -1953,7 +2032,7 @@ describe("admin: ledger safeguards", () => {
       credits: "10000,01",
     });
     expect(response.headers.get("location")).toBe(
-      "/clients/1?error=over-limit",
+      "/clients/1/billing?error=over-limit",
     );
     expect(ledger.balance(1)).toBe(0);
   });
@@ -2036,11 +2115,11 @@ describe("admin: command palette", () => {
       "/",
       "/usage",
       "/clients",
-      "/settings",
       "/keys",
+      "/settings",
       "/prices",
-      "/audit",
       "/security",
+      "/audit",
       "/clients/1",
     ]);
   });

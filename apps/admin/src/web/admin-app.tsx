@@ -18,6 +18,7 @@ import {
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
+import { appsOverview } from "../billing/readiness";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { OperatorSettings } from "../operator-settings";
 import type { PriceBook } from "../prices/price-book";
@@ -29,6 +30,7 @@ import {
   SignInView,
 } from "./auth-views";
 import { addBillingRoutes, type Billing } from "./billing-routes";
+import { addClientAppRoutes } from "./client-app-routes";
 import { dayIn, monthOf, monthsUpTo } from "./format";
 import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
 import {
@@ -641,22 +643,51 @@ export function createAdminApp(
     return null;
   }
 
-  app.get("/keys", async (c) => {
-    const [keys, signingKeys] = await Promise.all([
+  /** The apps overview, with every key below it. */
+  async function keysPage(
+    c: Context<AdminEnv>,
+    notice: Notice | null,
+    status: 200 | 400 = 200,
+  ) {
+    const month = monthOf(now());
+    const [keys, signingKeys, copies, usage] = await Promise.all([
       gateway.appKeys(),
       gateway.appSigningKeys(),
+      gateway.copyUsage({ month }),
+      gateway.monthUsage(month),
     ]);
+    const lastCalls = new Map<string, string>();
+    for (const copy of copies.copies) {
+      const last = lastCalls.get(copy.app);
+      if (last === undefined || copy.lastCallAt > last) {
+        lastCalls.set(copy.app, copy.lastCallAt);
+      }
+    }
     return c.html(
       document(
         <KeysView
           session={pageSession(signedInSession(c))}
+          apps={appsOverview({
+            clients: dependencies.billing.clients.list(),
+            appKeys: keys,
+            signingKeys,
+            lastCalls,
+          })}
+          callsThisMonth={
+            new Set(
+              usage.rows.filter((row) => row.calls > 0).map((row) => row.app),
+            )
+          }
           keys={keys}
           signingKeys={signingKeys}
-          notice={keysNotice(c)}
+          notice={notice}
         />,
       ),
+      status,
     );
-  });
+  }
+
+  app.get("/keys", (c) => keysPage(c, keysNotice(c)));
 
   app.post("/keys/signing-keys", async (c) => {
     const session = signedInSession(c);
@@ -696,23 +727,12 @@ export function createAdminApp(
     if (redirect !== null) return redirect;
     const app = appNameSchema.safeParse(await formField(c, "app"));
     if (!app.success) {
-      const [keys, signingKeys] = await Promise.all([
-        gateway.appKeys(),
-        gateway.appSigningKeys(),
-      ]);
-      const notice: Notice = {
-        kind: "error",
-        text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
-      };
-      return c.html(
-        document(
-          <KeysView
-            session={pageSession(session)}
-            keys={keys}
-            signingKeys={signingKeys}
-            notice={notice}
-          />,
-        ),
+      return keysPage(
+        c,
+        {
+          kind: "error",
+          text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
+        },
         400,
       );
     }
@@ -801,7 +821,13 @@ export function createAdminApp(
       models: limits.models?.join(", ") ?? null,
       allowUnpricedModels: limits.allowUnpricedModels,
     });
-    return c.redirect(`/keys?limits-set=${listing.id}`, 303);
+    const clientId = dependencies.billing.clients.clientOfApp(listing.app);
+    return c.redirect(
+      clientId === null
+        ? `/keys?limits-set=${listing.id}`
+        : `/clients/${clientId}/apps?ok=limits-set`,
+      303,
+    );
   });
 
   app.get("/audit", (c) => {
@@ -917,6 +943,16 @@ export function createAdminApp(
       gateway,
       auditLog,
       operatorSettings: dependencies.operatorSettings,
+    },
+    routeTools,
+  );
+  addClientAppRoutes(
+    app,
+    {
+      clients: dependencies.billing.clients,
+      gateway,
+      auditLog,
+      syncSoon: dependencies.billing.syncSoon,
     },
     routeTools,
   );

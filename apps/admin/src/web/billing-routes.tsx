@@ -1,6 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import { randomBytes } from "node:crypto";
-import { appNameSchema, type MonthUsage } from "@iamlucasb/metered-protocol";
+import type { MonthUsage } from "@iamlucasb/metered-protocol";
 import type { Context, Hono } from "hono";
 import type { Child } from "hono/jsx";
 import { z } from "zod";
@@ -10,19 +10,29 @@ import type { ClientStates } from "../billing/client-states";
 import type { ClientInput, ClientRecord, Clients } from "../billing/clients";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
+import {
+  type ClientReadinessInput,
+  clientReadiness,
+  clientStanding,
+  type GatewayKeys,
+} from "../billing/readiness";
 import type { Reminders } from "../billing/reminders";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { OperatorSettings } from "../operator-settings";
 import type { AdminEnv } from "./admin-env";
+import { ClientsView, type Confirmation, SettingsView } from "./billing-views";
 import {
-  ClientsView,
-  ClientView,
-  type Confirmation,
+  ClientBillingView,
+  ClientOverviewView,
+  ClientPriceHistoryView,
+  type ClientSettingsFields,
+  ClientSettingsView,
+  type ClientTab,
+  clientSettingsFields,
+  clientTabPath,
   LedgerView,
-  type PriceFormValues,
-  SettingsView,
   StatementView,
-} from "./billing-views";
+} from "./client-views";
 import {
   dayIn,
   formatCreditsOf,
@@ -67,7 +77,7 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,64}$/;
 /** The messages a redirect names in its query, `?ok=` or `?error=`. */
 const NOTICES: Record<string, Notice> = {
   "client-created": { kind: "success", text: "Client créé." },
-  "client-updated": { kind: "success", text: "Coordonnées enregistrées." },
+  "settings-saved": { kind: "success", text: "Paramètres enregistrés." },
   "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
   "invalid-client": {
     kind: "error",
@@ -85,13 +95,6 @@ const NOTICES: Record<string, Notice> = {
     kind: "success",
     text: "Versions reprises au-dessus de celles de la passerelle : les états des clients lui sont renvoyés.",
   },
-  "app-attached": { kind: "success", text: "App rattachée." },
-  "app-detached": { kind: "success", text: "App détachée." },
-  "app-taken": {
-    kind: "error",
-    text: "Cette app appartient déjà à un client : détachez-la d'abord.",
-  },
-  "price-set": { kind: "success", text: "Nouveau tarif en vigueur." },
   "invalid-price": {
     kind: "error",
     text: "Le multiple (trois décimales au plus) et le prix du crédit (six décimales au plus) doivent être positifs.",
@@ -231,10 +234,62 @@ const clientFormSchema = z.object({
     .transform((value) => value === "yes"),
 });
 
+const newClientFormSchema = z.object({
+  name: text(120).pipe(z.string().min(1)),
+  billingEmail: text(254).pipe(z.email()),
+});
+
 const priceFormSchema = z.object({
   costMultiple: decimal(3).pipe(z.number().positive()),
   creditPrice: decimal(6).pipe(z.number().positive()),
 });
+
+/** The settings form as typed, to show it again when it is refused. */
+function typedSettings(fields: Record<string, unknown>): ClientSettingsFields {
+  const typed = (name: string, max: number) => {
+    const value = fields[name];
+    return typeof value === "string" ? value.slice(0, max) : "";
+  };
+  return {
+    name: typed("name", 120),
+    billingEmail: typed("billingEmail", 254),
+    notes: typed("notes", 1000),
+    lowBalanceThreshold: typed("lowBalanceThreshold", 40),
+    blockingThreshold: typed("blockingThreshold", 40),
+    creditPrice: typed("creditPrice", 40),
+    costMultiple: typed("costMultiple", 40),
+    active: typed("active", 3) === "yes",
+  };
+}
+
+/**
+ * The tariff of the settings form: null when both fields are left empty
+ * and the client has no tariff yet; `invalid` otherwise unless both hold.
+ */
+function priceOf(
+  typed: ClientSettingsFields,
+  mayBeEmpty: boolean,
+):
+  | { costMultipleThousandths: number; creditPriceMicroEur: number }
+  | null
+  | "invalid" {
+  if (
+    mayBeEmpty &&
+    typed.costMultiple.trim() === "" &&
+    typed.creditPrice.trim() === ""
+  ) {
+    return null;
+  }
+  const parsed = priceFormSchema.safeParse(typed);
+  if (!parsed.success) return "invalid";
+  return {
+    costMultipleThousandths: parsed.data.costMultiple,
+    creditPriceMicroEur: parsed.data.creditPrice,
+  };
+}
+
+/** The copies the client's overview lists. */
+const LATEST_COPIES = 10;
 
 const documentFormSchema = z.object({
   number: text(64).pipe(z.string().regex(DOCUMENT_NUMBER)),
@@ -244,8 +299,6 @@ const documentFormSchema = z.object({
 });
 
 const noteSchema = text(500).pipe(z.string().min(1));
-
-const appFormSchema = z.object({ app: appNameSchema });
 
 export function addBillingRoutes(
   routes: Hono<AdminEnv>,
@@ -329,10 +382,12 @@ export function addBillingRoutes(
 
   /**
    * A change: checks the passkey, then runs `change` on the client, which
-   * names the notice to show, or asks the operator to confirm first.
+   * names the notice to show on the tab, or asks the operator to confirm
+   * first (on the billing tab, where the changes that ask are made).
    */
   function clientChange(
     path: string,
+    tab: ClientTab,
     change: (
       c: Context<AdminEnv>,
       clientId: number,
@@ -342,14 +397,12 @@ export function addBillingRoutes(
     routes.post(path, async (c) => {
       const client = clientOf(c);
       if (client === null) return notFound(c);
-      const base = `/clients/${client.id}`;
-      const redirect = tools.recentCheckRedirect(c, base);
+      const back = clientTabPath(client.id, tab);
+      const redirect = tools.recentCheckRedirect(c, back);
       if (redirect !== null) return redirect;
       const outcome = change(c, client.id, await form(c));
-      if (typeof outcome !== "string") {
-        return clientPage(c, client, { confirmation: outcome });
-      }
-      return c.redirect(`${base}?${outcome}`, 303);
+      if (typeof outcome !== "string") return billingPage(c, client, outcome);
+      return c.redirect(`${back}?${outcome}`, 303);
     });
   }
 
@@ -387,37 +440,51 @@ export function addBillingRoutes(
     };
   }
 
-  routes.get("/clients", async (c) => {
-    const month = monthParam(c);
-    const usage = await usageOf(month);
-    const current = month === monthOf(tools.now());
-    const monthEnd = `${month}-31`;
-    const rows = clients.list().map((client) => ({
+  /** The keys the gateway holds; null when it cannot be read. */
+  async function gatewayKeys(): Promise<GatewayKeys> {
+    try {
+      const [appKeys, signingKeys] = await Promise.all([
+        gateway.appKeys(),
+        gateway.appSigningKeys(),
+      ]);
+      return { appKeys, signingKeys };
+    } catch (error) {
+      if (error instanceof GatewayUnavailableError) return null;
+      throw error;
+    }
+  }
+
+  /** What the client's readiness is read from, now. */
+  function readinessInput(
+    client: ClientRecord,
+    keys: GatewayKeys,
+  ): ClientReadinessInput {
+    const at = new Date(tools.now()).toISOString();
+    return {
       client,
       balanceHundredths: ledger.balance(client.id),
-      // A past month shows the balance at its end; none before the client.
-      shownBalanceHundredths: current
-        ? ledger.balance(client.id)
-        : client.createdAt.slice(0, 10) > monthEnd
-          ? null
-          : (ledger
-              .dailyBalances(client.id)
-              .filter((day) => day.day <= monthEnd)
-              .at(-1)?.balanceHundredths ?? 0),
-      margin:
-        usage === null ? null : marginOf(client.id, client.apps, month, usage),
+      exchangeRateSet: clients.exchangeRateAt(at) !== null,
+      tariffSet: clients.prices(client.id).some((price) => price.fromAt <= at),
+      stateStatus: clientStates.status(client.id),
+      keys,
+    };
+  }
+
+  routes.get("/clients", async (c) => {
+    const keys = await gatewayKeys();
+    const rows = clients.list().map((client) => ({
+      id: client.id,
+      name: client.name,
+      balanceHundredths: ledger.balance(client.id),
+      standing: clientStanding(readinessInput(client, keys)),
     }));
     return tools.render(
       c,
       <ClientsView
         session={tools.pageSession(c)}
-        month={month}
-        months={lastMonths(tools.now())}
         rows={rows}
-        currentMonth={current}
         waiting={ledger.waitingReports()}
-        usageMissing={usage === null}
-        thresholdFloorHundredths={billing.thresholdFloorHundredths}
+        gatewayMissing={keys === null}
         notice={noticeOf(c)}
       />,
     );
@@ -426,65 +493,151 @@ export function addBillingRoutes(
   routes.post("/clients", async (c) => {
     const redirect = tools.recentCheckRedirect(c, "/clients");
     if (redirect !== null) return redirect;
-    const input = clientInputOf(await form(c), () => true);
-    if (typeof input === "string") {
-      return c.redirect(`/clients?${input}`, 303);
-    }
-    const created = clients.create(input);
+    const parsed = newClientFormSchema.safeParse(await form(c));
+    if (!parsed.success)
+      return c.redirect("/clients?error=invalid-client", 303);
+    const created = clients.create({
+      ...parsed.data,
+      notes: "",
+      lowBalanceThresholdHundredths: 0,
+      // A threshold of zero, or the floor when it is above zero.
+      blockingThresholdHundredths: Math.max(
+        0,
+        billing.thresholdFloorHundredths,
+      ),
+      active: true,
+    });
     if (created.kind === "name_taken") {
       return c.redirect("/clients?error=name-taken", 303);
     }
     return c.redirect(`/clients/${created.id}?ok=client-created`, 303);
   });
 
-  /**
-   * A client's page; `confirmation`: a change to confirm, shown first;
-   * `priceForm`: a refused tariff, as typed.
-   */
-  async function clientPage(
-    c: Context<AdminEnv>,
-    client: ClientRecord,
-    shown: {
-      readonly confirmation?: Confirmation;
-      readonly priceForm?: PriceFormValues;
-      readonly notice?: Notice;
-      readonly status?: 200 | 400;
-    } = {},
-  ) {
+  routes.get("/clients/:id", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
     const month = monthOf(tools.now());
-    let freeApps: string[] | null;
-    let usage: MonthUsage | null;
-    try {
-      const [keys, monthUsage] = await Promise.all([
-        gateway.appKeys(),
-        gateway.monthUsage(month),
-      ]);
-      usage = monthUsage;
-      freeApps = [
-        ...new Set(
-          keys.filter((key) => key.revokedAt === null).map((key) => key.app),
-        ),
-      ]
-        .filter((app) => clients.clientOfApp(app) === null)
-        .sort();
-    } catch (error) {
-      if (!(error instanceof GatewayUnavailableError)) throw error;
-      freeApps = null;
-      usage = null;
-    }
-    const today = dayIn(tools.now());
+    const input = readinessInput(client, await gatewayKeys());
     const history = ledger.dailyBalances(client.id);
+    const today = dayIn(tools.now());
     return tools.render(
       c,
-      <ClientView
+      <ClientOverviewView
         session={tools.pageSession(c)}
         client={client}
-        balanceHundredths={ledger.balance(client.id)}
+        balanceHundredths={input.balanceHundredths}
+        standing={clientStanding(input)}
+        readiness={clientReadiness(input)}
+        stateStatus={input.stateStatus}
         history={history}
         projection={projectBalance(history, today)}
+        today={today}
         month={month}
-        margin={marginOf(client.id, client.apps, month, usage)}
+        monthTotal={
+          ledger.monthTotals(month).find((t) => t.clientId === client.id) ??
+          null
+        }
+        latestCopies={ledger
+          .statement(client.id, month)
+          .slice(-LATEST_COPIES)
+          .reverse()}
+        unpaidCents={ledger
+          .invoices(client.id)
+          .reduce((sum, invoice) => sum + Math.max(0, invoice.dueCents), 0)}
+        waiting={ledger
+          .waitingReports()
+          .filter((w) => w.clientId === client.id)}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  /** The settings tab; `typed`: a refused form, as typed. */
+  function settingsPage(
+    c: Context<AdminEnv>,
+    client: ClientRecord,
+    typed: { fields: ClientSettingsFields; notice: Notice } | null = null,
+  ) {
+    return tools.render(
+      c,
+      <ClientSettingsView
+        session={tools.pageSession(c)}
+        client={client}
+        fields={
+          typed?.fields ??
+          clientSettingsFields(client, clients.prices(client.id)[0])
+        }
+        thresholdFloorHundredths={billing.thresholdFloorHundredths}
+        notice={typed?.notice ?? noticeOf(c)}
+      />,
+      typed === null ? 200 : 400,
+    );
+  }
+
+  routes.get("/clients/:id/settings", (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    return settingsPage(c, client);
+  });
+
+  routes.get("/clients/:id/settings/history", (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    return tools.render(
+      c,
+      <ClientPriceHistoryView
+        session={tools.pageSession(c)}
+        client={client}
         prices={clients.prices(client.id)}
+      />,
+    );
+  });
+
+  routes.post("/clients/:id/settings", async (c) => {
+    const client = clientOf(c);
+    if (client === null) return notFound(c);
+    const back = clientTabPath(client.id, "settings");
+    const redirect = tools.recentCheckRedirect(c, back);
+    if (redirect !== null) return redirect;
+    const fields = await form(c);
+    const typed = typedSettings(fields);
+    const refuse = (code: string) =>
+      settingsPage(c, client, {
+        fields: typed,
+        notice: NOTICES[code] as Notice,
+      });
+    const input = clientInputOf(fields, (active) => active);
+    if (typeof input === "string") return refuse(input.slice("error=".length));
+    const current = clients.prices(client.id)[0];
+    const price = priceOf(typed, current === undefined);
+    if (price === "invalid") return refuse("invalid-price");
+    const changed = (Object.keys(input) as (keyof ClientInput)[]).some(
+      (name) => input[name] !== client[name],
+    );
+    if (changed && clients.update(client.id, input) === "name_taken") {
+      return refuse("name-taken");
+    }
+    const priceChanged =
+      price !== null &&
+      (current === undefined ||
+        price.costMultipleThousandths !== current.costMultipleThousandths ||
+        price.creditPriceMicroEur !== current.creditPriceMicroEur);
+    if (priceChanged) clients.setPrice(client.id, price);
+    if (changed || priceChanged) billing.syncSoon();
+    return c.redirect(`${back}?ok=settings-saved`, 303);
+  });
+
+  /** The billing tab; `confirmation`: a change to confirm, shown first. */
+  function billingPage(
+    c: Context<AdminEnv>,
+    client: ClientRecord,
+    confirmation: Confirmation | null = null,
+  ) {
+    return tools.render(
+      c,
+      <ClientBillingView
+        session={tools.pageSession(c)}
+        client={client}
         invoices={ledger.invoices(client.id)}
         creditNotes={ledger.creditNotes(client.id)}
         adjustments={ledger
@@ -492,84 +645,21 @@ export function addBillingRoutes(
           .filter((movement) => movement.kind === "adjustment")
           .slice(0, 20)}
         reminders={reminders.list(client.id)}
-        waiting={ledger
-          .waitingReports()
-          .filter((w) => w.clientId === client.id)}
-        freeApps={freeApps}
         adjustmentKey={randomBytes(16).toString("base64url")}
-        today={today}
-        notice={shown.notice ?? noticeOf(c)}
-        confirmation={shown.confirmation ?? null}
-        priceForm={shown.priceForm ?? null}
-        stateStatus={clientStates.status(client.id)}
-        thresholdFloorHundredths={billing.thresholdFloorHundredths}
+        today={dayIn(tools.now())}
+        confirmation={confirmation}
+        notice={noticeOf(c)}
       />,
-      shown.status ?? 200,
     );
   }
 
-  routes.get("/clients/:id", async (c) => {
+  routes.get("/clients/:id/billing", (c) => {
     const client = clientOf(c);
     if (client === null) return notFound(c);
-    return clientPage(c, client);
+    return billingPage(c, client);
   });
 
-  clientChange("/clients/:id", (_c, clientId, fields) => {
-    const input = clientInputOf(fields, (typed) => typed);
-    if (typeof input === "string") return input;
-    const outcome = clients.update(clientId, input);
-    if (outcome === "name_taken") return "error=name-taken";
-    billing.syncSoon();
-    return "ok=client-updated";
-  });
-
-  clientChange("/clients/:id/apps", (_c, clientId, fields) => {
-    const parsed = appFormSchema.safeParse(fields);
-    if (!parsed.success) return "error=app-taken";
-    if (clients.attachApp(clientId, parsed.data.app) !== "attached") {
-      return "error=app-taken";
-    }
-    billing.syncSoon();
-    return "ok=app-attached";
-  });
-
-  clientChange("/clients/:id/apps/detach", (_c, clientId, fields) => {
-    const parsed = appFormSchema.safeParse(fields);
-    if (parsed.success) clients.detachApp(clientId, parsed.data.app);
-    billing.syncSoon();
-    return "ok=app-detached";
-  });
-
-  routes.post("/clients/:id/prices", async (c) => {
-    const client = clientOf(c);
-    if (client === null) return notFound(c);
-    const base = `/clients/${client.id}`;
-    const redirect = tools.recentCheckRedirect(c, base);
-    if (redirect !== null) return redirect;
-    const fields = await form(c);
-    const parsed = priceFormSchema.safeParse(fields);
-    if (!parsed.success) {
-      const typed = (value: unknown) =>
-        typeof value === "string" ? value.slice(0, 40) : "";
-      const { costMultiple, creditPrice } = fields;
-      return clientPage(c, client, {
-        priceForm: {
-          costMultiple: typed(costMultiple),
-          creditPrice: typed(creditPrice),
-        },
-        notice: NOTICES["invalid-price"] as Notice,
-        status: 400,
-      });
-    }
-    clients.setPrice(client.id, {
-      costMultipleThousandths: parsed.data.costMultiple,
-      creditPriceMicroEur: parsed.data.creditPrice,
-    });
-    billing.syncSoon();
-    return c.redirect(`${base}?ok=price-set`, 303);
-  });
-
-  clientChange("/clients/:id/invoices", (c, clientId, fields) => {
+  clientChange("/clients/:id/invoices", "billing", (c, clientId, fields) => {
     const parsed = documentFormSchema.safeParse(fields);
     if (!parsed.success) return "error=invalid-invoice";
     const tariff = clients.prices(clientId)[0]?.creditPriceMicroEur;
@@ -602,6 +692,7 @@ export function addBillingRoutes(
 
   clientChange(
     "/clients/:id/invoices/:invoiceId/paid",
+    "billing",
     (c, clientId, fields) => {
       const paidOn = z
         .object({ paidOn: text(10).pipe(z.string().regex(DAY)) })
@@ -670,25 +761,30 @@ export function addBillingRoutes(
     return Number.isSafeInteger(id) && id > 0 ? id : 0;
   };
 
-  clientChange("/clients/:id/credit-notes", (c, clientId, fields) => {
-    const { invoiceId } = fields;
-    return creditNote(
-      c,
-      clientId,
-      fields,
-      invoiceId === undefined || invoiceId === ""
-        ? undefined
-        : invoiceIdOf(invoiceId),
-    );
-  });
+  clientChange(
+    "/clients/:id/credit-notes",
+    "billing",
+    (c, clientId, fields) => {
+      const { invoiceId } = fields;
+      return creditNote(
+        c,
+        clientId,
+        fields,
+        invoiceId === undefined || invoiceId === ""
+          ? undefined
+          : invoiceIdOf(invoiceId),
+      );
+    },
+  );
 
   clientChange(
     "/clients/:id/invoices/:invoiceId/cancel",
+    "billing",
     (c, clientId, fields) =>
       creditNote(c, clientId, fields, invoiceIdOf(c.req.param("invoiceId"))),
   );
 
-  clientChange("/clients/:id/adjustments", (c, clientId, fields) => {
+  clientChange("/clients/:id/adjustments", "billing", (c, clientId, fields) => {
     const parsed = z
       .object({
         credits: decimal(2).pipe(z.number().refine((n) => n !== 0)),
@@ -713,7 +809,7 @@ export function addBillingRoutes(
     return "ok=adjusted";
   });
 
-  clientChange("/clients/:id/accept-known-cost", (_c, clientId) => {
+  clientChange("/clients/:id/accept-known-cost", "overview", (_c, clientId) => {
     ledger.acceptKnownCost(clientId);
     billing.syncSoon();
     return "ok=known-cost-accepted";

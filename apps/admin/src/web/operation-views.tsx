@@ -7,10 +7,13 @@ import {
 } from "@iamlucasb/metered-protocol";
 import type { AuditEntry, ChainCheck } from "../audit-log";
 import type { PasskeyListing } from "../auth";
+import type { AppOverviewRow } from "../billing/readiness";
 import { auditDetailLines } from "./audit-details";
 import { formatCountOf, formatDateTime, formatUsdShort } from "./format";
 import {
   ActionForm,
+  Dialog,
+  DialogButton,
   type Notice,
   Page,
   type PageSession,
@@ -29,56 +32,152 @@ function RecentCheckHint(props: { session: PageSession }) {
   );
 }
 
+/** The apps overview: every app, its client, keys, last call, readiness. */
+function AppsPanel(props: {
+  rows: readonly AppOverviewRow[];
+  /** Apps with calls this month whose last call is not known. */
+  callsThisMonth: ReadonlySet<string>;
+}) {
+  return (
+    <Panel
+      title="Apps"
+      meta={<span>{formatCountOf(props.rows.length, "app", "apps")}</span>}
+      help={
+        <>
+          Une app est prête quand elle est rattachée à un client et a une clé
+          d'app et une clé de signature actives. Ses clés se gèrent dans
+          l'onglet « Apps » de son client. Dernier appel : parmi les copies du
+          mois en cours.
+        </>
+      }
+    >
+      {props.rows.length === 0 ? (
+        <p class="empty">
+          Aucune app : ajoutez-en une depuis l'onglet « Apps » d'un client.
+        </p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>App</th>
+              <th>Client</th>
+              <th class="num">Clés d'app actives</th>
+              <th class="num">Clés de signature actives</th>
+              <th>Dernier appel</th>
+              <th>État</th>
+            </tr>
+          </thead>
+          <tbody>
+            {props.rows.map((row) => (
+              <tr>
+                <td>
+                  {row.client === null ? (
+                    <code>{row.app}</code>
+                  ) : (
+                    <a href={`/clients/${row.client.id}/apps`}>
+                      <code>{row.app}</code>
+                    </a>
+                  )}
+                </td>
+                <td>
+                  {row.client === null ? (
+                    <span class="dim">non rattachée</span>
+                  ) : (
+                    <a href={`/clients/${row.client.id}/apps`}>
+                      {row.client.name}
+                    </a>
+                  )}
+                </td>
+                <td class="num">{row.activeAppKeys}</td>
+                <td class="num">{row.activeSigningKeys}</td>
+                <td class="mono">
+                  {row.lastCallAt !== null ? (
+                    formatDateTime(row.lastCallAt)
+                  ) : props.callsThisMonth.has(row.app) ? (
+                    "ce mois-ci"
+                  ) : (
+                    <span class="dim">—</span>
+                  )}
+                </td>
+                <td>
+                  {row.ready ? (
+                    <span class="badge badge-ok">prête</span>
+                  ) : (
+                    <span class="badge badge-warn">pas prête</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+}
+
 export function KeysView(props: {
   session: PageSession;
+  apps: readonly AppOverviewRow[];
+  callsThisMonth: ReadonlySet<string>;
   keys: readonly AppKeyListing[];
   signingKeys: readonly AppSigningKeyListing[];
   notice?: Notice | null | undefined;
 }) {
   return (
     <Page
-      title="Clés d'app"
+      title="Apps"
       screen="keys"
       session={props.session}
       notice={props.notice}
     >
-      <RecentCheckHint session={props.session} />
+      <AppsPanel rows={props.apps} callsThisMonth={props.callsThisMonth} />
       <Panel
-        title="Clés d'app"
+        title="Toutes les clés d'app"
         meta={
-          <span>
-            {formatCountOf(
-              props.keys.filter((k) => k.revokedAt === null).length,
-              "active",
-              "actives",
-            )}
-          </span>
+          <>
+            <span>
+              {formatCountOf(
+                props.keys.filter((k) => k.revokedAt === null).length,
+                "active",
+                "actives",
+              )}
+            </span>
+            <DialogButton dialog="new-app-key" class="secondary small">
+              Nouvelle clé d'app
+            </DialogButton>
+          </>
+        }
+        help={
+          <>
+            Une clé par app et par environnement. Pour une rotation : créez la
+            nouvelle clé, passez l'app dessus, puis révoquez l'ancienne. Pour
+            l'app d'un client, passez plutôt par l'onglet « Apps » du client.
+          </>
         }
       >
-        <p class="panel-note hint">
-          Une clé par app et par environnement. Pour une rotation : créez la
-          nouvelle clé, passez l'app dessus, puis révoquez l'ancienne.
-        </p>
-        <ActionForm
-          action="/keys"
-          csrfToken={props.session.csrfToken}
-          needsRecentCheck
-          class="inline panel-body"
-        >
-          <label>
-            App
-            <input
-              name="app"
-              required
-              pattern="[a-z0-9][a-z0-9\-]{0,62}"
-              placeholder="sample-app-preprod"
-              spellcheck={false}
-              autocomplete="off"
-              title="Minuscules, chiffres et tirets"
-            />
-          </label>
-          <button type="submit">Créer une clé</button>
-        </ActionForm>
+        <Dialog id="new-app-key" title="Nouvelle clé d'app">
+          <RecentCheckHint session={props.session} />
+          <ActionForm
+            action="/keys"
+            csrfToken={props.session.csrfToken}
+            needsRecentCheck
+            class="stack"
+          >
+            <label>
+              App
+              <input
+                name="app"
+                required
+                pattern="[a-z0-9][a-z0-9\-]{0,62}"
+                placeholder="sample-app-preprod"
+                spellcheck={false}
+                autocomplete="off"
+                title="Minuscules, chiffres et tirets"
+              />
+            </label>
+            <button type="submit">Créer une clé</button>
+          </ActionForm>
+        </Dialog>
         {props.keys.length === 0 ? (
           <p class="empty">Aucune clé.</p>
         ) : (
@@ -142,41 +241,54 @@ export function KeysView(props: {
           </table>
         )}
       </Panel>
-      <Panel title="Clés de signature des apps">
-        <p class="panel-note hint">
-          Une app signe ses rapports de consommation et ses lectures de solde
-          avec sa propre clé Ed25519 ; la passerelle n'en garde que la moitié
-          publique, collée ici. Deux clés actives par app pendant une rotation.
-        </p>
-        <ActionForm
-          action="/keys/signing-keys"
-          csrfToken={props.session.csrfToken}
-          needsRecentCheck
-          class="inline panel-body"
-        >
-          <label>
-            App
-            <input
-              name="app"
-              required
-              pattern="[a-z0-9][a-z0-9\-]{0,62}"
-              placeholder="sample-app-prod"
-              spellcheck={false}
-              autocomplete="off"
-            />
-          </label>
-          <label class="wide">
-            Clé publique (base64url)
-            <input
-              name="publicKey"
-              required
-              maxlength={120}
-              spellcheck={false}
-              autocomplete="off"
-            />
-          </label>
-          <button type="submit">Enregistrer la clé</button>
-        </ActionForm>
+      <Panel
+        title="Toutes les clés de signature"
+        meta={
+          <DialogButton dialog="new-signing-key" class="secondary small">
+            Nouvelle clé de signature
+          </DialogButton>
+        }
+        help={
+          <>
+            Une app signe ses rapports de consommation et ses lectures de solde
+            avec sa propre clé Ed25519 ; la passerelle n'en garde que la moitié
+            publique. Deux clés actives par app pendant une rotation.
+          </>
+        }
+      >
+        <Dialog id="new-signing-key" title="Nouvelle clé de signature">
+          <RecentCheckHint session={props.session} />
+          <ActionForm
+            action="/keys/signing-keys"
+            csrfToken={props.session.csrfToken}
+            needsRecentCheck
+            class="stack"
+          >
+            <label>
+              App
+              <input
+                name="app"
+                required
+                pattern="[a-z0-9][a-z0-9\-]{0,62}"
+                placeholder="sample-app-prod"
+                spellcheck={false}
+                autocomplete="off"
+              />
+            </label>
+            <label>
+              Clé publique (base64url)
+              <textarea
+                name="publicKey"
+                required
+                maxlength={120}
+                rows={3}
+                spellcheck={false}
+                autocomplete="off"
+              />
+            </label>
+            <button type="submit">Enregistrer la clé</button>
+          </ActionForm>
+        </Dialog>
         {props.signingKeys.length === 0 ? (
           <p class="empty">Aucune clé de signature.</p>
         ) : (
@@ -309,7 +421,7 @@ export function KeyLimitsView(props: {
     <Page
       title={`Limites de la clé n° ${listing.id}`}
       screen="keys"
-      crumbs={[{ href: "/keys", label: "Clés d'app" }]}
+      crumbs={[{ href: "/keys", label: "Apps" }]}
       session={props.session}
       notice={
         props.errors.length === 0
@@ -419,7 +531,11 @@ export function KeyLimitsView(props: {
 export function NewKeyView(props: {
   session: PageSession;
   created: NewAppKey;
+  /** The client of the key's app, whose « Apps » tab it was created from. */
+  clientId?: number;
 }) {
+  const back =
+    props.clientId === undefined ? "/keys" : `/clients/${props.clientId}/apps`;
   return (
     <Page
       title="Nouvelle clé d'app"
@@ -447,7 +563,7 @@ export function NewKeyView(props: {
           </button>
         </p>
         <p>
-          <a class="button" href="/keys">
+          <a class="button" href={back}>
             J'ai copié la clé
           </a>
         </p>
@@ -460,10 +576,17 @@ export function NewKeyView(props: {
             </a>{" "}
             : plafonds de dépense, opérations et modèles autorisés.
           </li>
-          <li>
-            <a href="/clients">Rattachez l'app à un client</a> : sans client,
-            ses copies ne sont pas débitées.
-          </li>
+          {props.clientId === undefined ? (
+            <li>
+              <a href="/clients">Rattachez l'app à un client</a> : sans client,
+              ses copies ne sont pas débitées.
+            </li>
+          ) : (
+            <li>
+              <a href={back}>Ajoutez la clé de signature de l'app</a> si elle
+              n'en a pas : sans elle, ses copies ne sont pas signalées.
+            </li>
+          )}
         </ul>
       </Panel>
     </Page>

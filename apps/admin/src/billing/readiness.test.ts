@@ -10,6 +10,8 @@ import {
   type ClientReadinessInput,
   clientReadiness,
   clientStanding,
+  type ReadinessKey,
+  type ReadinessStatus,
 } from "./readiness";
 
 const client: ClientRecord = {
@@ -69,7 +71,7 @@ const ready: ClientReadinessInput = {
 const statusOf = (input: ClientReadinessInput) =>
   Object.fromEntries(
     clientReadiness(input).map((item) => [item.key, item.status]),
-  );
+  ) as Record<ReadinessKey, ReadinessStatus>;
 
 describe("clientReadiness", () => {
   it("is all ok for a ready client", () => {
