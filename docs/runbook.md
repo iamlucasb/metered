@@ -677,14 +677,19 @@ references.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
    copies reported from then on; change it when you decide to, the history
    stays.
-3. **Client.** In « Clients », « Nouveau client » (name, contact mail).
-   Its page opens on « Vue d'ensemble », whose « Ce qui manque » lists what
+3. **Client.** In « Clients », « Nouveau client »: name, contact mail,
+   tariff (credit price, multiple of real cost) and thresholds (alert,
+   blocking), prefilled with the latest client's values, or with
+   fictitious ones before the first: change them. The alert threshold must
+   be above the blocking one, so a mail always warns before calls are
+   refused. Its page opens on « Vue d'ensemble », whose « Ce qui manque » lists what
    the client still lacks to make calls, each item with a link to where to
    fix it; it turns green once nothing does. Everything below is done from
    the client's page.
 4. **Settings.** « Paramètres »: its tariff (credit price, multiple of real
    cost), its blocking and alert thresholds and its contact details, saved
-   with one « Enregistrer ». The blocking threshold may be negative, an
+   with one « Enregistrer »; an example works a copy of 0,10 USD through
+   the tariff and rate in force, in credits and euros. The blocking threshold may be negative, an
    overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50 credits by default;
    set the same value in `admin.env` and `gateway.env`). A new tariff
    applies to the copies reported from then on; « Historique » lists the
@@ -692,7 +697,9 @@ references.
 5. **Apps and keys.** « Apps », « Ajouter une app »: the app's name (one per
    environment, such as `<consuming-app>-prod`), typed once; the app is
    attached to the client. Then, on that app: « Générer une clé d'app »
-   (shown once: put it straight into the app's `AI_GATEWAY_KEY`), its
+   (shown once at the top of the tab: put it straight into the app's
+   `AI_GATEWAY_KEY`; reloading the page neither shows it again nor makes
+   another one), its
    « Limites » (see [Creating an app key](#creating-an-app-key)), and
    « Ajouter une clé de signature »: the consuming app makes an Ed25519
    key pair and keeps the private half; paste its public half. Then the
@@ -708,13 +715,13 @@ references.
    the credits are granted at once. Mark it paid when the money arrives; unpaid, reminders go at
    30, 45 and 60 days, copied to `OPERATOR_EMAIL`.
 7. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
-   with a note. Any other correction, credits offered included: « Ajuster le
-   solde », with a note. Credits
-   paid back in money: issue a credit note in the platform, then record it
-   (« Avoirs »). An invoice recorded by mistake or cancelled: issue its
-   credit note in the platform, then « Annuler la facture » on the
-   invoice, in full or in part: it is no longer due nor reminded, and its
-   credits leave the balance (ADR 0029).
+   with a note. Any other correction, credits offered included:
+   « Autre opération », « Ajuster le solde », with a note. Credits paid
+   back in money, or an invoice recorded by mistake or cancelled: issue the
+   credit note in the platform, then « Autre opération », « Enregistrer un
+   avoir » (or « Annuler par un avoir » on the invoice: the same dialog),
+   naming the invoice it cancels, in full or in part: it is no longer due
+   nor reminded, and its credits leave the balance (ADR 0029).
 8. **Each month.** « Relevé mensuel » of each client: the copies, their
    real cost in euros and credits, exportable as CSV, and the margin of the
    month.
