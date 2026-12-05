@@ -1395,6 +1395,34 @@ describe("admin: clients", () => {
     return "/clients/1";
   }
 
+  it("says no screen-wide reminder, environment variable or version: the passkey prompt asks when it happens", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    for (const path of [
+      "/",
+      "/usage",
+      "/clients",
+      base,
+      `${base}/apps`,
+      `${base}/settings`,
+      `${base}/billing`,
+      "/keys",
+      "/settings",
+      "/prices",
+      "/security",
+      "/audit",
+    ]) {
+      const page = await browser.page(path);
+      expect(page, path).not.toContain("vérification par passkey");
+      expect(page, path).not.toMatch(/\b[A-Z]+_[A-Z_]+\b/);
+      expect(page, path).not.toMatch(/\bADR\b/);
+    }
+    expect(await browser.page("/reauth?next=/settings")).toContain(
+      "vérification par passkey de moins de 15",
+    );
+  });
+
   it("creates a client after a recent passkey check, and logs it", async () => {
     const browser = await signedInBrowser();
     await withClient(browser);
