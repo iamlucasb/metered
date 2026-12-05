@@ -9,6 +9,11 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+Less text on every admin screen and visual fixes from an audit of every
+screen (#37). Upgrading from 0.3.1: nothing to do.
+
 ## [0.3.1] - 2026-12-05
 
 The USD → EUR rate comes from the ECB's daily reference rate, a manual
@@ -191,7 +196,8 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/iamlucasb/metered/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/iamlucasb/metered/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/iamlucasb/metered/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iamlucasb/metered/compare/v0.1.0...v0.2.0
