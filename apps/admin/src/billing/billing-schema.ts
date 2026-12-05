@@ -214,6 +214,12 @@ CREATE TABLE balance_levels (
   level TEXT NOT NULL CHECK (level IN ('clear', 'low', 'blocked')),
   changed_at TEXT NOT NULL
 ) STRICT;`,
+  // A rate comes from the operator or from the ECB's daily reference rates,
+  // with the ECB's day (ADR 0036); the rates before were set by hand.
+  `ALTER TABLE exchange_rates ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'
+  CHECK (source IN ('manual', 'ecb'));
+ALTER TABLE exchange_rates ADD COLUMN rate_date TEXT
+  CHECK ((source = 'ecb') = (rate_date IS NOT NULL));`,
 ];
 
 /** Creates or updates the billing tables. */
