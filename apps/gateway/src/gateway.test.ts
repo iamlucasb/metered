@@ -453,6 +453,166 @@ describe("Gemini on Vertex AI", () => {
   });
 });
 
+describe("regions", () => {
+  const geminiPath =
+    "/genai/v1beta/models/example-gemini-vision-model:generateContent";
+  const vertexPath = (location: string) =>
+    `/vertex-upstream/v1beta1/projects/sample-project/locations/${location}/publishers/google/models/example-gemini-vision-model:generateContent`;
+
+  function restartWith(env: Record<string, string>): void {
+    gateway.stop();
+    gateway = startGateway({ env });
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+  }
+
+  it("sends a call with the eu prefix to the EU location of the region table, and one without a prefix to VERTEX_LOCATION", async () => {
+    restartWith({
+      VERTEX_LOCATION: "us-central1",
+      VERTEX_REGION_LOCATIONS: "eu=europe-west4",
+    });
+    const eu = await gateway.post(`/eu${geminiPath}`, {
+      auth: "goog",
+      headers: REFS,
+    });
+    expect(await bytesOf(eu)).toEqual(fixture("gemini-generate-content.json"));
+    await (
+      await gateway.post(geminiPath, { auth: "goog", headers: REFS })
+    ).text();
+    expect(gateway.provider.received.map((request) => request.path)).toEqual([
+      vertexPath("europe-west4"),
+      vertexPath("us-central1"),
+    ]);
+    const records = await recordsOnceWritten(2);
+    expect(records[0]).toMatchObject({
+      provider: "gemini",
+      operation: "generateContent",
+      model: "example-gemini-vision-model",
+      costMicroUsd: 2246,
+    });
+  });
+
+  it("serves the eu region at VERTEX_LOCATION, in the EU, without a region table", async () => {
+    restartWith({ VERTEX_LOCATION: "europe-west1" });
+    await (
+      await gateway.post(
+        "/eu/genai/v1/models/example-gemini-vision-model:streamGenerateContent?alt=sse",
+        { auth: "goog", headers: REFS },
+      )
+    ).text();
+    expect(gateway.provider.received[0]?.path).toBe(
+      "/vertex-upstream/v1beta1/projects/sample-project/locations/europe-west1/publishers/google/models/example-gemini-vision-model:streamGenerateContent?alt=sse",
+    );
+  });
+
+  it("refuses the eu prefix with 400 region_not_served when VERTEX_LOCATION is outside the EU and no table is set, sending nothing", async () => {
+    restartWith({ VERTEX_LOCATION: "us-central1" });
+    const response = await gateway.post(`/eu${geminiPath}`, {
+      auth: "goog",
+      headers: REFS,
+    });
+    await expectMeteredError(response, gateway.logs, 400, "region_not_served");
+    expect(gateway.provider.received).toHaveLength(0);
+    expect(gateway.provider.tokenRequests).toBe(0);
+    expect(gateway.store.usageRecords()).toHaveLength(0);
+  });
+
+  it.each([
+    ["a region missing from the table", `/us${geminiPath}`],
+    ["OpenAI Responses, with no regional upstream", "/eu/openai/responses"],
+    ["OpenAI embeddings", "/eu/openai/embeddings"],
+    ["Mistral OCR, with no regional upstream", "/eu/v1/ocr"],
+    ["Mistral embeddings", "/eu/v1/embeddings"],
+    ["an unknown region label", "/mars/openai/responses"],
+  ])(
+    "refuses %s with 400 region_not_served, sending nothing",
+    async (_, path) => {
+      const response = await gateway.post(path, {
+        headers: REFS,
+        body: '{"model":"example-openai-text-model"}',
+      });
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        400,
+        "region_not_served",
+      );
+      expect(gateway.provider.received).toHaveLength(0);
+      expect(gateway.store.usageRecords()).toHaveLength(0);
+    },
+  );
+
+  it("answers 503 provider_not_configured, not region_not_served, for a region of a provider without credentials", async () => {
+    restartWith({ GOOGLE_SERVICE_ACCOUNT_JSON: "" });
+    const response = await gateway.post(`/eu${geminiPath}`, {
+      auth: "goog",
+      headers: REFS,
+    });
+    await expectMeteredError(
+      response,
+      gateway.logs,
+      503,
+      "provider_not_configured",
+    );
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("answers 404 on a first segment that is not a region label, and on a region prefix before a path that is not a route", async () => {
+    for (const path of [
+      "/EU/openai/responses",
+      "/e/openai/responses",
+      "/1x/openai/responses",
+      "/eu/openai/files",
+      "/eu/eu/openai/responses",
+    ]) {
+      const response = await gateway.post(path, { headers: REFS });
+      await expectMeteredError(response, gateway.logs, 404, "unknown_route");
+    }
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("logs the region label of a call and of a refusal, never any content", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("gemini-generate-content.json");
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: REQUEST_MARKER }] }],
+    });
+    await (
+      await gateway.post(`/eu${geminiPath}`, {
+        auth: "goog",
+        headers: REFS,
+        body,
+      })
+    ).text();
+    await (
+      await gateway.post("/eu/openai/responses", {
+        headers: REFS,
+        body: responsesRequest,
+      })
+    ).text();
+    await recordsOnceWritten();
+    expect(gateway.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "call",
+        provider: "gemini",
+        region: "eu",
+      }),
+    );
+    expect(gateway.logs).toContainEqual(
+      expect.objectContaining({
+        msg: "call refused",
+        reason: "region_not_served",
+        provider: "openai",
+        region: "eu",
+      }),
+    );
+    const logs = JSON.stringify(gateway.logs);
+    for (const secret of [REQUEST_MARKER, OUTPUT_MARKER, gateway.key]) {
+      expect(logs).not.toContain(secret);
+    }
+  });
+});
+
 describe("Mistral", () => {
   it("relays OCR unchanged and meters the pages", async () => {
     gateway.provider.respond = () => jsonResponse("mistral-ocr.json");

@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0037
 
 # Gemini API shape in, Vertex AI out
 
@@ -9,7 +9,10 @@ the gateway (`{gateway}/genai/v1beta/models/{model}:generateContent`, the
 app key in `x-goog-api-key`, no Google credential on the app side), while
 the operator's Gemini traffic must run on **Vertex AI**, in a configured
 location (the `eu` multi-region by default). The gateway maps the path and
-swaps the credentials; it does not touch the body or the response.
+swaps the credentials; it does not touch the body or the response. Since
+ADR 0037, a region prefix picks the location from
+`VERTEX_REGION_LOCATIONS`; `VERTEX_LOCATION` stays the location of a call
+without one.
 
 - **Path.** `/genai/{v1|v1beta}/models/{model}:{method}`, `method` being
   `generateContent` or `streamGenerateContent`, goes to

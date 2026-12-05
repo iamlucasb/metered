@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0037
 
 # Pass-through without rewriting
 
@@ -29,7 +29,8 @@ Rules that follow:
 - **Route layout**: `/openai/responses`, `/openai/embeddings`,
   `/genai/v1beta/models/{model}:generateContent` (and
   `:streamGenerateContent`), `/v1/ocr`, `/v1/embeddings`. The Gemini path is
-  mapped to Vertex AI without touching the body (ADR 0013).
+  mapped to Vertex AI without touching the body (ADR 0013). Since ADR
+  0037, each route may be preceded by a `/<region>/` prefix.
 - **Embeddings** (OpenAI and Mistral) go through the gateway and are
   metered.
 - **Usage from a stream** is read from the events as they pass (the

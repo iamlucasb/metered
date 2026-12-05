@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,10 +10,11 @@ import { createFakeEcb } from "../apps/admin/src/testing/fake-ecb";
 import { createFakeModelsDev } from "../apps/admin/src/testing/fake-models-dev";
 import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 
-// `bun run dev`: a local gateway in front of a fake upstream, and the admin
-// in front of the gateway's internal API, with a fresh signing key pair, the
-// fictitious seed (usage, consumption reports, two clients) and a fake SMTP
-// server that prints the subject of each mail. Data stays in `.dev/`
+// `bun run dev`: a local gateway in front of a fake upstream (OpenAI,
+// Vertex AI and Mistral), and the admin in front of the gateway's internal
+// API, with a fresh signing key pair, the fictitious seed (usage,
+// consumption reports, two clients) and a fake SMTP server that prints the
+// subject of each mail. Data stays in `.dev/`
 // (ignored by git). Ports: DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311),
 // DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314),
 // DEV_MODELS_DEV_PORT (4315), DEV_ECB_PORT (4317).
@@ -118,6 +120,18 @@ const adminEnv = {
   ECB_RATES_URL: `http://127.0.0.1:${ports.ecb}/eurofxref-daily.xml`,
 };
 
+// A throwaway service account for this run: the fake token endpoint takes
+// it, and Vertex AI answers at every location, the `eu` region included.
+const devServiceAccount = JSON.stringify({
+  type: "service_account",
+  project_id: "dev-project",
+  private_key: generateKeyPairSync("rsa", { modulusLength: 2048 })
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString(),
+  client_email: "gateway@dev-project.iam.gserviceaccount.example",
+  token_uri: `http://127.0.0.1:${ports.upstream}/token`,
+});
+
 const services = [
   {
     name: "upstream",
@@ -140,6 +154,8 @@ const services = [
       OPENAI_BASE_URL: `http://127.0.0.1:${ports.upstream}/openai/v1`,
       MISTRAL_API_KEY: "dev-not-a-real-key",
       MISTRAL_BASE_URL: `http://127.0.0.1:${ports.upstream}/mistral`,
+      GOOGLE_SERVICE_ACCOUNT_JSON: devServiceAccount,
+      VERTEX_BASE_URL: `http://127.0.0.1:${ports.upstream}/vertex`,
     },
   },
   { name: "admin", script: "apps/admin/src/main.ts", env: adminEnv },
@@ -193,7 +209,7 @@ console.log(
   [
     "",
     `Admin:   http://localhost:${ports.admin}`,
-    `Gateway: http://127.0.0.1:${ports.gateway} (fake OpenAI and Mistral behind it)`,
+    `Gateway: http://127.0.0.1:${ports.gateway} (fake OpenAI, Gemini and Mistral behind it; /eu/genai/… for the eu region)`,
     setup.status === 0 ? `\n${setup.stdout.trim()}` : "",
     "",
   ].join("\n"),

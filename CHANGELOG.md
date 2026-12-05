@@ -9,6 +9,29 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Gateway
+
+- A call may ask for a region with a path prefix, `/eu/…` before any
+  relayed path: the gateway sends it to its upstream in that region, or
+  refuses it with `400 region_not_served` before anything is sent, never
+  elsewhere. Without a prefix, nothing changes. Gemini serves the regions
+  of the new optional `VERTEX_REGION_LOCATIONS` (`eu=europe-west1,…`),
+  or, without it, `eu` at `VERTEX_LOCATION` when that location is in the
+  EU; OpenAI and Mistral serve no region yet. In the EU means `eu` or a
+  Google Cloud region in an EU member state, from an allowlist (not
+  `europe-west2`, London, nor `europe-west6`, Zurich). The gateway does
+  not start when `eu` points outside the EU. The `call` log line holds the
+  region
+  ([ADR 0037](docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).
+  Upgrading: nothing to do; an instance whose `VERTEX_LOCATION` is on the
+  allowlist serves `/eu/genai/…` at once. `VERTEX_BASE_URL` is for tests
+  only: never set it in production.
+
+### Development
+
+- `bun run dev` runs a fake Vertex AI too, so `/genai/…` and `/eu/genai/…`
+  relay locally.
+
 ## [0.3.4] - 2026-12-05
 
 Passkey ceremonies start before the click, so Safari accepts them on slow

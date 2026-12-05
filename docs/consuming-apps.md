@@ -1,15 +1,17 @@
 # What a consuming app implements
 
 The contract between a consuming app and metered, for an app that wants its
-copies debited from its client's credits and to show the balance. Nothing
-here changes the AI calls themselves (see
+copies debited from its client's credits and to show the balance, and for
+an app that requires a region for some of its calls. Nothing here changes
+the AI calls themselves but their path prefix (see
 [`apps/gateway/README.md`](../apps/gateway/README.md)). Decisions:
 [ADR 0004](adr/0004-metering-by-opaque-refs-at-real-cost.md),
 [ADR 0012](adr/0012-usage-ref-format.md),
 [ADR 0018](adr/0018-credits-priced-from-real-cost.md),
 [ADR 0019](adr/0019-consumption-reported-to-the-gateway.md),
 [ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md),
-[ADR 0032](adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md).
+[ADR 0032](adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md),
+[ADR 0037](adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md).
 
 The schemas and the signer are in `packages/protocol` (Apache-2.0),
 published as `@iamlucasb/metered-protocol` on GitHub Packages
@@ -252,6 +254,41 @@ oldest first:
 `refunded` is true when the operator gave the debit back. The month's
 total deducts refunded copies. The readable label of each copy is the
 app's: metered only knows the refs.
+
+## 7. Ask for a region
+
+A call that must run in a region carries it as the first segment of its
+path, before the route: `/<region>/`, a label of 2 to 31 characters of
+`a-z 0-9 -` starting with a letter (`regionSchema` of the package). Only
+`eu` is defined today:
+
+```
+POST /eu/genai/v1beta/models/<model>:generateContent
+POST /eu/genai/v1beta/models/<model>:streamGenerateContent?alt=sse
+POST /eu/openai/responses
+POST /eu/openai/embeddings
+POST /eu/v1/ocr
+POST /eu/v1/embeddings
+```
+
+With a provider SDK, that is the gateway's URL with the prefix as the
+SDK's base URL: `{gateway}/eu/openai`, `{gateway}/eu/genai`,
+`{gateway}/eu`. A call without a prefix goes where it always went.
+
+- The gateway relays the call to the provider in that region, or refuses
+  it before anything is sent: **`400 region_not_served`**, a metered error
+  (`X-Metered-Error: region_not_served`), for a region it does not serve
+  for that provider or a label it does not know. It never sends the call
+  to another region. Do not retry: the answer changes only with the
+  operator's configuration. Today only Gemini can be served in `eu`,
+  when the operator's Vertex AI configuration has a location in an EU
+  member state for it; OpenAI and Mistral are served in no region.
+- A first segment that is not a label (`/EU/…`) is not a region prefix:
+  the path is no route, **`404 unknown_route`**. A provider the gateway has
+  no credentials for answers **`503 provider_not_configured`**, whatever
+  the region.
+- The choice is per call: calls of the same app and provider may ask for
+  different regions, or none.
 
 ## Try it locally
 

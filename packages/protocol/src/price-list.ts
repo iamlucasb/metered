@@ -39,8 +39,13 @@ const tokenPricesSchema = z.strictObject({
 });
 export type TokenPrices = z.infer<typeof tokenPricesSchema>;
 
-/** A region or location of a provider, such as `eu` or `global`. */
-export const regionSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
+/**
+ * A provider's location, such as `global`, `eu` or `europe-west4`: where
+ * prices hold. Not a region a call asks for (`region.ts`).
+ */
+export const providerLocationSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]{1,30}$/);
 
 /** A full git commit hash, 40 hexadecimal digits. */
 export const commitSchema = z.string().regex(/^[0-9a-f]{40}$/);
@@ -62,7 +67,7 @@ const modelPriceSchema = z
      * The region these prices hold for: the route the gateway uses for the
      * provider (for Vertex AI, `VERTEX_LOCATION`). Absent: not stated.
      */
-    region: regionSchema.optional(),
+    region: providerLocationSchema.optional(),
     /** USD per million tokens. */
     perMillionTokens: tokenPricesSchema.optional(),
     /**

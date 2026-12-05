@@ -83,9 +83,10 @@ export {
   type PriceList,
   type Provider,
   priceListSchema,
-  regionSchema,
+  providerLocationSchema,
   type TokenPrices,
 } from "./price-list.ts";
+export { regionSchema } from "./region.ts";
 export {
   ADMIN_KEY_ID,
   createMemorySignatureNonces,

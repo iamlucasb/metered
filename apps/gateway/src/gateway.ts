@@ -342,18 +342,26 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     timeouts: RequestTimeouts | null,
   ): Promise<Response> {
     const requestId = newRequestId();
-    const logged = (response: Response, reason: MeteredErrorType) => {
+    const logged = (
+      response: Response,
+      reason: MeteredErrorType,
+      fields: LogFields = {},
+    ) => {
       log({
         level: "warn",
         msg: "call refused",
         status: response.status,
         reason,
+        ...fields,
         requestId,
       });
       return response;
     };
-    const refused = (type: PlainMeteredErrorType, message: string) =>
-      logged(meteredError(type, message, requestId), type);
+    const refused = (
+      type: PlainMeteredErrorType,
+      message: string,
+      fields: LogFields = {},
+    ) => logged(meteredError(type, message, requestId), type, fields);
     const owner = store.appOfKey(appKeyOf(request.headers) ?? "");
     if (owner === null) {
       return refused("invalid_app_key", "Missing or invalid app key.");
@@ -372,6 +380,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       return refused(
         "provider_not_configured",
         `The gateway has no credentials for ${match.provider}.`,
+      );
+    }
+    if (match.kind === "region-not-served") {
+      return refused(
+        "region_not_served",
+        `The gateway does not serve this region for ${match.provider}.`,
+        { provider: match.provider, region: match.region },
       );
     }
     const call = match.call;
@@ -707,6 +722,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       attemptRef: record.attemptRef,
       provider: record.provider,
       operation: record.operation,
+      region: ended.call.region,
       model: record.model,
       status: record.status,
       outcome: record.outcome,

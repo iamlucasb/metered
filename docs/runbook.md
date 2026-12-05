@@ -408,7 +408,8 @@ and follow [the gateway README](../apps/gateway/README.md#price-list):
    `cacheWrite`), or per page for OCR (`perUnit`); a higher price above a
    prompt size goes in `tiers`. Check the region and the tier the app
    really uses, and write the region in `region` (for Vertex AI: the
-   location, `VERTEX_LOCATION`). Later versions can be drafted from
+   location, `VERTEX_LOCATION`; the gateway prices by model, whatever
+   the region a call asks for, ADR 0037). Later versions can be drafted from
    models.dev in the admin ([Updating the price list](#updating-the-price-list-mettre-à-jour-la-grille)).
 3. Set `source` to the page and `checkedOn` to the day you read it. Keep
    `toConfirm: true` until an invoice confirms the price.
@@ -505,10 +506,10 @@ MISTRAL_ROUTE=gateway
   docker logs -f <gateway-container> 2>&1 | grep '"msg":"call"'
   ```
 
-  Each holds the app, the refs, the provider, the model, the status,
-  `usageFound` (the provider's usage counters were read), `usageUnknown`
-  (the provider may have billed more than was read), the counters and
-  `costMicroUsd`. A `price missing` line names a model to add to the price
+  Each holds the app, the refs, the provider, the `region` the call asked
+  for (null without one), the model, the status, `usageFound` (the
+  provider's usage counters were read), `usageUnknown` (the provider may
+  have billed more than was read), the counters and `costMicroUsd`. A `price missing` line names a model to add to the price
   list; a `call refused` line with a `400` and a reason such as
   `unsupported_option` or `unsupported_tool` names an option the gateway
   refuses because it hides the usage or has no price (ADR 0022).
