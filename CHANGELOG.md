@@ -9,6 +9,11 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-05
+
+Passkey ceremonies start before the click, so Safari accepts them on slow
+links (#48). Upgrading from 0.3.3: nothing to do.
+
 ## [0.3.3] - 2026-12-05
 
 A faster admin (versioned, cached and compressed assets, compressed pages,
@@ -223,7 +228,8 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/iamlucasb/metered/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/iamlucasb/metered/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/iamlucasb/metered/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/iamlucasb/metered/compare/v0.3.0...v0.3.1
