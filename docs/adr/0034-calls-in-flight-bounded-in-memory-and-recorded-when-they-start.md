@@ -30,9 +30,13 @@ caps (ADR 0024).
   - a JSON response without room, or larger than `MAX_BODY_BYTES`, is
     relayed unchanged but not kept: its usage is unknown (ADR 0022),
     counted at the reserved cost, never free;
-  - a stream of server-sent events is read one event at a time and each
-    event dropped once read: the event under way, at most
-    `MAX_BODY_BYTES`, is left out of the cap.
+  - a stream of server-sent events is read one event at a time, each
+    event dropped once read; the event under way is kept, in slices of
+    1 KiB, only while it stays within `MAX_BODY_BYTES` and the cap has
+    room for it, and is never assembled nor parsed beyond. Past either,
+    the stream is relayed unchanged but its usage is no longer read: its
+    usage is unknown, the counters read until then a lower bound, counted
+    at the reserved cost, never free.
 
   A body goes through a few copies (its chunks, the body, what `fetch`
   sends), so the container's memory limit should hold about three times
@@ -60,10 +64,13 @@ caps (ADR 0024).
 - **Interrupted calls.** When the gateway starts, every record still
   started was left by a gateway that stopped before its call ended (a
   crash, a kill, the memory limit): it becomes **interrupted**, under a new
-  id, unknown usage, no cost. It then counts at its key's reserved cost in
-  the live balance and against the caps, never 0, and in the views and
-  reports as a call of unknown usage. The gateway logs `calls interrupted`
-  with how many: an alert (runbook, "Alerts").
+  id, unknown usage, no cost, and **dated when it is found**, at the
+  start, not when the call started. It then counts at its key's reserved
+  cost in the live balance and in both safety caps' windows from that
+  moment, never 0, however long the gateway stayed down; and in the views
+  and reports as a call of unknown usage, in the month it was found. The
+  gateway logs `calls interrupted` with how many and when the oldest of
+  them started (`oldestStartedAt`): an alert (runbook, "Alerts").
 - **A record that cannot be written.** If the started record cannot be
   written, the gateway logs `usage record not written` and relays anyway
   (ADR 0007), the call reserved in memory; if the final record cannot be
@@ -86,6 +93,10 @@ caps (ADR 0024).
 - **Updating the started record in place.** A client state received during
   the call keeps the last record id before it: the call, recorded under its
   start's id, would never count in the live balance.
+- **Keeping the start's date on an interrupted call.** A gateway down
+  longer than a window would start again with the call outside it: a
+  safety cap would no longer count it. The start stays in the log line,
+  as the oldest of those found.
 - **Marking interrupted calls from the started records' age.** A long call
   (up to `UPSTREAM_TIMEOUT_MS`) is not a stopped one; only a start tells.
 

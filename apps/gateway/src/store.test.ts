@@ -287,28 +287,43 @@ describe("calls in flight on record", () => {
     store.close();
   });
 
-  it("ends the calls a stopped gateway left started as interrupted, at an unknown cost, counted in the live balance at the reserved cost", () => {
+  it("ends the calls a stopped gateway left started as interrupted, dated when found, at an unknown cost, counted at the reserved cost in the live balance and both caps", () => {
     const path = join(dir, "gateway.sqlite");
     const stopped = openStore(path);
     stopped.recordCallStart(start("2030-01-15T10:01:00.000Z"));
-    // A state received while the call was in flight, before the stop.
-    stopped.acceptClientState(state(1), RULES, "2030-01-15T10:02:00.000Z");
+    stopped.recordCallStart(start("2030-01-20T10:01:00.000Z"));
+    // A state received while the calls were in flight, before the stop.
+    stopped.acceptClientState(state(1), RULES, "2030-01-20T10:02:00.000Z");
     stopped.close();
 
+    // Found when the gateway starts again, more than 30 days later.
     const store = openStore(path);
-    expect(store.endInterruptedCalls()).toBe(1);
+    expect(store.endInterruptedCalls("2030-03-01T00:00:00.000Z")).toEqual({
+      calls: 2,
+      oldestStartedAt: "2030-01-15T10:01:00.000Z",
+    });
     expect(store.usageRecords()).toEqual([
       expect.objectContaining({
-        at: "2030-01-15T10:01:00.000Z",
+        at: "2030-03-01T00:00:00.000Z",
         outcome: "interrupted",
         usageUnknown: true,
         costMicroUsd: null,
       }),
+      expect.objectContaining({
+        at: "2030-03-01T00:00:00.000Z",
+        outcome: "interrupted",
+      }),
     ]);
+    expect(
+      store.keySpend(1, Date.parse("2030-03-01T01:00:00.000Z"), 1_000),
+    ).toEqual({ lastDayMicroUsd: 2_000, last30DaysMicroUsd: 2_000 });
     expect(store.clientSpend("sample-app")).toMatchObject({
-      spentMicroUsd: DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
+      spentMicroUsd: 2 * DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
     });
-    expect(store.endInterruptedCalls()).toBe(0);
+    expect(store.endInterruptedCalls("2030-03-01T00:00:01.000Z")).toEqual({
+      calls: 0,
+      oldestStartedAt: null,
+    });
     store.close();
   });
 });

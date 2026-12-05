@@ -1817,12 +1817,14 @@ describe("calls in flight on record", () => {
     expect(gateway.store.usageRecords()).toEqual([]);
   });
 
-  it("ends, as it starts, the calls a stopped gateway left in flight: interrupted, at an unknown cost, and logged", () => {
+  it("ends, as it starts, the calls a stopped gateway left in flight: interrupted, dated now, at an unknown cost, and logged with the oldest start", () => {
+    const startedAt = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     gateway.stop();
+    const before = Date.now();
     gateway = startGateway({
       store: (store) => {
         store.recordCallStart({
-          at: new Date().toISOString(),
+          at: startedAt.toISOString(),
           app: "sample-app",
           keyId: store.listAppKeys()[0]?.id ?? 0,
           copyRef: REFS["X-Copy-Ref"],
@@ -1835,17 +1837,18 @@ describe("calls in flight on record", () => {
         return store;
       },
     });
-    expect(gateway.store.usageRecords()).toEqual([
-      expect.objectContaining({
-        outcome: "interrupted",
-        usageUnknown: true,
-        costMicroUsd: null,
-      }),
-    ]);
+    const [record] = gateway.store.usageRecords();
+    expect(record).toMatchObject({
+      outcome: "interrupted",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+    expect(Date.parse(record?.at ?? "")).toBeGreaterThanOrEqual(before);
     expect(gateway.logs).toContainEqual({
       level: "warn",
       msg: "calls interrupted",
       calls: 1,
+      oldestStartedAt: startedAt.toISOString(),
     });
   });
 });

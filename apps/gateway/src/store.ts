@@ -76,6 +76,13 @@ export type UsageRecord = {
   readonly priceListVersion: string;
 };
 
+/** The calls a stopped gateway left started, as the gateway found them. */
+export type InterruptedCalls = {
+  readonly calls: number;
+  /** When the oldest of them started; null without any. */
+  readonly oldestStartedAt: string | null;
+};
+
 /**
  * What the gateway knows of a call before sending it: its started record
  * has no status, no counters and an unknown cost (ADR 0034).
@@ -228,12 +235,13 @@ export type Store = {
    */
   recordUsage(record: UsageRecord, startedId?: number | null): void;
   /**
-   * Ends the calls a stopped gateway left started, as interrupted, each
-   * under a new id so the live balance counts it at its key's reserved
-   * cost. For the gateway as it starts, never while it relays. Returns
-   * how many there were.
+   * Ends the calls a stopped gateway left started, as interrupted, dated
+   * `at`, when they are found, each under a new id: from then on the live
+   * balance and both safety caps count it at its key's reserved cost,
+   * however long ago it started. For the gateway as it starts, never while
+   * it relays. Returns how many there were, and the oldest start.
    */
-  endInterruptedCalls(): number;
+  endInterruptedCalls(at: string): InterruptedCalls;
   /** The usage records, oldest first. */
   usageRecords(): UsageRecord[];
   /** The usage of a month (`YYYY-MM`, UTC), per provider and model. */
@@ -638,20 +646,33 @@ export function openStore(path: string): Store {
       deleteStarted.run(startedId);
     },
   );
-  const interruptStarted = db.transaction((): number => {
-    const moved = db.run(
+  const startedCalls = db.query<
+    { calls: number; oldest_started_at: string | null },
+    []
+  >(
+    `SELECT COUNT(*) AS calls, MIN(at) AS oldest_started_at
+     FROM usage_records WHERE outcome = 'started'`,
+  );
+  // Dated when found, not when started: a call left started for longer
+  // than the caps' windows still counts against them (ADR 0034).
+  const interruptStarted = db.transaction((at: string): InterruptedCalls => {
+    const found = startedCalls.get();
+    db.query(
       `INSERT INTO usage_records (at, app, key_id, copy_ref, attempt_ref,
          provider, operation, model, status, outcome, duration_ms,
          input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
          units, usage_unknown, cost_micro_usd, price_list_version)
-       SELECT at, app, key_id, copy_ref, attempt_ref, provider, operation,
+       SELECT ?, app, key_id, copy_ref, attempt_ref, provider, operation,
          model, status, 'interrupted', duration_ms, input_tokens,
          cached_input_tokens, cache_write_tokens, output_tokens, units,
          usage_unknown, cost_micro_usd, price_list_version
        FROM usage_records WHERE outcome = 'started' ORDER BY id`,
-    ).changes;
+    ).run(at);
     db.run("DELETE FROM usage_records WHERE outcome = 'started'");
-    return moved;
+    return {
+      calls: found?.calls ?? 0,
+      oldestStartedAt: found?.oldest_started_at ?? null,
+    };
   });
 
   const limitsOf = db.query<AppKeyLimitsRow, [number]>(
@@ -1028,8 +1049,8 @@ export function openStore(path: string): Store {
       if (startedId === undefined || startedId === null) writeUsage(record);
       else replaceStarted.immediate(record, startedId);
     },
-    endInterruptedCalls() {
-      return interruptStarted.immediate();
+    endInterruptedCalls(at) {
+      return interruptStarted.immediate(at);
     },
     usageRecords() {
       return db

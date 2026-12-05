@@ -330,9 +330,9 @@ function createCallsInFlight() {
 export function createGateway(dependencies: GatewayDependencies): Hono {
   const { config, store, pricer, log } = dependencies;
   const upstream = dependencies.upstream ?? createUpstream(config);
-  const interrupted = store.endInterruptedCalls();
-  if (interrupted > 0) {
-    log({ level: "warn", msg: "calls interrupted", calls: interrupted });
+  const interrupted = store.endInterruptedCalls(new Date().toISOString());
+  if (interrupted.calls > 0) {
+    log({ level: "warn", msg: "calls interrupted", ...interrupted });
   }
   const callsInFlight = createCallsInFlight();
   const bytesInFlight = createBytesInFlight(config.maxBytesInFlight);

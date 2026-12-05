@@ -555,19 +555,19 @@ the direct-route windows. Once an invoice confirms a price, set its
 The gateway and the admin write JSON lines (metadata only, ADR 0005), and
 nothing else tells you when something goes wrong. Watch at least:
 
-| Line or event                                                  | Service | Meaning                                                                             |
-| -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
-| `safety cap reached`                                           | gateway | A key hit its cap: a runaway loop, a stolen key, or a cap too low (ADR 0024).       |
-| `usage unknown`                                                | gateway | The provider may have billed a call the gateway could not meter in full (ADR 0022). |
-| `price missing`                                                | gateway | A model without a price: add it to the price list.                                  |
-| `calls interrupted`                                            | gateway | The gateway stopped with calls in flight, now at the reserved cost (ADR 0034).      |
-| `usage record not written`                                     | gateway | The store refused a write: disk full, file locked.                                  |
-| `call refused`, many in a few minutes                          | gateway | An app misconfigured, a client blocked, or someone trying keys (`invalid_app_key`). |
-| `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state. |
-| `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                         |
-| `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                              |
-| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                        |
-| a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.  |
+| Line or event                                                  | Service | Meaning                                                                                                     |
+| -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `safety cap reached`                                           | gateway | A key hit its cap: a runaway loop, a stolen key, or a cap too low (ADR 0024).                               |
+| `usage unknown`                                                | gateway | The provider may have billed a call the gateway could not meter in full (ADR 0022).                         |
+| `price missing`                                                | gateway | A model without a price: add it to the price list.                                                          |
+| `calls interrupted`                                            | gateway | The gateway stopped with calls in flight (`calls`, `oldestStartedAt`), now at the reserved cost (ADR 0034). |
+| `usage record not written`                                     | gateway | The store refused a write: disk full, file locked.                                                          |
+| `call refused`, many in a few minutes                          | gateway | An app misconfigured, a client blocked, or someone trying keys (`invalid_app_key`).                         |
+| `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state.                         |
+| `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
+| `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
+| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                                                |
+| a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.                          |
 
 A sample watcher, run every 5 minutes as root on the host: it counts those
 lines and events over the last 5 minutes, posts a summary of **counts

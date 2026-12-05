@@ -21,8 +21,12 @@ contracts: read the upgrade notes of each version
   together.
 - Writes each call's usage record as `started` before sending it, replaced
   when it ends; as it starts, it marks the records a stopped gateway left
-  as `interrupted`, unknown usage at the key's reserved cost in the live
-  balance and the safety caps, and logs `calls interrupted` (ADR 0034).
+  as `interrupted`, dated then, unknown usage at the key's reserved cost in
+  the live balance and the safety caps, and logs `calls interrupted` with
+  the oldest start (ADR 0034).
+- Reads the usage of a server-sent event stream one event at a time,
+  within `MAX_BODY_BYTES` and the bytes in flight: an event past either
+  stops the reading, and the call's usage is unknown (ADR 0034).
 
 ### Admin
 
