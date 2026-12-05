@@ -18,6 +18,12 @@ import {
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
+import {
+  appsOverview,
+  clientStanding,
+  type GatewayKeys,
+  readinessInputOf,
+} from "../billing/readiness";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { OperatorSettings } from "../operator-settings";
 import type { PriceBook } from "../prices/price-book";
@@ -28,12 +34,21 @@ import {
   SetupView,
   SignInView,
 } from "./auth-views";
-import { addBillingRoutes, type Billing } from "./billing-routes";
+import {
+  addBillingRoutes,
+  type Billing,
+  readGatewayKeys,
+} from "./billing-routes";
+import { addClientAppRoutes } from "./client-app-routes";
 import { dayIn, monthOf, monthsUpTo } from "./format";
-import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
+import { createKeyFlash } from "./key-flash";
+import {
+  keyLimitsFieldsOf,
+  parseKeyLimitsForm,
+  saveKeyLimits,
+} from "./key-limits-form";
 import {
   BarePage,
-  balanceStateOf,
   type Notice,
   Page,
   type PageSession,
@@ -44,7 +59,6 @@ import {
   AuditView,
   KeyLimitsView,
   KeysView,
-  NewKeyView,
   SecurityView,
 } from "./operation-views";
 import { paletteItems } from "./palette";
@@ -107,6 +121,9 @@ const CONTENT_SECURITY_POLICY = [
 
 const SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
 
+/** The flash slot of a key made from « Apps », for an app without a client. */
+const NO_CLIENT = 0;
+
 /**
  * Where a passkey check may send the operator back to: a page of the admin,
  * as a path of this origin. `//host` would leave it.
@@ -165,6 +182,8 @@ export function createAdminApp(
     now,
   });
   const app = new Hono<AdminEnv>();
+  // New app keys on their way to the page that shows them once.
+  const keyFlash = createKeyFlash({ now });
 
   function setSessionCookie(c: Context<AdminEnv>, token: string) {
     setCookie(c, cookieName, token, {
@@ -181,25 +200,29 @@ export function createAdminApp(
     deleteCookie(c, cookieName, { path: "/", secure, ...cookiePrefix });
   }
 
-  /** Every client with its balance, for the sidebar and the palette. */
-  function sidebarClients(): SidebarClient[] {
-    return dependencies.billing.clients.list().map((client) => {
-      const balanceHundredths = dependencies.billing.ledger.balance(client.id);
-      return {
-        id: client.id,
-        name: client.name,
-        balanceHundredths,
-        state: balanceStateOf(client, balanceHundredths),
-      };
-    });
+  /**
+   * Every client with its balance and standing, for the sidebar and the
+   * palette; `keys`: the gateway's, as read for this request.
+   */
+  function sidebarClients(keys: GatewayKeys): SidebarClient[] {
+    const at = new Date(now()).toISOString();
+    return dependencies.billing.clients.list().map((client) => ({
+      id: client.id,
+      name: client.name,
+      balanceHundredths: dependencies.billing.ledger.balance(client.id),
+      standing: clientStanding(
+        readinessInputOf(dependencies.billing, client, keys, at),
+      ),
+    }));
   }
 
-  function pageSession(session: Session): PageSession {
+  /** A page's session: the request's session and the gateway's keys. */
+  function pageSession(c: Context<AdminEnv>, session: Session): PageSession {
     return {
       csrfToken: session.csrfToken,
       recent: auth.isRecent(session),
       verifiedWith: session.verifiedWith,
-      clients: sidebarClients(),
+      clients: sidebarClients(c.get("gatewayKeys") ?? null),
     };
   }
 
@@ -430,6 +453,22 @@ export function createAdminApp(
     app.use(path, signedIn);
   }
 
+  // A page's sidebar names each client's standing, which needs the keys the
+  // gateway holds: read once per page, null when it cannot be read.
+  app.use(async (c, next) => {
+    const path = c.req.path;
+    if (
+      c.req.method === "GET" &&
+      c.get("session") !== null &&
+      path !== "/palette" &&
+      !path.startsWith("/static/") &&
+      !path.endsWith("/export")
+    ) {
+      c.set("gatewayKeys", await readGatewayKeys(gateway));
+    }
+    await next();
+  });
+
   app.post("/sign-out", (c) => {
     auth.signOut(c.get("token"));
     clearSessionCookie(c);
@@ -441,7 +480,7 @@ export function createAdminApp(
     return c.html(
       document(
         <ReauthView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           next={NEXT_PAGE.test(next) ? next : "/"}
         />,
       ),
@@ -491,7 +530,7 @@ export function createAdminApp(
     return c.html(
       document(
         <OverviewView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           month={month}
           months={months.map((m) => m.month)}
           usage={usage}
@@ -556,7 +595,7 @@ export function createAdminApp(
     return c.html(
       document(
         <UsageView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           month={month}
           months={months}
           usage={usage}
@@ -590,7 +629,10 @@ export function createAdminApp(
   app.get("/palette", async (c) => {
     const query = (c.req.query("q") ?? "").slice(0, 64);
     return c.json({
-      items: await paletteItems(query, { clients: sidebarClients(), gateway }),
+      items: await paletteItems(query, {
+        clients: sidebarClients(null),
+        gateway,
+      }),
     });
   });
 
@@ -642,22 +684,57 @@ export function createAdminApp(
     return null;
   }
 
-  app.get("/keys", async (c) => {
-    const [keys, signingKeys] = await Promise.all([
-      gateway.appKeys(),
-      gateway.appSigningKeys(),
-    ]);
+  /** The apps overview, with every key below it. */
+  async function keysPage(
+    c: Context<AdminEnv>,
+    notice: Notice | null,
+    status: 200 | 400 = 200,
+  ) {
+    const month = monthOf(now());
+    const [previousMonth = month] = monthsUpTo(month, 2);
+    const [keys, signingKeys, copies, previousCopies, usage] =
+      await Promise.all([
+        gateway.appKeys(),
+        gateway.appSigningKeys(),
+        gateway.copyUsage({ month }),
+        gateway.copyUsage({ month: previousMonth }),
+        gateway.monthUsage(month),
+      ]);
+    // The last call of each app among the copies listed of this month and
+    // the one before: the gateway lists the most recent copies of a month.
+    const lastCalls = new Map<string, string>();
+    for (const copy of [...copies.copies, ...previousCopies.copies]) {
+      const last = lastCalls.get(copy.app);
+      if (last === undefined || copy.lastCallAt > last) {
+        lastCalls.set(copy.app, copy.lastCallAt);
+      }
+    }
     return c.html(
       document(
         <KeysView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
+          apps={appsOverview({
+            clients: dependencies.billing.clients.list(),
+            appKeys: keys,
+            signingKeys,
+            lastCalls,
+          })}
+          callsThisMonth={
+            new Set(
+              usage.rows.filter((row) => row.calls > 0).map((row) => row.app),
+            )
+          }
           keys={keys}
           signingKeys={signingKeys}
-          notice={keysNotice(c)}
+          newKey={keyFlash.take(signedInSession(c).id, NO_CLIENT)}
+          notice={notice}
         />,
       ),
+      status,
     );
-  });
+  }
+
+  app.get("/keys", (c) => keysPage(c, keysNotice(c)));
 
   app.post("/keys/signing-keys", async (c) => {
     const session = signedInSession(c);
@@ -697,23 +774,12 @@ export function createAdminApp(
     if (redirect !== null) return redirect;
     const app = appNameSchema.safeParse(await formField(c, "app"));
     if (!app.success) {
-      const [keys, signingKeys] = await Promise.all([
-        gateway.appKeys(),
-        gateway.appSigningKeys(),
-      ]);
-      const notice: Notice = {
-        kind: "error",
-        text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
-      };
-      return c.html(
-        document(
-          <KeysView
-            session={pageSession(session)}
-            keys={keys}
-            signingKeys={signingKeys}
-            notice={notice}
-          />,
-        ),
+      return keysPage(
+        c,
+        {
+          kind: "error",
+          text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
+        },
         400,
       );
     }
@@ -722,9 +788,9 @@ export function createAdminApp(
       keyId: created.id,
       app: created.app,
     });
-    return c.html(
-      document(<NewKeyView session={pageSession(session)} created={created} />),
-    );
+    // Post, redirect, get: shown once on the next page, never created twice.
+    keyFlash.put(session.id, NO_CLIENT, created);
+    return c.redirect("/keys?created=1", 303);
   });
 
   app.post("/keys/:id/revoke", async (c) => {
@@ -755,7 +821,7 @@ export function createAdminApp(
     return c.html(
       document(
         <KeyLimitsView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           listing={listing}
           fields={keyLimitsFieldsOf(listing.limits)}
           errors={[]}
@@ -779,7 +845,7 @@ export function createAdminApp(
       return c.html(
         document(
           <KeyLimitsView
-            session={pageSession(session)}
+            session={pageSession(c, session)}
             listing={listing}
             fields={form.fields}
             errors={form.errors}
@@ -788,20 +854,9 @@ export function createAdminApp(
         400,
       );
     }
-    if (!(await gateway.setAppKeyLimits(listing.id, form.limits))) {
+    if (!(await saveKeyLimits({ gateway, auditLog }, listing, form.limits))) {
       return c.redirect("/keys?missing=1", 303);
     }
-    const { limits } = form;
-    auditLog.append("operator", "app_key.limits_set", {
-      keyId: listing.id,
-      app: listing.app,
-      safetyCapPerDayMicroUsd: limits.safetyCapPerDayMicroUsd,
-      safetyCapPer30DaysMicroUsd: limits.safetyCapPer30DaysMicroUsd,
-      reservedCostPerCallMicroUsd: limits.reservedCostPerCallMicroUsd,
-      operations: limits.operations?.join(", ") ?? null,
-      models: limits.models?.join(", ") ?? null,
-      allowUnpricedModels: limits.allowUnpricedModels,
-    });
     return c.redirect(`/keys?limits-set=${listing.id}`, 303);
   });
 
@@ -810,7 +865,7 @@ export function createAdminApp(
     return c.html(
       document(
         <AuditView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           entries={auditLog.entries({
             limit: 100,
             ...(Number.isSafeInteger(before) && before > 0 && { before }),
@@ -826,7 +881,7 @@ export function createAdminApp(
     return c.html(
       document(
         <SecurityView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           passkeys={auth.passkeys()}
           recoveryCodesLeft={auth.recoveryCodesLeft()}
           notice={notice}
@@ -895,7 +950,7 @@ export function createAdminApp(
     if (codes === null) return c.redirect("/reauth?next=/security", 303);
     return c.html(
       document(
-        <RecoveryCodesView session={pageSession(session)} codes={codes} />,
+        <RecoveryCodesView session={pageSession(c, session)} codes={codes} />,
       ),
     );
   });
@@ -906,7 +961,7 @@ export function createAdminApp(
       content: Child,
       status: 200 | 400 | 404 = 200,
     ) => c.html(document(content), status),
-    pageSession: (c: Context<AdminEnv>) => pageSession(signedInSession(c)),
+    pageSession: (c: Context<AdminEnv>) => pageSession(c, signedInSession(c)),
     recentCheckRedirect: (c: Context<AdminEnv>, next: string) =>
       recentCheckRedirect(c, signedInSession(c), next),
     now,
@@ -918,6 +973,17 @@ export function createAdminApp(
       gateway,
       auditLog,
       operatorSettings: dependencies.operatorSettings,
+    },
+    routeTools,
+  );
+  addClientAppRoutes(
+    app,
+    {
+      clients: dependencies.billing.clients,
+      gateway,
+      auditLog,
+      syncSoon: dependencies.billing.syncSoon,
+      keyFlash,
     },
     routeTools,
   );
@@ -934,7 +1000,7 @@ export function createAdminApp(
           <Page
             title="Page introuvable"
             screen={null}
-            session={pageSession(session)}
+            session={pageSession(c, session)}
           >
             {content}
           </Page>
@@ -966,7 +1032,7 @@ export function createAdminApp(
         session === null ? (
           <BarePage title={title}>{content}</BarePage>
         ) : (
-          <Page title={title} screen={null} session={pageSession(session)}>
+          <Page title={title} screen={null} session={pageSession(c, session)}>
             {content}
           </Page>
         ),

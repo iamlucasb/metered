@@ -28,12 +28,12 @@ under `internal` and are never debited.
 ## 2. Keys
 
 - **The app key** (`mtr_…`), one per app and environment, from the admin
-  (« Clés d'app »). The app sends it as `Authorization: Bearer <key>` on
+  (its client's page, « Apps », « Générer une clé d'app »). The app sends it as `Authorization: Bearer <key>` on
   every request to the gateway, AI calls included.
 - **A signing key pair**, Ed25519, made by the app: the private key stays
   in the app's secrets; the public key (base64url SPKI DER) is registered
-  by the operator in the admin (« Clés d'app », « Clés de signature des
-  apps »). For a pair:
+  by the operator in the admin (its client's page, « Apps », « Ajouter une
+  clé de signature »). For a pair:
 
   ```ts
   import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";

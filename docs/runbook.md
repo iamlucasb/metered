@@ -327,8 +327,9 @@ private network's address range (`100.64.0.0/10` on a tailnet);
 ## Creating an app key
 
 One key per consuming app and per environment (ADR 0006, ADR 0014). Create
-it in the admin, « Clés d'app » (the key is shown once), or, without the
-admin, with the command. The image has no shell: run the command with
+it in the admin, on its client's page, « Apps », « Générer une clé d'app »
+(the key is shown once; an app not attached to a client: « Apps », « Toutes
+les clés d'app »), or, without the admin, with the command. The image has no shell: run the command with
 `docker exec`, not in a terminal.
 
 ```sh
@@ -346,8 +347,8 @@ hours and the last 30 days, the worst-case cost reserved per call, and the
 operations and models the app uses. A key never given limits has the
 defaults (20 USD a day, 200 USD over 30 days, 1 USD reserved per call,
 every operation, every priced model); fit them to the app. The admin sets
-them in « Clés d'app », « Limites », after a passkey check, journaled; or
-from the console:
+them with « Limites » next to the key (on its client's « Apps » tab, or in
+« Apps »), after a passkey check, journaled; or from the console:
 
 ```sh
 docker exec <gateway-container> bun apps/gateway/src/key-cli.ts limits <id>
@@ -362,7 +363,7 @@ Amounts are USD, at most six decimals. `--operations all` and
 model missing from the price list (recorded without a cost, counted at the
 reserved cost). A call over a cap gets `429 safety_cap_reached` and leaves
 a `safety cap reached` line (app, key id, window) in the gateway's log;
-each change of limits leaves an `app key limits set` line. « Clés d'app »
+each change of limits leaves an `app key limits set` line. « Apps »
 shows each key's spend against its caps, and « À traiter » lists a key at
 its cap. Set budgets and limits at each provider as well: the safety cap is
 a guard, not the only one.
@@ -389,8 +390,9 @@ Every 90 days, and at once on any doubt (ADR 0025):
   gateway accepts both public keys during the switch.
 - **App keys.** See [Creating an app key](#creating-an-app-key).
 - **An app's signing key.** Register the new public key next to the old
-  one (« Clés de signature des apps »), switch the app to the new private
-  key, then revoke the old one: both are accepted meanwhile.
+  one (its client's « Apps » tab, « Ajouter une clé de signature »), switch
+  the app to the new private key, then revoke the old one: both are
+  accepted meanwhile.
 
 ## Filling the price list
 
@@ -888,42 +890,62 @@ references.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
    copies reported from then on; change it when you decide to, the history
    stays.
-3. **Client.** In « Clients », create the client (name, billing address,
-   low-balance threshold, blocking threshold). The blocking threshold may
-   be negative, an overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50
-   credits by default; set the same value in `admin.env` and
-   `gateway.env`). On its page, set its price (multiple of real
-   cost, credit price) and attach its apps: a report of an app with no
+3. **Client.** In « Clients », « Nouveau client »: name, contact mail,
+   tariff (credit price, multiple of real cost) and thresholds (alert,
+   blocking), prefilled with the latest client's values, or with
+   fictitious ones before the first: change them. The alert threshold must
+   be above the blocking one, so a mail always warns before calls are
+   refused. Its page opens on « Vue d'ensemble », whose « Ce qui manque » lists what
+   the client still lacks to make calls, each item with a link to where to
+   fix it; it turns green once nothing does. Everything below is done from
+   the client's page.
+4. **Settings.** « Paramètres »: its tariff (credit price, multiple of real
+   cost), its blocking and alert thresholds and its contact details, saved
+   with one « Enregistrer »; an example works a copy of 0,10 USD through
+   the tariff and rate in force, in credits and euros. The blocking threshold may be negative, an
+   overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50 credits by default;
+   set the same value in `admin.env` and `gateway.env`). A new tariff
+   applies to the copies reported from then on; « Historique » lists the
+   earlier ones.
+5. **Apps and keys.** « Apps », « Ajouter une app »: the app's name (one per
+   environment, such as `<consuming-app>-prod`), typed once; the app is
+   attached to the client. Then, on that app: « Générer une clé d'app »
+   (shown once at the top of the tab: put it straight into the app's
+   `AI_GATEWAY_KEY`; reloading the page neither shows it again nor makes
+   another one), its
+   « Limites » (see [Creating an app key](#creating-an-app-key)), and
+   « Ajouter une clé de signature »: the consuming app makes an Ed25519
+   key pair and keeps the private half; paste its public half. Then the
+   app reports its copies and reads its balance
+   ([`consuming-apps.md`](consuming-apps.md)). A report of an app with no
    client, or with no price or rate in force at its time, waits and is
-   shown at the top of the page. An app's AI calls are refused until its
-   client's state, with its price, reaches the gateway.
-4. **The app's signing key.** The consuming app makes an Ed25519 key pair
-   and keeps the private half; in « Clés d'app », « Clés de signature des
-   apps », register its public half under the app's name. Then the app
-   reports its copies and reads its balance
-   ([`consuming-apps.md`](consuming-apps.md)).
-5. **Invoice.** Issue the invoice in the platform, then record its number,
-   date, amount and credits on the client's page: the credits are granted
-   at once. Mark it paid when the money arrives; unpaid, reminders go at
+   shown at the top of « Vue d'ensemble ». An app's AI calls are refused
+   until its client's state, with its price, reaches the gateway.
+   « Apps » in the sidebar lists every app with its client, its active
+   keys, its last call and whether it is ready.
+6. **Invoice.** « Facturation »: issue the invoice in the platform, then
+   « Enregistrer une facture » with its number, date, amount and credits:
+   the credits are granted at once. Mark it paid when the money arrives; unpaid, reminders go at
    30, 45 and 60 days, copied to `OPERATOR_EMAIL`.
-6. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
-   with a note. Any other correction: « Ajustement », with a note. Credits
-   paid back in money: issue a credit note in the platform, then record it
-   (« Avoirs »). An invoice recorded by mistake or cancelled: issue its
-   credit note in the platform, then « Annuler la facture » on the
-   invoice, in full or in part: it is no longer due nor reminded, and its
-   credits leave the balance (ADR 0029).
-7. **Each month.** « Relevé mensuel » of each client: the copies, their
-   real cost in euros and credits, exportable as CSV; « Clients » shows the
-   margin of the month.
+7. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
+   with a note. Any other correction, credits offered included:
+   « Autre opération », « Ajuster le solde », with a note. Credits paid
+   back in money, or an invoice recorded by mistake or cancelled: issue the
+   credit note in the platform, then « Autre opération », « Enregistrer un
+   avoir » (or « Annuler par un avoir » on the invoice: the same dialog),
+   naming the invoice it cancels, in full or in part: it is no longer due
+   nor reminded, and its credits leave the balance (ADR 0029).
+8. **Each month.** « Relevé mensuel » of each client: the copies, their
+   real cost in euros and credits, exportable as CSV, and the margin of the
+   month.
 
 **The client's state on the gateway**
 ([ADR 0031](adr/0031-versioned-client-states-sent-to-the-gateway.md)).
 Each change of a client (an invoice, a debit, a refund, an adjustment, a
 credit note, its blocking threshold, its price, the exchange rate, its
 apps) gives its state a new version, sent to the gateway at the next sync.
-The client's page says « En attente de la passerelle » until the gateway
-confirmed that version: the change applies on the gateway only then. A
+The client's « Ce qui manque » says « En attente de la passerelle » until
+the gateway confirmed that version: the change applies on the gateway only then. A
 client without a price, or before the first exchange rate, has no state.
 `client states refused by the gateway` in the admin's logs, and on the
 client's page: either the blocking threshold is under the gateway's floor

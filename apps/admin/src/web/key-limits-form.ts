@@ -1,9 +1,12 @@
 import {
   type AppKeyLimits,
+  type AppKeyListing,
   appKeyLimitsSchema,
   PROVIDER_OPERATIONS,
   providerModelSchema,
 } from "@iamlucasb/metered-protocol";
+import type { AuditLog } from "../audit-log";
+import type { GatewayClient } from "../gateway-client";
 import { formatUsdShort, parseDecimal } from "./format";
 import type { KeyLimitsFields } from "./operation-views";
 
@@ -90,4 +93,32 @@ export function parseKeyLimitsForm(form: Record<string, unknown>): {
     );
   }
   return { fields, limits: null, errors };
+}
+
+/**
+ * Sets a key's limits on the gateway and journals them; false when no
+ * active key has this id.
+ */
+export async function saveKeyLimits(
+  dependencies: {
+    readonly gateway: Pick<GatewayClient, "setAppKeyLimits">;
+    readonly auditLog: AuditLog;
+  },
+  listing: AppKeyListing,
+  limits: AppKeyLimits,
+): Promise<boolean> {
+  if (!(await dependencies.gateway.setAppKeyLimits(listing.id, limits))) {
+    return false;
+  }
+  dependencies.auditLog.append("operator", "app_key.limits_set", {
+    keyId: listing.id,
+    app: listing.app,
+    safetyCapPerDayMicroUsd: limits.safetyCapPerDayMicroUsd,
+    safetyCapPer30DaysMicroUsd: limits.safetyCapPer30DaysMicroUsd,
+    reservedCostPerCallMicroUsd: limits.reservedCostPerCallMicroUsd,
+    operations: limits.operations?.join(", ") ?? null,
+    models: limits.models?.join(", ") ?? null,
+    allowUnpricedModels: limits.allowUnpricedModels,
+  });
+  return true;
 }

@@ -1,6 +1,8 @@
 /** @jsxImportSource hono/jsx */
 import {
   BarePage,
+  Dialog,
+  DialogButton,
   type Notice,
   NoticeBox,
   Page,
@@ -76,9 +78,13 @@ export function SignInView(props: { notice?: Notice | null }) {
         </button>
         <p class="notice notice-error" data-role="error" hidden />
       </div>
-      <details class="card">
-        <summary>Utiliser un code de secours</summary>
-        <form method="post" action="/sign-in/recovery-code">
+      <p>
+        <DialogButton dialog="recovery-code" class="link">
+          Utiliser un code de secours
+        </DialogButton>
+      </p>
+      <Dialog id="recovery-code" title="Se connecter avec un code de secours">
+        <form method="post" action="/sign-in/recovery-code" class="stack">
           <label>
             Code de secours
             <input
@@ -95,7 +101,7 @@ export function SignInView(props: { notice?: Notice | null }) {
           </p>
           <button type="submit">Se connecter</button>
         </form>
-      </details>
+      </Dialog>
     </BarePage>
   );
 }

@@ -1,82 +1,63 @@
 /** @jsxImportSource hono/jsx */
 import { createHash } from "node:crypto";
 import type { Child } from "hono/jsx";
+import type { ClientStanding } from "../billing/readiness";
 import { formatCount, formatCreditsOf } from "./format";
 
 /**
- * The screens of the signed-in admin, in the order of the sidebar, by group;
- * `go`: the letter that follows `g` to open the screen from the keyboard.
+ * The screens of the signed-in admin, in the order of the sidebar;
+ * `go`: the letter that follows `g` to open the screen from the keyboard;
+ * `settings`: a tab of « Réglages », out of the sidebar.
  */
 export const SCREENS = [
-  {
-    key: "overview",
-    href: "/",
-    label: "Vue d'ensemble",
-    group: "Pilotage",
-    go: "o",
-  },
-  {
-    key: "usage",
-    href: "/usage",
-    label: "Consommation",
-    group: "Pilotage",
-    go: "u",
-  },
-  {
-    key: "clients",
-    href: "/clients",
-    label: "Clients",
-    group: "Facturation",
-    go: "c",
-  },
-  {
-    key: "settings",
-    href: "/settings",
-    label: "Réglages",
-    group: "Facturation",
-    go: "r",
-  },
-  {
-    key: "keys",
-    href: "/keys",
-    label: "Clés d'app",
-    group: "Passerelle",
-    go: "k",
-  },
+  { key: "overview", href: "/", label: "Vue d'ensemble", go: "o" },
+  { key: "usage", href: "/usage", label: "Consommation", go: "u" },
+  { key: "clients", href: "/clients", label: "Clients", go: "c" },
+  { key: "keys", href: "/keys", label: "Apps", go: "k" },
+  { key: "settings", href: "/settings", label: "Réglages", go: "r" },
   {
     key: "prices",
     href: "/prices",
     label: "Grille de prix",
-    group: "Passerelle",
     go: "p",
+    settings: true,
   },
-  { key: "audit", href: "/audit", label: "Journal", group: "Admin", go: "j" },
   {
     key: "security",
     href: "/security",
     label: "Sécurité",
-    group: "Admin",
     go: "s",
+    settings: true,
   },
+  { key: "audit", href: "/audit", label: "Journal", go: "j", settings: true },
 ] as const;
 
 export type ScreenKey = (typeof SCREENS)[number]["key"];
 
-/** Where a client's balance stands, as the sidebar and the lists show it. */
-export type BalanceState = "ok" | "low" | "spent" | "inactive";
+/** The tabs of « Réglages »: its own screen first. */
+const SETTINGS_TABS = SCREENS.filter(
+  (screen) => screen.key === "settings" || "settings" in screen,
+);
 
-/** A client's state: spent at zero or below, low under its alert threshold. */
-export function balanceStateOf(
-  client: {
-    readonly active: boolean;
-    readonly lowBalanceThresholdHundredths: number;
-  },
-  balanceHundredths: number,
-): BalanceState {
-  if (!client.active) return "inactive";
-  if (balanceHundredths <= 0) return "spent";
-  if (balanceHundredths < client.lowBalanceThresholdHundredths) return "low";
-  return "ok";
+/** A tab of « Réglages » lights « Réglages » in the sidebar. */
+function sidebarScreen(screen: ScreenKey | null): ScreenKey | null {
+  return SETTINGS_TABS.some((tab) => tab.key === screen) ? "settings" : screen;
+}
+
+/** The tabs of « Réglages », above the content of each. */
+function SettingsTabs(props: { current: ScreenKey }) {
+  return (
+    <nav class="tabs page-tabs" aria-label="Onglets des réglages">
+      {SETTINGS_TABS.map((tab) => (
+        <a
+          href={tab.href}
+          aria-current={tab.key === props.current ? "page" : undefined}
+        >
+          {tab.key === "settings" ? "Général" : tab.label}
+        </a>
+      ))}
+    </nav>
+  );
 }
 
 /** A client as the sidebar lists it, with its balance. */
@@ -84,7 +65,7 @@ export type SidebarClient = {
   readonly id: number;
   readonly name: string;
   readonly balanceHundredths: number;
-  readonly state: BalanceState;
+  readonly standing: ClientStanding;
 };
 
 /** What every signed-in page needs: the session, and the sidebar's clients. */
@@ -140,37 +121,41 @@ export function NoticeBox(props: { notice: Notice | null | undefined }) {
   );
 }
 
-const STATE_LABELS: Record<BalanceState, string> = {
-  ok: "solde suffisant",
-  low: "sous le seuil",
-  spent: "épuisé",
-  inactive: "inactif",
+/**
+ * Each standing: its words and its tone. The sidebar's dot and the badges
+ * of the lists and the client's page say the same thing (GLOSSARY:
+ * Standing).
+ */
+const STANDINGS: Record<
+  ClientStanding,
+  {
+    readonly label: string;
+    readonly tone: "ok" | "info" | "warn" | "error" | "muted";
+  }
+> = {
+  active: { label: "actif", tone: "ok" },
+  pending: { label: "en attente", tone: "info" },
+  low: { label: "solde bas", tone: "warn" },
+  not_ready: { label: "pas prêt", tone: "warn" },
+  blocked: { label: "bloqué", tone: "error" },
+  inactive: { label: "inactif", tone: "muted" },
 };
 
-const STATE_BADGES: Record<BalanceState, string> = {
-  ok: "badge-ok",
-  low: "badge-warn",
-  spent: "badge-error",
-  inactive: "badge-muted",
-};
-
-/** A balance state as a chip: `ok`, `sous le seuil`, `épuisé`, `inactif`. */
-export function StateBadge(props: { state: BalanceState }) {
-  return (
-    <span class={`badge ${STATE_BADGES[props.state]}`}>
-      {props.state === "ok" ? "ok" : STATE_LABELS[props.state]}
-    </span>
-  );
+/** A client's standing as a chip: actif, solde bas, bloqué… */
+export function StandingBadge(props: { standing: ClientStanding }) {
+  const { label, tone } = STANDINGS[props.standing];
+  return <span class={`badge badge-${tone}`}>{label}</span>;
 }
 
-/** A coloured dot for a balance state, its meaning in words for readers. */
-export function StateDot(props: { state: BalanceState }) {
+/** A coloured dot for a client's standing, its meaning in words for readers. */
+export function StandingDot(props: { standing: ClientStanding }) {
+  const { label, tone } = STANDINGS[props.standing];
   return (
     <span
-      class={`dot dot-${props.state}`}
+      class={`dot dot-${tone}`}
       role="img"
-      aria-label={STATE_LABELS[props.state]}
-      title={STATE_LABELS[props.state]}
+      aria-label={label}
+      title={label}
     />
   );
 }
@@ -180,7 +165,6 @@ function Sidebar(props: {
   clientId: number | null;
   session: PageSession;
 }) {
-  const groups = [...new Set(SCREENS.map((screen) => screen.group))];
   return (
     <aside class="side">
       <div class="side-top">
@@ -205,55 +189,38 @@ function Sidebar(props: {
           Rechercher… <kbd>⌘K</kbd>
         </button>
         <nav aria-label="Écrans">
-          {groups.map((group) => (
+          {SCREENS.filter((screen) => !("settings" in screen)).map((screen) => (
             <>
-              <p class="side-group">{group}</p>
-              {SCREENS.filter((screen) => screen.group === group).map(
-                (screen) => (
-                  <>
-                    <a
-                      href={screen.href}
-                      data-go={screen.go}
-                      aria-current={
-                        screen.key === props.screen && props.clientId === null
-                          ? "page"
-                          : undefined
-                      }
+              <a
+                href={screen.href}
+                aria-current={
+                  screen.key === sidebarScreen(props.screen) &&
+                  props.clientId === null
+                    ? "page"
+                    : undefined
+                }
+              >
+                {screen.label} <kbd>g {screen.go}</kbd>
+              </a>
+              {screen.key === "clients" &&
+                props.session.clients.map((client) => (
+                  <a
+                    class="side-client"
+                    href={`/clients/${client.id}`}
+                    aria-current={
+                      client.id === props.clientId ? "page" : undefined
+                    }
+                  >
+                    <StandingDot standing={client.standing} />
+                    <span class="side-client-name">{client.name}</span>
+                    <span
+                      class={client.balanceHundredths < 0 ? "num neg" : "num"}
+                      title={`Solde : ${formatCreditsOf(client.balanceHundredths)}`}
                     >
-                      {screen.label} <kbd>g {screen.go}</kbd>
-                    </a>
-                    {screen.key === "clients" &&
-                      props.session.clients.map((client) => (
-                        <a
-                          class="side-client"
-                          href={`/clients/${client.id}`}
-                          aria-current={
-                            client.id === props.clientId ? "page" : undefined
-                          }
-                        >
-                          <StateDot state={client.state} />
-                          <span class="side-client-name">{client.name}</span>
-                          <span
-                            class={
-                              client.balanceHundredths < 0 ? "num neg" : "num"
-                            }
-                            title={`Solde : ${formatCreditsOf(client.balanceHundredths)}`}
-                          >
-                            {formatCount(
-                              Math.round(client.balanceHundredths / 100),
-                            )}
-                          </span>
-                        </a>
-                      ))}
-                    {screen.key === "clients" &&
-                      props.session.clients.length > 0 && (
-                        <span class="side-legend">
-                          à droite : le solde en crédits, arrondi
-                        </span>
-                      )}
-                  </>
-                ),
-              )}
+                      {formatCount(Math.round(client.balanceHundredths / 100))}
+                    </span>
+                  </a>
+                ))}
             </>
           ))}
         </nav>
@@ -357,7 +324,11 @@ function ShortcutHelp() {
               <dt>
                 <kbd>g</kbd> <kbd>{screen.go}</kbd>
               </dt>
-              <dd>{screen.label}</dd>
+              <dd>
+                <a href={screen.href} data-go={screen.go}>
+                  {screen.label}
+                </a>
+              </dd>
             </>
           ))}
           <dt>
@@ -418,6 +389,10 @@ export function Page(props: {
             )}
           </header>
           <main class="content">
+            {props.screen !== null &&
+              SETTINGS_TABS.some((tab) => tab.key === props.screen) && (
+                <SettingsTabs current={props.screen} />
+              )}
             <NoticeBox notice={props.notice} />
             {props.children}
           </main>
@@ -454,11 +429,90 @@ export function BarePage(props: {
   );
 }
 
+/** An id made of a title: lowercase letters, digits and dashes. */
+function slugOf(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+/**
+ * An explanation behind a « ? »: a button that opens it as a popover,
+ * without script, keyboard reachable; it closes with Esc or a click outside.
+ */
+export function Help(props: { id: string; children?: Child }) {
+  const id = `help-${props.id}`;
+  return (
+    <>
+      <button
+        type="button"
+        class="help-button"
+        popovertarget={id}
+        aria-label="Aide"
+        title="Aide"
+      >
+        ?
+      </button>
+      <div id={id} popover="auto" class="help-tip" role="note">
+        {props.children}
+      </div>
+    </>
+  );
+}
+
+/**
+ * A dialog, opened by a {@link DialogButton} of the same id without
+ * script (the `popover` attribute); Esc, a click outside or « Fermer »
+ * closes it.
+ */
+export function Dialog(props: { id: string; title: string; children?: Child }) {
+  return (
+    <div
+      id={props.id}
+      popover="auto"
+      class="dialog"
+      role="dialog"
+      aria-labelledby={`${props.id}-title`}
+    >
+      <header>
+        <h2 id={`${props.id}-title`}>{props.title}</h2>
+        <button
+          type="button"
+          class="link"
+          popovertarget={props.id}
+          popovertargetaction="hide"
+        >
+          Fermer
+        </button>
+      </header>
+      {props.children}
+    </div>
+  );
+}
+
+/** The button that opens a {@link Dialog}. */
+export function DialogButton(props: {
+  dialog: string;
+  class?: string | undefined;
+  children?: Child;
+}) {
+  return (
+    <button type="button" class={props.class} popovertarget={props.dialog}>
+      {props.children}
+    </button>
+  );
+}
+
 /** A framed block of a screen: a title, an optional aside, the content. */
 export function Panel(props: {
   title: string;
   /** Right of the title: a count, a unit, a link, a small form. */
   meta?: Child;
+  /** An explanation, behind a « ? » next to the title. */
+  help?: Child;
   id?: string;
   class?: string;
   children?: Child;
@@ -470,6 +524,9 @@ export function Panel(props: {
     >
       <header>
         <h2>{props.title}</h2>
+        {props.help !== undefined && (
+          <Help id={props.id ?? slugOf(props.title)}>{props.help}</Help>
+        )}
         {props.meta !== undefined && <div class="panel-meta">{props.meta}</div>}
       </header>
       {props.children}

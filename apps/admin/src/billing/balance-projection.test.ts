@@ -28,17 +28,38 @@ describe("projectBalance", () => {
         },
       ],
       "2030-03-02",
+      0,
     );
     // 6 000 credits in 30 days: 200 a day; 445 credits last 222 days.
     expect(projection).toEqual({
-      kind: "zero_on",
+      kind: "threshold_on",
       day: "2030-10-10",
       consumedHundredths: 6_000,
       balanceHundredths: 44_500,
     });
   });
 
-  it("has no zero to date without consumption, or once the balance is spent", () => {
+  it("dates the day the balance goes under the blocking threshold, an overdraft included", () => {
+    const history = [
+      {
+        day: "2030-03-01",
+        balanceHundredths: 1_000,
+        consumedHundredths: 3_000,
+      },
+    ];
+    // A credit a day: 10 credits above a threshold of 0 last 10 days; with
+    // an overdraft of 20 credits, 30 credits last 30 days.
+    expect(projectBalance(history, "2030-03-01", 0)).toMatchObject({
+      kind: "threshold_on",
+      day: "2030-03-11",
+    });
+    expect(projectBalance(history, "2030-03-01", -2_000)).toMatchObject({
+      kind: "threshold_on",
+      day: "2030-03-31",
+    });
+  });
+
+  it("has no day to date without consumption, or once the balance is under the threshold", () => {
     expect(
       projectBalance(
         [
@@ -49,15 +70,31 @@ describe("projectBalance", () => {
           },
         ],
         "2030-03-01",
+        0,
       ),
     ).toEqual({ kind: "no_consumption", balanceHundredths: 10_000 });
+    // At the threshold, calls still pass (ADR 0032); under it, they do not.
     expect(
       projectBalance(
-        [{ day: "2030-02-25", balanceHundredths: 0, consumedHundredths: 500 }],
+        [
+          {
+            day: "2030-02-25",
+            balanceHundredths: -500,
+            consumedHundredths: 500,
+          },
+        ],
         "2030-03-01",
+        -500,
       ),
-    ).toEqual({ kind: "spent", balanceHundredths: 0 });
-    expect(projectBalance([], "2030-03-01")).toEqual({
+    ).toMatchObject({ kind: "threshold_on", day: "2030-03-01" });
+    expect(
+      projectBalance(
+        [{ day: "2030-02-25", balanceHundredths: -1, consumedHundredths: 500 }],
+        "2030-03-01",
+        0,
+      ),
+    ).toEqual({ kind: "blocked", balanceHundredths: -1 });
+    expect(projectBalance([], "2030-03-01", 0)).toEqual({
       kind: "no_consumption",
       balanceHundredths: 0,
     });

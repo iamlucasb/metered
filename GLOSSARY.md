@@ -296,6 +296,23 @@ A change of a client whose state the gateway has not confirmed yet; it
 applies on the gateway only once confirmed.
 _Avoid_: Unsynced change, draft
 
+**Ready**:
+A client whose apps' calls go through and get debited: an exchange rate
+in force, a tariff, an attached app with an active app key and an active
+app signing key, its client state confirmed by the gateway, and a balance
+not under its blocking threshold. An app is ready when it is attached to a
+client and has both keys active.
+_Avoid_: Configured, set up, complete
+
+**Standing**:
+How the admin names a client, the same in the sidebar, the clients list
+and the client's page: active (ready), pending (ready but for a change the
+gateway has not confirmed yet), low (under its low-balance threshold, its
+calls still pass), not ready (something but the balance missing), blocked
+(under its blocking threshold, as the balance alerts and the gateway count
+it, ADR 0033), or inactive.
+_Avoid_: Status, health
+
 **Invoice reference**:
 What the admin keeps of an invoice issued in the e-invoicing platform: its
 number, date, amount, the credits it grants, when it was paid, and the
