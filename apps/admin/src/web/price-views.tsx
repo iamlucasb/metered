@@ -26,6 +26,8 @@ import {
 } from "./format";
 import {
   ActionForm,
+  Dialog,
+  DialogButton,
   type Notice,
   Page,
   type PageSession,
@@ -461,12 +463,11 @@ function DraftsPanel(props: {
           </tbody>
         </table>
       )}
-      <details class="disclosure" id="import" open={props.drafts.length === 0}>
-        <summary>Importer un brouillon depuis models.dev</summary>
+      <Dialog id="import" title="Importer un brouillon depuis models.dev">
         <ActionForm
           action="/prices/import"
           csrfToken={props.session.csrfToken}
-          class="inline panel-body"
+          class="stack"
         >
           <label>
             Commit (40 caractères)
@@ -498,13 +499,13 @@ function DraftsPanel(props: {
         <ActionForm
           action="/prices/drafts"
           csrfToken={props.session.csrfToken}
-          class="inline panel-body"
+          class="stack"
         >
           <button type="submit" class="secondary">
             Brouillon de mes prix seuls, sans lire models.dev
           </button>
         </ActionForm>
-      </details>
+      </Dialog>
     </Panel>
   );
 }
@@ -604,9 +605,9 @@ export function PricesView(props: {
       session={props.session}
       notice={props.notice}
       actions={
-        <a class="button small" href="#import">
+        <DialogButton dialog="import" class="small">
           Importer
-        </a>
+        </DialogButton>
       }
     >
       <ActiveListPanel

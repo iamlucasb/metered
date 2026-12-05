@@ -1996,13 +1996,16 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(
       auditLog
         .entries({ limit: 20 })
-        .map((entry) => [entry.action, entry.details["app"] ?? null]),
+        .map((entry) => ({ action: entry.action, details: entry.details })),
     ).toEqual(
-      expect.arrayContaining([
-        ["client.app_attached", "sample-app-prod"],
-        ["app_key.created", "sample-app-prod"],
-        ["app_signing_key.added", "sample-app-prod"],
-      ]),
+      expect.arrayContaining(
+        ["client.app_attached", "app_key.created", "app_signing_key.added"].map(
+          (action) => ({
+            action,
+            details: expect.objectContaining({ app: "sample-app-prod" }),
+          }),
+        ),
+      ),
     );
     // No folded form on any tab of the client.
     for (const tab of ["", "/apps", "/settings", "/billing"]) {
