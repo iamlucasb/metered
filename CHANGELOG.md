@@ -9,6 +9,12 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+A call may ask the gateway for a region, `/eu/…`, and is served there or
+refused, never elsewhere (#42, ADR 0037). Upgrading from 0.3.4: nothing to
+do when `VERTEX_LOCATION` is `eu` or an EU region; see the Gateway entry.
+
 ### Gateway
 
 - A call may ask for a region with a path prefix, `/eu/…` before any
@@ -251,7 +257,8 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/iamlucasb/metered/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/iamlucasb/metered/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/iamlucasb/metered/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/iamlucasb/metered/compare/v0.3.1...v0.3.2
