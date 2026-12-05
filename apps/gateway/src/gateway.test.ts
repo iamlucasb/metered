@@ -542,8 +542,29 @@ describe("regions", () => {
     },
   );
 
-  it("answers 404 on a region prefix before a path that is not a route", async () => {
-    for (const path of ["/eu/openai/files", "/eu/eu/openai/responses"]) {
+  it("answers 503 provider_not_configured, not region_not_served, for a region of a provider without credentials", async () => {
+    restartWith({ GOOGLE_SERVICE_ACCOUNT_JSON: "" });
+    const response = await gateway.post(`/eu${geminiPath}`, {
+      auth: "goog",
+      headers: REFS,
+    });
+    await expectMeteredError(
+      response,
+      gateway.logs,
+      503,
+      "provider_not_configured",
+    );
+    expect(gateway.provider.received).toHaveLength(0);
+  });
+
+  it("answers 404 on a first segment that is not a region label, and on a region prefix before a path that is not a route", async () => {
+    for (const path of [
+      "/EU/openai/responses",
+      "/e/openai/responses",
+      "/1x/openai/responses",
+      "/eu/openai/files",
+      "/eu/eu/openai/responses",
+    ]) {
       const response = await gateway.post(path, { headers: REFS });
       await expectMeteredError(response, gateway.logs, 404, "unknown_route");
     }

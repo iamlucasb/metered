@@ -120,9 +120,40 @@ describe("loadConfig", () => {
     },
   );
 
-  it.each(["us", "global", "us-central1", "europe"])(
-    "serves no region at VERTEX_LOCATION %s, outside the EU, without a region table",
-    (location) => {
+  // Google Cloud's regions in EU member states (Vertex AI and Compute
+  // Engine locations pages, read on 2026-12-05).
+  it.each([
+    "europe-west1",
+    "europe-west3",
+    "europe-west4",
+    "europe-west8",
+    "europe-west9",
+    "europe-west10",
+    "europe-west12",
+    "europe-north1",
+    "europe-north2",
+    "europe-central2",
+    "europe-southwest1",
+  ])("counts %s, in an EU member state, as in the EU", (location) => {
+    const config = loadConfig({
+      ...minimal,
+      GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
+      VERTEX_LOCATION: location,
+    });
+    expect(config.vertex?.regions.get("eu")?.location).toBe(location);
+  });
+
+  it.each([
+    ["us", "us"],
+    ["global", "global"],
+    ["us-central1", "us-central1"],
+    ["europe", "europe"],
+    ["London", "europe-west2"],
+    ["Zurich", "europe-west6"],
+    ["a europe-* location not known yet", "europe-west99"],
+  ])(
+    "serves no region at VERTEX_LOCATION %s, not in the EU list, without a region table",
+    (_, location) => {
       const config = loadConfig({
         ...minimal,
         GOOGLE_SERVICE_ACCOUNT_JSON: serviceAccount,
@@ -188,7 +219,14 @@ describe("loadConfig", () => {
   });
 
   it("refuses to start when the eu region points outside the EU", () => {
-    for (const location of ["us-central1", "global", "us"]) {
+    for (const location of [
+      "us-central1",
+      "global",
+      "us",
+      "europe-west2",
+      "europe-west6",
+      "europe-west99",
+    ]) {
       expect(() =>
         loadConfig({
           ...minimal,
@@ -196,7 +234,7 @@ describe("loadConfig", () => {
           VERTEX_REGION_LOCATIONS: `eu=${location}`,
         }),
       ).toThrow(
-        "VERTEX_REGION_LOCATIONS: eu must be eu or a europe-* location",
+        "VERTEX_REGION_LOCATIONS: eu must be eu or a Vertex AI location in an EU member state",
       );
     }
   });
@@ -205,7 +243,7 @@ describe("loadConfig", () => {
     ["no location", "eu"],
     ["an empty entry", "eu=europe-west1,"],
     ["a label in capitals", "EU=europe-west1"],
-    ["a location that could change the address", "eu=europe-west1.evil/x"],
+    ["a location that could change the address", "eu=europe-west1.example/x"],
     ["a region twice", "eu=europe-west1,eu=europe-west4"],
   ])("refuses a region table with %s", (_, table) => {
     expect(() =>

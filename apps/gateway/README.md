@@ -33,20 +33,31 @@ Each path above may start with a region, `/<region>/`, such as
 or `/eu/v1/ocr`: the call then goes to the provider's upstream in that
 region, or nowhere
 ([ADR 0037](../../docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).
-A region is a lowercase label (`a-z 0-9 -`, 2 to 31 characters); only `eu`
-is defined today. Without a prefix, a call goes to the default upstream,
-as before.
+A region is a label of 2 to 31 characters of `a-z 0-9 -`, starting with a
+letter; only `eu` is defined today. Without a prefix, a call goes to the
+default upstream, as before.
 
-| Provider | Regions served                                                                                                                      |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Gemini   | Those of `VERTEX_REGION_LOCATIONS`; without it, `eu` at `VERTEX_LOCATION` when that location is `eu` or `europe-*`, none otherwise. |
-| OpenAI   | None yet.                                                                                                                           |
-| Mistral  | None yet.                                                                                                                           |
+| Provider | Regions served                                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Gemini   | Those of `VERTEX_REGION_LOCATIONS`; without it, `eu` at `VERTEX_LOCATION` when that location is in the EU (below), none otherwise. |
+| OpenAI   | None yet.                                                                                                                          |
+| Mistral  | None yet.                                                                                                                          |
 
 A region the gateway does not serve for the path's provider, or an unknown
 label, is refused with `400 region_not_served` before anything is sent:
-the gateway never relays the call to another region. A prefix before a
-path that is not a route answers `404`.
+the gateway never relays the call to another region. A first segment that
+is not a label (`/EU/…`) is not a prefix, and a prefix before a path that
+is not a route answers `404` too. A provider without credentials answers
+`503 provider_not_configured`, whatever the region.
+
+A Vertex AI location is in the EU when it is `eu` or a Google Cloud region
+in an EU member state: `europe-west1`, `europe-west3`, `europe-west4`,
+`europe-west8`, `europe-west9`, `europe-west10`, `europe-west12`,
+`europe-north1`, `europe-north2`, `europe-central2` and
+`europe-southwest1` (Google Cloud's locations pages, read on 2026-12-05).
+`europe-west2` (London) and `europe-west6` (Zurich) are not; nor is a
+location missing from the list. The gateway does not start when the `eu`
+entry of `VERTEX_REGION_LOCATIONS` is not on it.
 
 Each call may carry `X-Copy-Ref` and `X-Attempt-Ref`: both or neither, 16
 to 64 characters of `A-Z a-z 0-9 _ -`
@@ -80,13 +91,12 @@ Every relayed response carries the live balance in `X-Metered-Balance`,
 unchanged.
 
 Errors the gateway answers itself (`400` bad refs, a refused call or a
-region not served, `401`
-bad key, `402` credits exhausted, `403` an operation or model the key may
-not use, a model without a price, or an app attached to no client, `404`,
-`408` body not received in time, `413` body too large, `429` too many calls
-in flight or a safety cap reached, `500` gateway failure, `502` provider
-unreachable, `503` provider not configured or balance unknown, `504`
-provider timeout) are JSON: `{"error": {"type": "…", "message":
+region not served, `401` bad key, `402` credits exhausted, `403` an
+operation or model the key may not use, a model without a price, or an app
+attached to no client, `404`, `408` body not received in time, `413` body
+too large, `429` too many calls in flight or a safety cap reached, `500`
+gateway failure, `502` provider unreachable, `503` provider not configured
+or balance unknown, `504` provider timeout) are JSON: `{"error": {"type": "…", "message":
 "…"}}`, with the type in the `X-Metered-Error` header and a request id in
 `X-Metered-Request-Id`, also in the gateway's log line for the request.
 The type sets the status, as `METERED_ERROR_STATUS` of `packages/protocol`
@@ -149,7 +159,7 @@ one form, not both.
 | `VERTEX_LOCATION`              | `eu`                        | `eu`, `us`, `global` or a region.                                                                     |
 | `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                                                    |
 | `VERTEX_REGION_LOCATIONS`      | see [Regions](#regions)     | The Vertex AI location of each region, `eu=europe-west1,us=us-central1`; `eu` in the EU.              |
-| `VERTEX_BASE_URL`              | from the location           | Replaces the address of every location (fake providers).                                              |
+| `VERTEX_BASE_URL`              | from the location           | Tests and `bun run dev` only, never in production: replaces every location's address (ADR 0037).      |
 | `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                                                       |
 | `MAX_BODY_BYTES`               | `16777216`                  | Larger requests get `413`; a larger JSON response has no usage read (unknown usage).                  |
 | `MAX_CONCURRENT_CALLS_PER_KEY` | `8`                         | More calls in flight on one key get `429`.                                                            |
@@ -314,7 +324,8 @@ both, the gateway sits on a network shared with the consuming apps, with no
 published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
-of its usage record, and the `region` it asked for, null without one), `call refused` lines (status and reason; the provider and region of a
+of its usage record, and the `region` it asked for, null without one),
+`call refused` lines (status and reason; the provider and region of a
 `region_not_served`), and
 `price missing`, `usage unknown`, `provider unreachable`,
 `provider stream cut`, `usage record not written`, `request failed` (an

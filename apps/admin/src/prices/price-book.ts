@@ -6,7 +6,7 @@ import {
   type PriceList,
   type Provider,
   priceListSchema,
-  regionSchema,
+  providerLocationSchema,
 } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import { migrate } from "../admin-database";
@@ -789,7 +789,7 @@ export function createPriceBook(dependencies: {
     async importDraft(request, actor = "operator") {
       const commit = commitSchema.parse(request.commit);
       for (const model of request.added) {
-        if (model.region !== null) regionSchema.parse(model.region);
+        if (model.region !== null) providerLocationSchema.parse(model.region);
       }
       return makeDraft(commit, request.added, actor);
     },

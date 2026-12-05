@@ -64,7 +64,8 @@ Ask for a region per call with a path prefix, `/<region>/` before the
 relayed path (`/eu/openai/responses`, `/eu/genai/v1beta/models/…`): the
 gateway relays the call there or answers `region_not_served`, never
 relaying it elsewhere. Only `eu` is defined today; `regionSchema` checks
-a label.
+a label (a letter first, then `a-z 0-9 -`); a first segment that is not
+one is not a prefix, and the gateway answers `404 unknown_route`.
 
 ```ts
 if (error?.type === "region_not_served") {

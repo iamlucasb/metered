@@ -258,8 +258,9 @@ app's: metered only knows the refs.
 ## 7. Ask for a region
 
 A call that must run in a region carries it as the first segment of its
-path, before the route: `/<region>/`, a lowercase label. Only `eu` is
-defined today:
+path, before the route: `/<region>/`, a label of 2 to 31 characters of
+`a-z 0-9 -` starting with a letter (`regionSchema` of the package). Only
+`eu` is defined today:
 
 ```
 POST /eu/genai/v1beta/models/<model>:generateContent
@@ -280,8 +281,12 @@ SDK's base URL: `{gateway}/eu/openai`, `{gateway}/eu/genai`,
   for that provider or a label it does not know. It never sends the call
   to another region. Do not retry: the answer changes only with the
   operator's configuration. Today only Gemini can be served in `eu`,
-  when the operator's Vertex AI configuration has an EU location for it;
-  OpenAI and Mistral are served in no region.
+  when the operator's Vertex AI configuration has a location in an EU
+  member state for it; OpenAI and Mistral are served in no region.
+- A first segment that is not a label (`/EU/…`) is not a region prefix:
+  the path is no route, **`404 unknown_route`**. A provider the gateway has
+  no credentials for answers **`503 provider_not_configured`**, whatever
+  the region.
 - The choice is per call: calls of the same app and provider may ask for
   different regions, or none.
 

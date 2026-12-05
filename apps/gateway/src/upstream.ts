@@ -40,10 +40,10 @@ export type UpstreamMatch =
  *   `:streamGenerateContent`): the Gemini API shape, sent to the same model
  *   on Vertex AI, at the configured project and location;
  * - `/v1/ocr`, `/v1/embeddings`: Mistral.
- * Each may follow a region prefix, `/eu/openai/responses`: the call goes to
- * that region's upstream, or nowhere when the provider is not served there
- * (ADR 0037). Each provider is called with the operator's credentials, as a
- * bearer token.
+ * Each may be preceded by a region prefix, `/eu/openai/responses`: the
+ * call goes to that region's upstream, or nowhere when the provider is not
+ * served there (ADR 0037). Each provider is called with the operator's
+ * credentials, as a bearer token.
  */
 export type Upstream = {
   match(pathname: string, search: string): UpstreamMatch;
@@ -102,8 +102,43 @@ export function createUpstream(config: Config): Upstream {
     };
   }
 
-  /** A path without its region prefix, and the region it asks for. */
-  function route(
+  /**
+   * Gemini goes to Vertex AI, at the location of the call's region, or at
+   * `VERTEX_LOCATION` without one: a region missing from the table is not
+   * served (ADR 0037).
+   */
+  function vertexCall(
+    model: string,
+    method: Operation,
+    search: string,
+    region: string | null,
+  ): UpstreamMatch {
+    const vertex = config.vertex;
+    if (vertex === null) return { kind: "not-configured", provider: "gemini" };
+    let at: VertexLocation | undefined = vertex;
+    if (region !== null) {
+      at = vertex.regions.get(region);
+      if (at === undefined) {
+        return { kind: "region-not-served", provider: "gemini", region };
+      }
+    }
+    return {
+      kind: "call",
+      call: {
+        provider: "gemini",
+        operation: method,
+        model,
+        region,
+        url:
+          `${at.baseUrl}/${vertex.apiVersion}/projects/${vertex.project}` +
+          `/locations/${at.location}/publishers/google/models/${model}:${method}` +
+          forwardedSearch(method, search),
+      },
+    };
+  }
+
+  /** Where a path, its region prefix taken off, goes for that region. */
+  function matchPath(
     pathname: string,
     search: string,
     region: string | null,
@@ -121,34 +156,12 @@ export function createUpstream(config: Config): Upstream {
     const gemini = GEMINI_PATH.exec(pathname);
     if (gemini === null) return { kind: "unknown" };
     const [, model, method] = gemini as unknown as [string, string, Operation];
-    const vertex = config.vertex;
-    if (vertex === null) return { kind: "not-configured", provider: "gemini" };
-    let place: VertexLocation = vertex;
-    if (region !== null) {
-      const served = vertex.regions.get(region);
-      if (served === undefined) {
-        return { kind: "region-not-served", provider: "gemini", region };
-      }
-      place = served;
-    }
-    return {
-      kind: "call",
-      call: {
-        provider: "gemini",
-        operation: method,
-        model,
-        region,
-        url:
-          `${place.baseUrl}/${vertex.apiVersion}/projects/${vertex.project}` +
-          `/locations/${place.location}/publishers/google/models/${model}:${method}` +
-          forwardedSearch(method, search),
-      },
-    };
+    return vertexCall(model, method, search, region);
   }
 
   return {
     match(pathname, search) {
-      const unprefixed = route(pathname, search, null);
+      const unprefixed = matchPath(pathname, search, null);
       if (unprefixed.kind !== "unknown") return unprefixed;
       const prefix = REGION_PREFIX.exec(pathname);
       const region = prefix?.[1];
@@ -160,7 +173,7 @@ export function createUpstream(config: Config): Upstream {
       ) {
         return { kind: "unknown" };
       }
-      return route(rest, search, region);
+      return matchPath(rest, search, region);
     },
     async credentials(provider) {
       switch (provider) {

@@ -84,16 +84,16 @@ The path a consuming app's calls take for one provider family: through the
 gateway, or direct to the provider.
 _Avoid_: Endpoint, channel
 
-**Region**:
-Where a consuming app asks the provider to run one call, such as `eu`: the
-gateway relays the call to its upstream in that region, or refuses it,
-never elsewhere.
-_Avoid_: Location (that is the provider's place a region maps to), zone,
-residency
-
 **Direct route**:
 A route that bypasses the gateway; its calls are not metered by the gateway.
 _Avoid_: Bypass, fallback mode
+
+**Region**:
+Where a consuming app asks the provider to run one call, such as `eu`: the
+gateway relays the call to the provider in that region, or refuses it,
+never elsewhere.
+_Avoid_: Location (that is the provider's place a region maps to), zone,
+residency
 
 **Pass-through**:
 Relaying a request and its response without changing their bodies.

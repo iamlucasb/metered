@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   createSignedRequestVerifier,
+  providerLocationSchema,
   regionSchema,
 } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
@@ -33,9 +34,6 @@ const baseUrl = (fallback: string) =>
     (value ?? fallback).replace(/\/+$/, ""),
   );
 
-/** A Vertex AI location, such as `eu` or `europe-west4`: part of its address. */
-const vertexLocationSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
-
 const envSchema = z.object({
   PORT: positiveInt(8080),
   /** The data volume: the SQLite file lives there. */
@@ -63,7 +61,7 @@ const envSchema = z.object({
   GOOGLE_SERVICE_ACCOUNT_JSON: optional(z.string()),
   /** Defaults to the project of the service account. */
   VERTEX_PROJECT: optional(z.string().regex(/^[a-z][a-z0-9-]{4,61}$/)),
-  VERTEX_LOCATION: optional(vertexLocationSchema),
+  VERTEX_LOCATION: optional(providerLocationSchema),
   /**
    * The Vertex AI location of each region a call may ask for, such as
    * `eu=europe-west1,us=us-central1`; absent: `eu` at `VERTEX_LOCATION`
@@ -121,16 +119,16 @@ export type Config = {
     readonly baseUrl: string;
     readonly apiKey: string;
   } | null;
-  readonly vertex: {
-    readonly baseUrl: string;
-    readonly apiVersion: "v1" | "v1beta1";
-    readonly project: string;
-    /** Where a call without a region goes. */
-    readonly location: string;
-    /** Where a call asking for each region goes (ADR 0037). */
-    readonly regions: ReadonlyMap<string, VertexLocation>;
-    readonly account: ServiceAccount;
-  } | null;
+  /** Vertex AI; its location and address are where a call without a region goes. */
+  readonly vertex:
+    | (VertexLocation & {
+        readonly apiVersion: "v1" | "v1beta1";
+        readonly project: string;
+        /** Where a call asking for each region goes (ADR 0037). */
+        readonly regions: ReadonlyMap<string, VertexLocation>;
+        readonly account: ServiceAccount;
+      })
+    | null;
   /** Served only when the admin's public key is set (ADR 0015). */
   readonly internalApi: {
     readonly port: number;
@@ -148,10 +146,29 @@ export type VertexLocation = {
   readonly baseUrl: string;
 };
 
-/** A Vertex AI location in the EU: the `eu` multi-region or a `europe-*` region. */
-function isEuLocation(location: string): boolean {
-  return location === "eu" || location.startsWith("europe-");
-}
+/**
+ * The Vertex AI locations in the EU: the `eu` multi-region and Google
+ * Cloud's regions in EU member states, as Google's Vertex AI and Compute
+ * Engine locations pages list them (cloud.google.com/vertex-ai/docs/general/locations,
+ * cloud.google.com/compute/docs/regions-zones, read on 2026-12-05). Not
+ * every `europe-*` region is in the EU: `europe-west2` is London,
+ * `europe-west6` Zurich. A location missing here is not in the EU, until
+ * it is checked and added (ADR 0037).
+ */
+const EU_VERTEX_LOCATIONS: ReadonlySet<string> = new Set([
+  "eu",
+  "europe-west1", // Belgium
+  "europe-west3", // Frankfurt, Germany
+  "europe-west4", // Netherlands
+  "europe-west8", // Milan, Italy
+  "europe-west9", // Paris, France
+  "europe-west10", // Berlin, Germany
+  "europe-west12", // Turin, Italy
+  "europe-north1", // Finland
+  "europe-north2", // Stockholm, Sweden
+  "europe-central2", // Warsaw, Poland
+  "europe-southwest1", // Madrid, Spain
+]);
 
 /**
  * The address of Vertex AI at a location: the multi-regions `eu` and `us`
@@ -186,7 +203,7 @@ function parseRegionLocations(table: string): ReadonlyMap<string, string> {
       .map((part) => part.trim());
     if (
       !regionSchema.safeParse(region).success ||
-      !vertexLocationSchema.safeParse(location).success ||
+      !providerLocationSchema.safeParse(location).success ||
       rest.length > 0 ||
       region === undefined ||
       location === undefined ||
@@ -199,9 +216,9 @@ function parseRegionLocations(table: string): ReadonlyMap<string, string> {
     regions.set(region, location);
   }
   const eu = regions.get("eu");
-  if (eu !== undefined && !isEuLocation(eu)) {
+  if (eu !== undefined && !EU_VERTEX_LOCATIONS.has(eu)) {
     throw new ConfigError([
-      "VERTEX_REGION_LOCATIONS: eu must be eu or a europe-* location",
+      "VERTEX_REGION_LOCATIONS: eu must be eu or a Vertex AI location in an EU member state",
     ]);
   }
   return regions;
@@ -281,7 +298,7 @@ export function loadConfig(
   });
   const regionLocations =
     e.VERTEX_REGION_LOCATIONS === undefined
-      ? new Map(isEuLocation(location) ? [["eu", location]] : [])
+      ? new Map(EU_VERTEX_LOCATIONS.has(location) ? [["eu", location]] : [])
       : parseRegionLocations(e.VERTEX_REGION_LOCATIONS);
   const regions = new Map(
     [...regionLocations].map(([region, at]) => [region, vertexLocation(at)]),
@@ -324,10 +341,9 @@ export function loadConfig(
       account === null
         ? null
         : {
-            baseUrl: vertexLocation(location).baseUrl,
+            ...vertexLocation(location),
             apiVersion: e.VERTEX_API_VERSION ?? "v1beta1",
             project: e.VERTEX_PROJECT ?? account.project_id,
-            location,
             regions,
             account,
           },

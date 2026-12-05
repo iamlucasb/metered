@@ -12,8 +12,9 @@ import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 
 // `bun run dev`: a local gateway in front of a fake upstream (OpenAI,
 // Vertex AI and Mistral), and the admin in front of the gateway's internal
-// API, with a fresh signing key pair, the fictitious seed (usage, consumption reports, two clients) and a fake SMTP
-// server that prints the subject of each mail. Data stays in `.dev/`
+// API, with a fresh signing key pair, the fictitious seed (usage,
+// consumption reports, two clients) and a fake SMTP server that prints the
+// subject of each mail. Data stays in `.dev/`
 // (ignored by git). Ports: DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311),
 // DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314),
 // DEV_MODELS_DEV_PORT (4315), DEV_ECB_PORT (4317).

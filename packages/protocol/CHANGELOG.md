@@ -13,9 +13,13 @@ minor version may change a contract.
 - The error type `region_not_served` (`400`): a call whose path prefix,
   `/<region>/` before the relayed path (`/eu/openai/responses`), names a
   region the gateway does not serve for its provider, or an unknown label.
-  The call was not sent anywhere; do not retry it. `regionSchema` is the
-  label's syntax
+  The call was not sent anywhere; do not retry it. `regionSchema`, now in
+  `region.ts`, is the label's syntax: 2 to 31 characters of `a-z 0-9 -`,
+  starting with a letter
   ([ADR 0037](../../docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).
+- `providerLocationSchema` checks the price list's `region` field, a
+  provider's location, instead of `regionSchema`: the same syntax, so
+  every price list stays valid.
 
 ### Needs a gateway after 0.1.0, not released yet
 

@@ -26,8 +26,11 @@ const ROUTES: Record<string, { file: string; type: string }> = {
 const VERTEX_PATH =
   /^\/vertex\/v1beta1\/projects\/[a-z][a-z0-9-]+\/locations\/[a-z][a-z0-9-]+\/publishers\/google\/models\/[A-Za-z0-9._-]+:(generateContent|streamGenerateContent)$/;
 
-/** The fixture a Vertex AI path answers with, or the token endpoint's answer. */
-function vertex(pathname: string): Response | null {
+/**
+ * Google's answer: a token from the token endpoint, or a fixture on a
+ * Vertex AI path; null on any other path.
+ */
+function fakeGoogle(pathname: string): Response | null {
   if (pathname === "/token") {
     return Response.json({
       access_token: "dev-not-a-real-token",
@@ -53,8 +56,9 @@ const server = Bun.serve({
   fetch(request) {
     const { pathname } = new URL(request.url);
     const route = ROUTES[pathname];
-    const google = request.method === "POST" ? vertex(pathname) : null;
-    if (google !== null) return google;
+    const googleAnswer =
+      request.method === "POST" ? fakeGoogle(pathname) : null;
+    if (googleAnswer !== null) return googleAnswer;
     if (request.method !== "POST" || route === undefined) {
       return new Response("not found", { status: 404 });
     }

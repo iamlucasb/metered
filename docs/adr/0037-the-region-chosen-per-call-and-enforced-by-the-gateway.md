@@ -21,11 +21,14 @@ still relayed unchanged.
 ## Decision
 
 - **A region prefix on the path.** Every relayed path may start with
-  `/<region>/`, a lowercase label of 2 to 31 characters of `a-z 0-9 -`
-  (the protocol's `regionSchema`): `/eu/genai/v1beta/models/{model}:generateContent`,
-  `/eu/openai/responses`, `/eu/v1/ocr`. Only `eu` is defined today. The
-  prefix fits every provider SDK, which takes a base URL: the app points
-  the SDK at `{gateway}/eu/openai` instead of `{gateway}/openai`.
+  `/<region>/`, a label of 2 to 31 characters of `a-z 0-9 -` starting
+  with a letter (`regionSchema`, in the protocol's `region.ts`):
+  `/eu/genai/v1beta/models/{model}:generateContent`,
+  `/eu/openai/responses`, `/eu/v1/ocr`. Only `eu` is defined today. A
+  first segment that is not a label (`/EU/…`, `/e/…`, `/1x/…`) is not a
+  prefix: the path is not a route, `404 unknown_route`. The prefix fits
+  every provider SDK, which takes a base URL: the app points the SDK at
+  `{gateway}/eu/openai` instead of `{gateway}/openai`.
 - **No prefix: the default upstream**, exactly as before. Existing apps do
   not change.
 - **Served or refused, never moved.** A region the gateway does not serve
@@ -38,32 +41,51 @@ still relayed unchanged.
   operator's configuration can. The checks run in the order of the other
   refusals: the app key, then the route (`404 unknown_route` for a prefix
   before a path that is not a route), then the refs, then the provider's
-  credentials (`503 provider_not_configured` wins over the region), then
-  the region.
+  credentials, then the region. A provider without credentials answers
+  `503 provider_not_configured` whatever the region: nothing leaves the
+  gateway either way, and the operator's missing configuration is the
+  first thing to fix.
 - **A table "region → upstream" per provider.**
   - **Gemini:** `VERTEX_REGION_LOCATIONS`, comma-separated
     `region=location` entries such as `eu=europe-west1,us=us-central1`,
     each region once. Set, it is the whole table. Absent, the table is
-    derived: `eu` at `VERTEX_LOCATION` when that location is in the EU
-    (`eu` or `europe-*`), nothing otherwise, so an existing deployment in
-    the EU serves `/eu/` without a new setting. Each location gets its own
-    Vertex AI address (ADR 0013); `VERTEX_BASE_URL`, when set (the fake
-    providers, `bun run dev`), replaces the address of every location, the
-    location staying in the path.
+    derived: `eu` at `VERTEX_LOCATION` when that location is in the EU,
+    nothing otherwise, so an existing deployment in the EU serves `/eu/`
+    without a new setting. Each location gets its own Vertex AI address
+    (ADR 0013).
+  - **`VERTEX_BASE_URL` bypasses the location.** When set, it replaces the
+    address of every location, the location staying in the path only, so
+    the gateway can no longer tell where a call runs. It exists for the
+    fake providers of the tests and `bun run dev`; it must not be set in
+    production.
   - **OpenAI and Mistral:** no regional upstream yet, so no table: `/eu/…`
     on their paths is refused. Their regional upstream is a base URL:
     adding one is a gateway setting of the same shape
     (`OPENAI_REGION_BASE_URLS`, `MISTRAL_REGION_BASE_URLS`, region to base
     URL), not a change of protocol. Its `eu` check, a list of hosts known to
     be in the EU, is decided with it.
-- **The gateway refuses to start** when the table's `eu` entry is outside
-  the EU: a Vertex AI location other than `eu` or `europe-*`.
+- **The EU, by an allowlist.** A Vertex AI location is in the EU when it
+  is the `eu` multi-region or a Google Cloud region in an EU member state:
+  `europe-west1` (Belgium), `europe-west3` (Frankfurt), `europe-west4`
+  (Netherlands), `europe-west8` (Milan), `europe-west9` (Paris),
+  `europe-west10` (Berlin), `europe-west12` (Turin), `europe-north1`
+  (Finland), `europe-north2` (Stockholm), `europe-central2` (Warsaw),
+  `europe-southwest1` (Madrid). Source: Google Cloud's Vertex AI locations
+  page (`cloud.google.com/vertex-ai/docs/general/locations`) and its
+  regions and zones page (`cloud.google.com/compute/docs/regions-zones`),
+  read on 2026-12-05. A `europe-*` prefix is not enough: `europe-west2` is
+  London and `europe-west6` Zurich, outside the EU. A location missing
+  from the list, a new one included, is not in the EU until it is checked
+  and added to the list.
+- **The gateway refuses to start** when the table's `eu` entry is not on
+  that list.
 - **Logs.** The `call` line carries the call's `region` (null without a
   prefix), and a `region_not_served` refusal its `provider` and `region`:
   a label checked against the label syntax, never content (ADR 0005).
 - **What a region is not.** The price list's `region` field (ADR 0028)
-  states where its prices hold, a provider's location; the gateway still
-  prices by model, whatever the region of the call.
+  states where its prices hold, a provider's location
+  (`providerLocationSchema`, which also checks `VERTEX_LOCATION`); the
+  gateway still prices by model, whatever the region of the call.
 
 ## Considered options
 
