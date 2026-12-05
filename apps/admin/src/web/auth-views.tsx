@@ -104,7 +104,7 @@ export function ReauthView(props: { session: PageSession; next: string }) {
       <div class="card">
         <p>
           Cette opération demande une vérification par passkey de moins de 15
-          minutes.
+          minutes ; elle s'inscrit au journal.
         </p>
         <button type="button" data-action="reauth" data-next={props.next}>
           Confirmer avec ma passkey

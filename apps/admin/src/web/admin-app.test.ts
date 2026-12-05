@@ -1417,6 +1417,7 @@ describe("admin: clients", () => {
       expect(page, path).not.toContain("vérification par passkey");
       expect(page, path).not.toMatch(/\b[A-Z]+_[A-Z_]+\b/);
       expect(page, path).not.toMatch(/\bADR\b/);
+      expect(page, path).not.toMatch(/\(version \d+\)/);
     }
     expect(await browser.page("/reauth?next=/settings")).toContain(
       "vérification par passkey de moins de 15",

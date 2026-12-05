@@ -422,7 +422,7 @@ function ExchangeRatePanel(props: {
         class="inline panel-body"
       >
         <label>
-          1 USD en € (passe en manuel)
+          Taux manuel (1 USD en €)
           <input name="rate" required inputmode="decimal" placeholder="0,90" />
         </label>
         <button type="submit">Nouveau taux</button>

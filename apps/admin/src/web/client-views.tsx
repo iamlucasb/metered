@@ -53,6 +53,7 @@ import {
   ActionForm,
   Dialog,
   DialogButton,
+  Help,
   type Notice,
   Page,
   type PageSession,
@@ -379,7 +380,7 @@ function ClientStateRefusal(props: {
             action="/client-states/restart"
             csrfToken={props.csrfToken}
             needsRecentCheck
-            confirm="Reprendre les versions de tous les clients au-dessus de celles de la passerelle ? Les états de l'admin remplaceront ceux qu'elle détient."
+            confirm="Renvoyer l'état de tous les clients à la passerelle ? Celui de l'admin remplacera le sien."
             class="inline"
           >
             <button type="submit" class="danger">
@@ -876,7 +877,7 @@ export function ClientOverviewView(props: {
         <div class="split-main">
           <Panel
             title="Solde"
-            meta={<span>jusqu'à 90 jours, projection sur 30</span>}
+            meta={<span>90 jours, projection sur 30 jours</span>}
           >
             <BalanceChart
               history={props.history}
@@ -1712,8 +1713,11 @@ export function ClientBillingView(props: {
 
       <Dialog id={CREDIT_NOTE_DIALOG} title="Enregistrer un avoir">
         <p class="hint">
-          Émettez d'abord l'avoir dans votre plateforme de facturation. Une
-          copie se rembourse depuis le registre.
+          Émettez d'abord l'avoir dans votre plateforme de facturation.{" "}
+          <Help id="credit-note">
+            Ses crédits sortent du solde ; une facture annulée n'est plus due ni
+            relancée. Une copie se rembourse depuis le registre.
+          </Help>
         </p>
         <ActionForm
           action={`${base}/credit-notes`}
