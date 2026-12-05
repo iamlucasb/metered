@@ -923,6 +923,9 @@ How to read them:
   keys (one round trip more) and the browser has closed its connection
   (three more): the first page after a pause is the slow one. An open tab
   does not keep them warm; it is the network's cost, not the admin's.
+  `tailscale ping <host>` just before opening the admin renews the tunnel
+  and checks the path; nothing on the admin's side keeps the browser's
+  connection open longer.
 - `tailscale serve` itself adds a few tens of milliseconds for its TLS on
   the host: compare the first two lines.
 

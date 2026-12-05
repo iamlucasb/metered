@@ -569,6 +569,11 @@ describe("admin: pages over a slow network", () => {
         headers: { "accept-encoding": "identity" },
       });
       expect(identity.headers.get("content-encoding")).toBeNull();
+      const head = await browser.request(path, {
+        method: "HEAD",
+        headers: { "accept-encoding": "br" },
+      });
+      expect(head.headers.get("content-encoding")).toBe("br");
     }
     const health = await browser.request("/healthz", {
       headers: { "accept-encoding": "br, gzip" },

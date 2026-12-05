@@ -507,17 +507,34 @@ function monthBounds(month: string): [string, string] {
   return [month, next];
 }
 
+/**
+ * A copy ref that holds `param`, when given; `instr`, not LIKE: `_` is a
+ * ref character and a LIKE wildcard.
+ */
+const REF_HOLDS = (param: string) =>
+  `(${param} IS NULL OR instr(copy_ref, ${param}) > 0)`;
+
+/** The copies, newest first, that `where` keeps, at most `limit`. */
+function copiesSql(where: string, limit: string): string {
+  return `SELECT copy_ref, app, COUNT(DISTINCT attempt_ref) AS attempts,
+     ${CALL_TOTALS}, MIN(at) AS first_call_at, MAX(at) AS last_call_at
+   FROM usage_records WHERE ${where}
+   GROUP BY copy_ref, app ORDER BY last_call_at DESC LIMIT ${limit}`;
+}
+
+/** The usage counters of a group of records. */
+const USAGE_SUMS = `SUM(input_tokens) AS input_tokens,
+  SUM(cached_input_tokens) AS cached_input_tokens,
+  SUM(cache_write_tokens) AS cache_write_tokens,
+  SUM(output_tokens) AS output_tokens, SUM(units) AS units`;
+
 /** The reads of one month, exported for the test of their query plans. */
 export const MONTH_SQL = {
   models: `SELECT provider, model, COUNT(*) AS calls,
      SUM(cost_micro_usd IS NULL AND usage_unknown = 0)
        AS calls_without_price,
      SUM(usage_unknown) AS calls_with_unknown_usage,
-     SUM(input_tokens) AS input_tokens,
-     SUM(cached_input_tokens) AS cached_input_tokens,
-     SUM(cache_write_tokens) AS cache_write_tokens,
-     SUM(output_tokens) AS output_tokens,
-     SUM(units) AS units,
+     ${USAGE_SUMS},
      COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd
    FROM usage_records WHERE ${IN_MONTH}
    GROUP BY provider, model ORDER BY provider, model`,
@@ -526,28 +543,14 @@ export const MONTH_SQL = {
   days: `SELECT substr(at, 1, 10) AS day, ${CALL_TOTALS}
    FROM usage_records WHERE ${IN_MONTH}
    GROUP BY day ORDER BY day`,
-  byApp: `SELECT app, provider, model, ${CALL_TOTALS},
-     SUM(input_tokens) AS input_tokens,
-     SUM(cached_input_tokens) AS cached_input_tokens,
-     SUM(cache_write_tokens) AS cache_write_tokens,
-     SUM(output_tokens) AS output_tokens,
-     SUM(units) AS units
+  byApp: `SELECT app, provider, model, ${CALL_TOTALS}, ${USAGE_SUMS}
    FROM usage_records WHERE ${IN_MONTH}
    GROUP BY app, provider, model ORDER BY app, provider, model`,
-  // `instr`, not LIKE: `_` is a ref character and a LIKE wildcard.
-  copies: `SELECT copy_ref, app, COUNT(DISTINCT attempt_ref) AS attempts,
-     ${CALL_TOTALS}, MIN(at) AS first_call_at, MAX(at) AS last_call_at
-   FROM usage_records
-   WHERE ${IN_MONTH} AND (?3 IS NULL OR instr(copy_ref, ?3) > 0)
-   GROUP BY copy_ref, app ORDER BY last_call_at DESC LIMIT ?4`,
+  copies: copiesSql(`${IN_MONTH} AND ${REF_HOLDS("?3")}`, "?4"),
 } as const;
 
 /** The copies of every month whose ref holds `?1`, when given. */
-const COPIES_SQL = `SELECT copy_ref, app, COUNT(DISTINCT attempt_ref) AS attempts,
-   ${CALL_TOTALS}, MIN(at) AS first_call_at, MAX(at) AS last_call_at
- FROM usage_records
- WHERE ?1 IS NULL OR instr(copy_ref, ?1) > 0
- GROUP BY copy_ref, app ORDER BY last_call_at DESC LIMIT ?2`;
+const COPIES_SQL = copiesSql(REF_HOLDS("?1"), "?2");
 
 type UsageRow = {
   at: string;

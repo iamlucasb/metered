@@ -53,15 +53,13 @@ export function compress(
   });
 }
 
-/** Whether an answer of this size is worth compressing. */
-export const worthCompressing = (size: number) => size >= MIN_BYTES;
-
 /** The content types made per request: pages and the palette's JSON. */
 const DYNAMIC_TYPES = /^(text\/html|application\/json)\b/;
 
 /**
  * Compresses the pages and JSON answers the browser accepts compressed;
- * leaves alone what is already encoded, empty or tiny.
+ * leaves alone what is already encoded, empty or tiny. A HEAD request gets
+ * the headers of its GET (Hono drops the body).
  */
 export const compressAnswers: MiddlewareHandler = async (c, next) => {
   await next();
@@ -69,7 +67,6 @@ export const compressAnswers: MiddlewareHandler = async (c, next) => {
   const response = c.res;
   if (
     encoding === null ||
-    c.req.method === "HEAD" ||
     response.body === null ||
     response.headers.has("content-encoding") ||
     !DYNAMIC_TYPES.test(response.headers.get("content-type") ?? "")
@@ -77,7 +74,7 @@ export const compressAnswers: MiddlewareHandler = async (c, next) => {
     return;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
-  const worth = worthCompressing(bytes.length);
+  const worth = bytes.length >= MIN_BYTES;
   // Hono merges the former answer's headers into the new one.
   c.res = new Response(
     worth ? compress(bytes, encoding, "fast") : bytes,
