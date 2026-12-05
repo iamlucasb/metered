@@ -204,9 +204,21 @@ The unit a client buys and its copies consume, counted in integer hundredths.
 _Avoid_: Token, point
 
 **Exchange rate**:
-The fixed number of euros per dollar the operator sets to turn real costs
-into euros, versioned.
+The number of euros per dollar that turns real costs into euros, for the
+whole instance, versioned: the ECB's daily reference rate, or one the
+operator sets by hand.
 _Avoid_: FX rate, conversion rate
+
+**Exchange rate mode**:
+Automatic: the admin reads the ECB's reference rate once a day and makes it
+the exchange rate when it differs. Manual: the operator's rate stays until
+switched back; setting a rate by hand switches to it.
+_Avoid_: Auto-update, sync mode
+
+**ECB reference rate**:
+The euro's rate for the dollar the European Central Bank publishes each
+working day, in dollars per euro, with its day.
+_Avoid_: Market rate, spot rate
 
 **Cost multiple**:
 What a client's real cost in euros is multiplied by to price its copies,

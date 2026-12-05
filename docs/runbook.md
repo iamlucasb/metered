@@ -569,6 +569,7 @@ nothing else tells you when something goes wrong. Watch at least:
 | `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
 | `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
 | `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                                                |
+| `exchange rate refused`, `exchange rate check failed`          | admin   | The ECB's rate moved too far, or its file could not be read: the last rate stays (ADR 0036).                |
 | a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.                          |
 
 A sample watcher, run every 5 minutes as root on the host: it counts those
@@ -603,7 +604,8 @@ n=$(count "$GATEWAY" "call refused")
 if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
 for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
   "debits refused by the gateway" "gateway reports in conflict" \
-  "client states refused by the gateway" "admin not started"; do
+  "client states refused by the gateway" "exchange rate refused" \
+  "admin not started"; do
   n=$(count "$ADMIN" "$msg")
   if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
 done
@@ -756,6 +758,13 @@ in `admin.env` with `ADMIN_SIGNING_KEY_FILE=…` (and `SMTP_PASSWORD_FILE=…`),
 and add `ADMIN_SECRETS_DIR` to the compose's environment. The plain
 variables still work, but `docker inspect` shows them.
 
+From 0.3.0: the admin reads the USD → EUR rate from the ECB once a day
+(ADR 0036), from `www.ecb.europa.eu` over its own way out (the
+`admin-access` network). An instance that already has a rate keeps it, in
+the manual mode: in « Réglages », choose « Automatique » to let the ECB
+update it. New settings, all optional: `EXCHANGE_RATE_MAX_CHANGE_PERCENT`
+and `EXCHANGE_RATE_STALE_DAYS` (`apps/admin/.env.example`).
+
 A version that changes the signed requests (ADR 0026) needs the gateway and
 the admin deployed together, and the consuming apps' signer updated before
 they report to the new gateway.
@@ -887,9 +896,20 @@ references.
    redeploy. In
    « Réglages », set the name that signs the mails to clients, and send a
    test mail. Without them, reminders wait in the queue.
-2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
-   copies reported from then on; change it when you decide to, the history
-   stays.
+2. **Rate.** In « Réglages », check the USD → EUR rate. A new instance
+   reads the ECB's daily reference rate at start and once a day after, in
+   the automatic mode: nothing to set
+   ([ADR 0036](adr/0036-daily-usd-rate-from-the-ecb-with-a-manual-mode.md)).
+   To fix your own, type it under « Nouveau taux »: the mode turns manual,
+   and the ECB no longer changes it until you choose « Automatique » again.
+   A rate applies to the copies reported from then on; the history stays,
+   each version with its source (BCE and its day, or manuel). Under
+   « À traiter »: « Taux BCE refusé » when the ECB's rate moved more than
+   `EXCHANGE_RATE_MAX_CHANGE_PERCENT` (10 % by default) from the one in
+   force (check it, and set it by hand if it is right), and « Taux USD → EUR
+   non mis à jour » after `EXCHANGE_RATE_STALE_DAYS` (3 by default) without
+   a read (the last rate stays in force). The admin reaches
+   `www.ecb.europa.eu` over https for this, and nothing else of it.
 3. **Client.** In « Clients », « Nouveau client »: name, contact mail,
    tariff (credit price, multiple of real cost) and thresholds (alert,
    blocking), prefilled with the latest client's values, or with
