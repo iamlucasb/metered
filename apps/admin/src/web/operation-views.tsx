@@ -20,18 +20,6 @@ import {
   Panel,
 } from "./layout";
 
-function RecentCheckHint(props: { session: PageSession }) {
-  return (
-    <p class="hint">
-      {!props.session.recent
-        ? "Les opérations sensibles demandent d'abord une vérification par passkey."
-        : props.session.verifiedWith === "passkey"
-          ? "Votre dernière vérification par passkey a moins de 15 minutes : les opérations sensibles passent sans nouvelle demande."
-          : "Vous êtes connecté par un code de secours depuis moins de 15 minutes : les opérations sensibles passent sans passkey jusque-là. Enregistrez une nouvelle passkey."}
-    </p>
-  );
-}
-
 /** The apps overview: every app, its client, keys, last call, readiness. */
 function AppsPanel(props: {
   rows: readonly AppOverviewRow[];
@@ -44,17 +32,13 @@ function AppsPanel(props: {
       meta={<span>{formatCountOf(props.rows.length, "app", "apps")}</span>}
       help={
         <>
-          Une app est prête quand elle est rattachée à un client et a une clé
-          d'app et une clé de signature actives. Ses clés se gèrent dans
-          l'onglet « Apps » de son client. Dernier appel : parmi les copies de
-          ce mois et du précédent.
+          Prête : rattachée à un client, avec une clé d'app et une clé de
+          signature actives. Dernier appel : ce mois ou le précédent.
         </>
       }
     >
       {props.rows.length === 0 ? (
-        <p class="empty">
-          Aucune app : ajoutez-en une depuis l'onglet « Apps » d'un client.
-        </p>
+        <p class="empty">Aucune app.</p>
       ) : (
         <table>
           <thead>
@@ -157,14 +141,12 @@ export function KeysView(props: {
         }
         help={
           <>
-            Une clé par app et par environnement. Pour une rotation : créez la
-            nouvelle clé, passez l'app dessus, puis révoquez l'ancienne. Pour
-            l'app d'un client, passez plutôt par l'onglet « Apps » du client.
+            Rotation : créez la nouvelle clé, passez l'app dessus, puis révoquez
+            l'ancienne.
           </>
         }
       >
         <Dialog id="new-app-key" title="Nouvelle clé d'app">
-          <RecentCheckHint session={props.session} />
           <ActionForm
             action="/keys"
             csrfToken={props.session.csrfToken}
@@ -258,14 +240,12 @@ export function KeysView(props: {
         }
         help={
           <>
-            Une app signe ses rapports de consommation et ses lectures de solde
-            avec sa propre clé Ed25519 ; la passerelle n'en garde que la moitié
-            publique. Deux clés actives par app pendant une rotation.
+            L'app signe ses rapports avec sa clé Ed25519 ; collez sa clé
+            publique. Deux clés actives le temps d'une rotation.
           </>
         }
       >
         <Dialog id="new-signing-key" title="Nouvelle clé de signature">
-          <RecentCheckHint session={props.session} />
           <ActionForm
             action="/keys/signing-keys"
             csrfToken={props.session.csrfToken}
@@ -431,11 +411,8 @@ export function KeyLimitsPanel(props: {
       title={`Limites de ${listing.app}`}
       help={
         <>
-          Des garde-fous contre une boucle qui s'emballe ou une clé volée,
-          jamais une limite de facturation : la passerelle refuse un appel (429)
-          quand le coût de la clé sur la fenêtre, plus le coût réservé de chaque
-          appel en cours et du nouveau, dépasserait le plafond. Un appel sans
-          coût connu compte au coût réservé.
+          Garde-fous contre une boucle ou une clé volée, pas une limite de
+          facturation : un appel qui dépasserait un plafond est refusé.
         </>
       }
     >
@@ -505,9 +482,10 @@ export function KeyLimitsPanel(props: {
           ))}
         </fieldset>
         <label class="wide">
-          Modèles autorisés, un par ligne, sous la forme{" "}
-          <code>fournisseur/modèle</code> (vide : tous les modèles de la grille
-          de prix)
+          <span>
+            Modèles autorisés, un par ligne : <code>fournisseur/modèle</code>{" "}
+            (vide : toute la grille)
+          </span>
           <textarea name="models" rows={4} spellcheck={false}>
             {fields.models}
           </textarea>
@@ -519,8 +497,7 @@ export function KeyLimitsPanel(props: {
             value="yes"
             checked={fields.allowUnpricedModels}
           />
-          Accepter les modèles absents de la grille de prix (un essai) : leurs
-          appels comptent au coût réservé
+          Accepter les modèles hors grille (comptés au coût réservé)
         </label>
         <button type="submit">Enregistrer les limites</button>
       </ActionForm>
@@ -543,7 +520,6 @@ export function KeyLimitsView(props: {
       session={props.session}
       notice={keyLimitsNotice(props.errors)}
     >
-      <RecentCheckHint session={props.session} />
       <KeyLimitsPanel
         csrfToken={props.session.csrfToken}
         listing={listing}
@@ -575,8 +551,7 @@ export function NewKeyOnce(props: {
         <strong>
           Clé n° {props.created.id} de {props.created.app} : copiez-la
           maintenant, elle ne sera plus affichée.
-        </strong>{" "}
-        La passerelle n'en garde qu'une empreinte.
+        </strong>
       </p>
       <p class="secret">
         <code id="new-key">{props.created.key}</code>
@@ -591,18 +566,15 @@ export function NewKeyOnce(props: {
       </p>
       <ul>
         <li>
-          <a href={props.limits}>Réglez ses limites</a> si celles par défaut ne
-          conviennent pas : plafonds de dépense, opérations et modèles.
+          <a href={props.limits}>Régler ses limites</a>
         </li>
         {props.signingKeys === undefined ? (
           <li>
-            <a href="/clients">Rattachez l'app à un client</a> : sans client,
-            ses copies ne sont pas débitées.
+            <a href="/clients">Rattacher l'app à un client</a>
           </li>
         ) : (
           <li>
-            <a href={props.signingKeys}>Ajoutez la clé de signature de l'app</a>{" "}
-            si elle n'en a pas : sans elle, ses copies ne sont pas signalées.
+            <a href={props.signingKeys}>Ajouter la clé de signature de l'app</a>
           </li>
         )}
       </ul>
@@ -686,7 +658,7 @@ export function AuditView(props: {
           {props.head !== null && (
             <>
               {" "}
-              Tête : n° {props.head.seq}, empreinte{" "}
+              Tête n° {props.head.seq} :{" "}
               <code class="hash">{props.head.hash}</code>{" "}
               <button
                 type="button"
@@ -707,13 +679,11 @@ export function AuditView(props: {
       )}
       <Panel
         title="Entrées"
-        meta={<span>les plus récentes d'abord</span>}
         help={
           <>
-            Chaque action de l'admin est inscrite ici, liée à la précédente par
-            son empreinte SHA-256 ; aucune entrée ne se modifie ni ne s'efface.
-            Notez la tête de temps en temps hors du serveur : une fin de journal
-            tronquée ne se voit qu'ainsi.
+            Chaque entrée est liée à la précédente et ne s'efface pas. Notez
+            parfois la tête hors du serveur : une fin tronquée ne se voit
+            qu'ainsi.
           </>
         }
       >
@@ -783,14 +753,13 @@ export function SecurityView(props: {
       session={props.session}
       notice={props.notice}
     >
-      <RecentCheckHint session={props.session} />
       <Panel
         title="Passkeys"
         meta={<span>{props.passkeys.length}</span>}
         help={
           <>
-            Gardez deux passkeys chez deux fournisseurs (par exemple Bitwarden
-            et le trousseau Apple) : la perte de l'un ne vous bloque pas.
+            Gardez deux passkeys chez deux fournisseurs : la perte de l'une ne
+            vous bloque pas.
           </>
         }
       >

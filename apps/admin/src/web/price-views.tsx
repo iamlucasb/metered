@@ -147,8 +147,7 @@ function ActiveListPanel(props: {
       title="Grille en service"
       meta={
         <span>
-          <code>{list.version}</code> active sur la passerelle, {list.currency},{" "}
-          {list.models.length} modèles
+          <code>{list.version}</code>, {list.models.length} modèles
           {toConfirm > 0 && (
             <>
               , <span class="warn">dont {toConfirm} à confirmer</span>
@@ -156,19 +155,20 @@ function ActiveListPanel(props: {
           )}
         </span>
       }
+      help={
+        <>
+          La passerelle facture avec cette grille. {list.currency} par million
+          de tokens, ou par page ; « = » : prix de l'entrée ; ● : votre prix.
+          {list.importedFrom !== undefined && (
+            <>
+              {" "}
+              Importée de models.dev (licence MIT) au commit{" "}
+              <CommitLink commit={list.importedFrom.commit} />.
+            </>
+          )}
+        </>
+      }
     >
-      <p class="panel-note hint">
-        La référence : la passerelle facture avec cette version. Prix en USD par
-        million de tokens, ou par page ; « = » : au prix de l'entrée ; ● : votre
-        prix.
-        {list.importedFrom !== undefined && (
-          <>
-            {" "}
-            Prix importés de models.dev (licence MIT) au commit{" "}
-            <CommitLink commit={list.importedFrom.commit} />.
-          </>
-        )}
-      </p>
       <table>
         <thead>
           <tr>
@@ -276,10 +276,9 @@ function CheckPanel(props: {
       }
       help={
         <>
-          Chaque jour, l'admin compare la grille en service avec le dernier
-          commit de models.dev. Une alerte seulement : rien ne change sans votre
-          approbation, vos prix ne sont pas signalés, et la page officielle du
-          fournisseur puis sa facture tranchent.
+          Chaque jour, la grille est comparée à models.dev. Une alerte seulement
+          : rien ne change sans votre approbation ; la page officielle du
+          fournisseur tranche.
         </>
       }
     >
@@ -288,26 +287,16 @@ function CheckPanel(props: {
       ) : check.outcome === "failed" ? (
         <p class="notice notice-warn">
           Contrôle impossible le {formatDateTime(check.checkedAt)} (
-          {check.reason}) : la grille en service reste inchangée.
+          {check.reason}).
         </p>
       ) : check.activeVersion !== props.activeVersion ? (
-        <p class="empty">
-          Le dernier contrôle, le {formatDateTime(check.checkedAt)}, portait sur
-          la version <code>{check.activeVersion}</code> : le prochain portera
-          sur <code>{props.activeVersion}</code>, ou contrôlez maintenant.
-        </p>
+        <p class="empty">Grille changée depuis le dernier contrôle.</p>
       ) : check.findings.length === 0 ? (
-        <p class="empty">
-          Aucun écart le {formatDateTime(check.checkedAt)}, version{" "}
-          <code>{check.activeVersion}</code>, commit{" "}
-          {check.commit !== null && <CommitLink commit={check.commit} />}.
-        </p>
+        <p class="empty">Aucun écart le {formatDateTime(check.checkedAt)}.</p>
       ) : (
         <>
           <p class="panel-body">
-            Le {formatDateTime(check.checkedAt)}, version{" "}
-            <code>{check.activeVersion}</code>, commit{" "}
-            {check.commit !== null && <CommitLink commit={check.commit} />} :
+            Écarts le {formatDateTime(check.checkedAt)} :
           </p>
           <table>
             <thead>
@@ -482,7 +471,10 @@ function DraftsPanel(props: {
             />
           </label>
           <label class="wide">
-            Modèles en plus, un par ligne
+            <span>
+              Modèles en plus, un par ligne (
+              <code>fournisseur/modèle@région</code>)
+            </span>
             <textarea
               name="added"
               rows={2}
@@ -491,12 +483,7 @@ function DraftsPanel(props: {
             />
           </label>
           <button type="submit">Importer un brouillon</button>
-          <p class="hint">
-            Le brouillon reprend les modèles de la grille en service, plus ceux
-            ajoutés (<code>fournisseur/modèle@région</code>), au prix de
-            models.dev pour leur région et à ce jour, puis vos prix par-dessus.
-            Rien ne s'applique avant votre approbation.
-          </p>
+          <p class="hint">Rien ne s'applique avant votre approbation.</p>
         </ActionForm>
         <ActionForm
           action="/prices/drafts"
@@ -527,15 +514,13 @@ function OwnPricesPanel(props: {
       }
       help={
         <>
-          Un prix que vous fixez gagne toujours : il remplace celui de
-          models.dev à chaque import. Il entre dans la grille par un brouillon
-          créé après lui, une fois approuvé ; un brouillon déjà ouvert ne le
-          contient pas.
+          Votre prix remplace celui de models.dev. Il entre dans la grille au
+          prochain brouillon approuvé.
         </>
       }
     >
       {props.ownPrices.length === 0 ? (
-        <p class="empty">Aucun prix fixé par vous.</p>
+        <p class="empty">Aucun prix fixé.</p>
       ) : (
         <table>
           <thead>
@@ -609,11 +594,7 @@ export function PricesView(props: {
       screen="prices"
       session={props.session}
       notice={props.notice}
-      actions={
-        <DialogButton dialog="import" class="small">
-          Importer
-        </DialogButton>
-      }
+      actions={<DialogButton dialog="import">Importer</DialogButton>}
     >
       <ActiveListPanel
         priceList={props.priceList}
@@ -748,7 +729,7 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
       })}
       {entry.upcoming.map((change) => (
         <tr class="field">
-          <td class="indent" colspan={7}>
+          <td class="indent wrap" colspan={7}>
             <span class="badge badge-info">
               annoncé à partir du {formatDay(change.effectiveOn)}
             </span>{" "}
@@ -769,7 +750,7 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
       ))}
       {entry.notes.map((note) => (
         <tr class="field">
-          <td class="indent dim" colspan={7}>
+          <td class="indent dim wrap" colspan={7}>
             {note}
           </td>
         </tr>
@@ -802,6 +783,13 @@ export function DraftView(props: {
     >
       <Panel
         title="Différences avec la grille en service"
+        help={
+          <>
+            Un prix repris de models.dev reste « à confirmer » tant que vous ne
+            l'avez pas vérifié sur la page officielle et fixé vous-même. USD par
+            million de tokens, ou par page.
+          </>
+        }
         meta={
           <span>
             <span class={`badge ${badge}`}>{stale ? "périmé" : label}</span>{" "}
@@ -819,10 +807,7 @@ export function DraftView(props: {
       >
         <p class="panel-note hint">
           {formatCountOf(changes, "modèle touché", "modèles touchés")} sur{" "}
-          {draft.entries.length} ; {toConfirm} prix à confirmer dans la grille
-          proposée. Un prix repris de models.dev reste « à confirmer » tant que
-          vous ne l'avez pas vérifié sur la page officielle et fixé vous-même.
-          Prix en USD par million de tokens, ou par page.
+          {draft.entries.length}, {toConfirm} prix à confirmer.
         </p>
         <table class="diff">
           <thead>
@@ -846,16 +831,13 @@ export function DraftView(props: {
           <div class="panel-body">
             {stale && (
               <p class="notice notice-warn">
-                La grille en service est passée à{" "}
-                <code>{props.activeVersion}</code> depuis ce brouillon :
-                importez-en un nouveau.
+                La grille a changé depuis ce brouillon : importez-en un nouveau.
               </p>
             )}
             {!stale && props.lacksOwnPrices && (
               <div class="notice notice-warn">
-                Ce brouillon ne contient pas vos derniers prix : vous en avez
-                fixé, changé ou retiré depuis sa création. Approuvé tel quel, il
-                ne les appliquerait pas.{" "}
+                Sans vos derniers prix : approuvé tel quel, il ne les
+                appliquerait pas.{" "}
                 <ReimportForm
                   draft={draft}
                   csrfToken={props.session.csrfToken}
@@ -883,12 +865,8 @@ export function DraftView(props: {
                   Écarter
                 </button>
               </ActionForm>
-              {!stale && (
-                <span class="hint">
-                  {changes === 0
-                    ? "Rien à approuver : le brouillon ne change rien."
-                    : "Vérification par passkey de moins de 15 minutes ; la nouvelle version part à la passerelle et au journal."}
-                </span>
+              {!stale && changes === 0 && (
+                <span class="hint">Rien à approuver.</span>
               )}
             </div>
           </div>
@@ -975,11 +953,9 @@ export function OwnPriceView(props: {
         title="Vos prix"
         help={
           <>
-            Relevés sur la page officielle du fournisseur, en USD par million de
-            tokens, ou par page. Remplissez les prix que vous fixez, laissez les
-            autres vides : chacun gagne sur models.dev à chaque import, et
-            remplace votre prix précédent du même champ. Ils n'entrent dans la
-            grille que par un brouillon créé après eux, une fois approuvé.
+            Relevés sur la page officielle, en USD par million de tokens, ou par
+            page. Laissez vides les prix que vous ne fixez pas. Ils entrent dans
+            la grille au prochain brouillon approuvé.
           </>
         }
       >

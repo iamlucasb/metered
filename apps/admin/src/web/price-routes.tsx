@@ -33,36 +33,36 @@ export type PriceRouteTools = Pick<
 const NOTICES: Record<string, Notice> = {
   "own-price": {
     kind: "success",
-    text: "Prix fixé. Il entre dans la grille par un nouveau brouillon, une fois approuvé.",
+    text: "Prix fixé : il entre dans la grille au prochain brouillon approuvé.",
   },
   "own-price-removed": {
     kind: "success",
-    text: "Prix retiré : le prochain import reprendra celui de models.dev.",
+    text: "Prix retiré.",
   },
   discarded: { kind: "success", text: "Brouillon écarté." },
   checked: {
     kind: "info",
-    text: "Contrôle fait : voir « Contrôle models.dev ». La grille en service n'a pas changé.",
+    text: "Contrôle fait.",
   },
   commit: {
     kind: "error",
-    text: "Le commit doit être un hash complet de 40 caractères (0-9, a-f), ou vide pour le dernier.",
+    text: "Commit : 40 caractères (0-9, a-f), ou vide.",
   },
   added: {
     kind: "error",
-    text: "Un modèle en plus par ligne : fournisseur/modèle@région, fournisseur parmi openai, gemini, mistral.",
+    text: "Un modèle par ligne : fournisseur/modèle@région (openai, gemini, mistral).",
   },
   catalog: {
     kind: "error",
-    text: "models.dev n'a pas pu être lu : aucun brouillon créé, la grille en service n'a pas changé.",
+    text: "models.dev illisible : aucun brouillon créé.",
   },
   stale: {
     kind: "error",
-    text: "La grille en service a changé depuis ce brouillon : importez-en un nouveau.",
+    text: "La grille a changé depuis ce brouillon : importez-en un nouveau.",
   },
   conflict: {
     kind: "error",
-    text: "La passerelle tient déjà cette version avec d'autres prix : rien n'a changé.",
+    text: "La passerelle a déjà cette version avec d'autres prix : rien n'a changé.",
   },
   "not-open": {
     kind: "error",
@@ -144,7 +144,7 @@ export function addPriceRoutes(
     if (c.req.query("ok") === "own-price" && lacking.size > 0) {
       notice = {
         kind: "success",
-        text: `Prix fixé. ${[...lacking].map((id) => `Le brouillon n° ${id} ne contient pas ce prix`).join(" ; ")} : réimportez-le dans « Brouillons », puis approuvez le nouveau.`,
+        text: `Prix fixé. Absent du brouillon n° ${[...lacking].join(", n° ")} : réimportez-le.`,
       };
     }
     return tools.render(
@@ -287,7 +287,7 @@ export function addPriceRoutes(
           error={
             typed.length === 0
               ? "Indiquez au moins un prix."
-              : "Vérifiez le modèle, les prix (USD, six décimales au plus), la taille d'entrée du palier, la page officielle (https) et la date."
+              : "Vérifiez le modèle, les prix (USD), le palier, la page officielle (https) et la date."
           }
         />,
         400,

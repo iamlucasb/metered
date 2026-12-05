@@ -28,16 +28,16 @@ import type { Notice } from "./layout";
 const NOTICES: Record<string, Notice> = {
   "app-attached": {
     kind: "success",
-    text: "App ajoutée : générez sa clé d'app et ajoutez sa clé de signature.",
+    text: "App ajoutée : générez sa clé d'app, ajoutez sa clé de signature.",
   },
   "app-detached": { kind: "success", text: "App détachée." },
   "app-taken": {
     kind: "error",
-    text: "Cette app appartient déjà à un autre client : détachez-la d'abord.",
+    text: "App d'un autre client : détachez-la d'abord.",
   },
   "invalid-app": {
     kind: "error",
-    text: "Le nom d'app ne prend que des minuscules, des chiffres et des tirets.",
+    text: "Nom d'app : minuscules, chiffres et tirets.",
   },
   "app-key-created": { kind: "success", text: "Clé d'app créée." },
   "app-key-revoked": { kind: "success", text: "Clé d'app révoquée." },
@@ -51,7 +51,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "invalid-signing-key": {
     kind: "error",
-    text: "La passerelle refuse cette clé : il faut la clé publique Ed25519 de l'app (base64url, SPKI DER).",
+    text: "Clé refusée : il faut la clé publique Ed25519 de l'app (base64url).",
   },
   "key-missing": {
     kind: "error",
@@ -59,7 +59,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "limits-set": {
     kind: "success",
-    text: "Limites de la clé enregistrées : la passerelle les applique dès maintenant.",
+    text: "Limites appliquées.",
   },
 };
 

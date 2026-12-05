@@ -30,10 +30,8 @@ import {
 
 // The screens of the clients and their credits (ADR 0018, ADR 0020), in
 // French. Credits in hundredths, euros in micro-euros or cents, shown with
-// two decimals; every change needs a recent passkey check.
-
-export const RECENT_HINT =
-  "Chaque modification demande une vérification par passkey de moins de 15 minutes et s'inscrit au journal.";
+// two decimals; every change needs a recent passkey check, which the
+// passkey prompt asks for when it happens.
 
 /** A change the operator confirms before it is made: its form, sent again. */
 export type Confirmation = {
@@ -107,10 +105,9 @@ export function Euros(props: { microEur: number | null }) {
 }
 
 const WAITING_REASONS: Record<WaitingReports["reason"], string> = {
-  no_client: "l'app n'est rattachée à aucun client",
-  no_pricing: "aucun tarif ou taux en vigueur à la date du rapport",
-  unknown_cost:
-    "certains de leurs appels n'ont pas de coût connu (modèle absent de la grille de prix, ou usage illisible)",
+  no_client: "app sans client",
+  no_pricing: "pas de tarif ou de taux à leur date",
+  unknown_cost: "des appels n'ont pas de coût connu",
 };
 
 export function WaitingNotice(props: {
@@ -127,11 +124,10 @@ export function WaitingNotice(props: {
         {props.waiting.map((w) => (
           <li>
             <code>{w.app}</code> : {formatCountOf(w.reports, "copie", "copies")}
-            , car {WAITING_REASONS[w.reason]}.
+            , {WAITING_REASONS[w.reason]}.
           </li>
         ))}
       </ul>
-      Elles seront débitées au tarif de leur date dès que c'est possible.
       {unknownCost && props.acceptKnownCost !== undefined && (
         <ActionForm
           action={props.acceptKnownCost.action}
@@ -140,14 +136,13 @@ export function WaitingNotice(props: {
           confirm="Débiter ces copies à leur coût connu ? Le coût des appels sans coût connu restera à votre charge."
           class="inline"
         >
-          <span class="hint">
-            Coût incomplet : complétez la grille de prix pour les prochaines
-            copies ; pour celles-ci, le coût des appels sans coût connu reste à
-            votre charge si vous les débitez.
-          </span>
           <button type="submit" class="secondary">
             Débiter au coût connu
           </button>
+          <Help id="known-cost">
+            Elles seront débitées dès que leur coût est connu : complétez la
+            grille de prix. Débitées au coût connu, le reste est à votre charge.
+          </Help>
         </ActionForm>
       )}
     </div>
@@ -183,8 +178,7 @@ export function ClientsView(props: {
     >
       {props.gatewayMissing && (
         <p class="notice notice-error">
-          La passerelle n'a pas pu être lue : l'état des apps de chaque client
-          manque.
+          Passerelle injoignable : l'état des apps manque.
         </p>
       )}
       <WaitingNotice
@@ -197,18 +191,14 @@ export function ClientsView(props: {
         }
         help={
           <>
-            Actif : le client peut appeler. En attente : la passerelle n'a pas
-            encore confirmé sa dernière modification. Pas prêt : il lui manque
-            un réglage (sa page dit lequel). Bloqué : son solde est sous son
-            seuil de blocage, la passerelle refuse ses appels.
+            Actif : il peut appeler. En attente : la passerelle n'a pas encore
+            confirmé. Pas prêt : il manque un réglage. Bloqué : solde sous le
+            seuil de blocage.
           </>
         }
       >
         {props.rows.length === 0 ? (
-          <p class="empty">
-            Aucun client : « Nouveau client » en crée un, puis sa page dit ce
-            qui lui manque.
-          </p>
+          <p class="empty">Aucun client.</p>
         ) : (
           <table>
             <thead>
@@ -299,11 +289,6 @@ export function ClientsView(props: {
               />
             </label>
           </div>
-          <p class="hint">
-            Sous le seuil d'alerte, le client et vous recevez un mail ; sous le
-            seuil de blocage, ses appels sont refusés. Tout se change ensuite
-            dans « Paramètres ».
-          </p>
           <button type="submit">Créer le client</button>
         </ActionForm>
       </Dialog>
@@ -330,9 +315,9 @@ function rateCheckText(check: RateCheck, maxChangePercent: number): string {
     case "unchanged":
       return `taux inchangé, ${read}.`;
     case "implausible":
-      return `${read} refusé : plus de ${maxChangePercent} % d'écart avec le taux en vigueur. Vérifiez-le et fixez le taux à la main s'il est juste.`;
+      return `${read} refusé : écart de plus de ${maxChangePercent} %. S'il est juste, fixez-le à la main.`;
     case "failed":
-      return `échec (${check.reason ?? "inconnu"}) ; le dernier taux reste en vigueur, nouvel essai dans l'heure.`;
+      return `échec (${check.reason ?? "inconnu"}), nouvel essai dans l'heure.`;
   }
 }
 
@@ -349,12 +334,9 @@ function ExchangeRatePanel(props: {
       title="Taux USD → EUR"
       help={
         <>
-          Les fournisseurs facturent en dollars ; le taux convertit le coût réel
-          des copies en euros. En mode automatique, l'admin lit chaque jour le
-          taux de référence de la Banque centrale européenne et en fait le
-          nouveau taux quand il change ; en mode manuel, votre taux reste en
-          vigueur. Un taux s'applique aux copies signalées après lui ; les
-          débits déjà faits gardent le leur.
+          Convertit le coût des copies en euros. Automatique : le taux de la
+          BCE, lu chaque jour. Manuel : votre taux. Un nouveau taux ne change
+          pas les débits déjà faits.
         </>
       }
     >
@@ -371,22 +353,17 @@ function ExchangeRatePanel(props: {
       )}
       <p class="panel-note">
         Mode :{" "}
-        <strong>{feed.mode === "auto" ? "automatique" : "manuel"}</strong>
-        {feed.mode === "auto"
-          ? ", taux de référence de la BCE, lu chaque jour."
-          : " : la BCE n'est plus lue, votre taux reste en vigueur."}
+        <strong>{feed.mode === "auto" ? "automatique" : "manuel"}</strong>.
       </p>
       {feed.mode === "auto" && feed.lastCheck !== null && (
         <p class="panel-note">
-          Dernière lecture de la BCE le{" "}
-          {formatDateTime(feed.lastCheck.checkedAt)} :{" "}
+          Lecture BCE du {formatDateTime(feed.lastCheck.checkedAt)} :{" "}
           {rateCheckText(feed.lastCheck, feed.maxChangePercent)}
         </p>
       )}
       {feed.mode === "auto" && feed.stale !== null && (
         <p class="notice notice-warn">
-          Aucun taux de la BCE accepté depuis le{" "}
-          {formatDateTime(feed.stale.since)} : le dernier taux reste en vigueur.
+          Aucun taux BCE accepté depuis le {formatDateTime(feed.stale.since)}.
         </p>
       )}
       {older.length > 0 && (
@@ -424,7 +401,7 @@ function ExchangeRatePanel(props: {
               value="auto"
               checked={feed.mode === "auto"}
             />
-            Automatique (BCE, chaque jour)
+            Automatique (BCE)
           </label>
           <label class="checkbox">
             <input
@@ -445,15 +422,11 @@ function ExchangeRatePanel(props: {
         class="inline panel-body"
       >
         <label>
-          1 USD en € (six décimales au plus)
+          Taux manuel (1 USD en €)
           <input name="rate" required inputmode="decimal" placeholder="0,90" />
         </label>
         <button type="submit">Nouveau taux</button>
       </ActionForm>
-      <p class="panel-foot hint">
-        Un taux fixé à la main passe en mode manuel : la BCE ne le remplace plus
-        tant que vous ne repassez pas en automatique.
-      </p>
     </Panel>
   );
 }
@@ -476,14 +449,6 @@ export function SettingsView(props: {
       session={session}
       notice={props.notice}
     >
-      <p class="hint">
-        {RECENT_HINT}{" "}
-        <Help id="time-zone">
-          Heures affichées dans le fuseau <code>{displayTimeZoneName()}</code> (
-          <code>OPERATOR_TIME_ZONE</code>) ; les mois de consommation et des
-          relevés restent des mois UTC.
-        </Help>
-      </p>
       <div class="cols">
         <ExchangeRatePanel
           session={session}
@@ -495,8 +460,8 @@ export function SettingsView(props: {
           title="Opérateur"
           help={
             <>
-              Votre nom ou celui de votre structure signe les relances et les
-              alertes envoyées aux clients, après « Cordialement, ».
+              Signe les mails aux clients. Heures affichées en{" "}
+              {displayTimeZoneName()} ; mois en UTC.
             </>
           }
         >
@@ -524,19 +489,18 @@ export function SettingsView(props: {
           </ActionForm>
         </Panel>
 
-        <Panel title="Envoi des mails">
+        <Panel
+          title="Envoi des mails"
+          help={<>Relances et alertes vont au client, en copie à vous.</>}
+        >
           {props.mailer === null ? (
             <p class="notice notice-warn">
-              Aucun serveur SMTP : les relances attendent dans la file. Réglez{" "}
-              <code>SMTP_HOST</code>, <code>MAIL_FROM</code> et{" "}
-              <code>OPERATOR_EMAIL</code> dans l'environnement de l'admin, puis
-              redémarrez-le.
+              Aucun serveur de mail : les relances attendent. Voir le runbook.
             </p>
           ) : (
             <>
               <p class="panel-note">
-                Serveur : <code>{props.mailer}</code>. Chaque relance part au
-                mail de facturation du client, en copie à{" "}
+                <code>{props.mailer}</code>, copie à{" "}
                 <code>{props.operatorEmail}</code>.
               </p>
               <ActionForm

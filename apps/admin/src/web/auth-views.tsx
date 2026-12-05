@@ -3,6 +3,7 @@ import {
   BarePage,
   Dialog,
   DialogButton,
+  Help,
   type Notice,
   NoticeBox,
   Page,
@@ -10,7 +11,7 @@ import {
 } from "./layout";
 
 const RECOVERY_ADVICE =
-  "Ces codes ne seront plus affichés. Chacun sert une fois, si vous perdez vos passkeys. Imprimez-les ou notez-les, et gardez-les hors ligne, ailleurs que dans le coffre qui garde votre passkey.";
+  "Notez-les maintenant : ils ne seront plus affichés. Gardez-les hors ligne, loin de votre passkey.";
 
 /** First run: the setup token from the console enrols the first passkey. */
 export function SetupView() {
@@ -18,24 +19,12 @@ export function SetupView() {
     <BarePage title="Première mise en service">
       <form data-action="setup" class="card">
         <p>
-          Collez le jeton de mise en service, valable 30 minutes et une seule
-          fois, puis enregistrez votre passkey (Bitwarden, Touch ID ou une clé
-          de sécurité).
+          Collez le jeton du serveur (30 minutes, une fois).{" "}
+          <Help id="setup-token">
+            Le runbook dit comment l'obtenir. En démonstration,{" "}
+            <code>bun run dev</code> l'affiche.
+          </Help>
         </p>
-        <ul class="hint">
-          <li>
-            Sur le serveur, la commande{" "}
-            <code>
-              {
-                "docker exec <conteneur de l'admin> bun apps/admin/src/setup-cli.ts"
-              }
-            </code>{" "}
-            l'affiche.
-          </li>
-          <li>
-            En démonstration, <code>bun run dev</code> l'affiche au démarrage.
-          </li>
-        </ul>
         <label>
           Jeton de mise en service
           <input
@@ -72,7 +61,6 @@ export function SignInView(props: { notice?: Notice | null }) {
     <BarePage title="Connexion">
       <NoticeBox notice={props.notice} />
       <div class="card">
-        <p>Connectez-vous avec votre passkey.</p>
         <button type="button" data-action="sign-in">
           Se connecter avec une passkey
         </button>
@@ -96,8 +84,7 @@ export function SignInView(props: { notice?: Notice | null }) {
             />
           </label>
           <p class="hint">
-            Un code sert une seule fois et ferme toutes les autres sessions.
-            Enregistrez ensuite une nouvelle passkey.
+            Un code sert une fois et ferme les autres sessions.
           </p>
           <button type="submit">Se connecter</button>
         </form>
@@ -117,7 +104,7 @@ export function ReauthView(props: { session: PageSession; next: string }) {
       <div class="card">
         <p>
           Cette opération demande une vérification par passkey de moins de 15
-          minutes.
+          minutes ; elle s'inscrit au journal.
         </p>
         <button type="button" data-action="reauth" data-next={props.next}>
           Confirmer avec ma passkey
