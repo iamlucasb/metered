@@ -6,9 +6,9 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-05
 
-### Needs a gateway after 0.3.2, not released yet
+### Needs gateway 0.4.0
 
 - The error type `region_not_served` (`400`): a call whose path prefix,
   `/<region>/` before the relayed path (`/eu/openai/responses`), names a
