@@ -450,7 +450,7 @@ function ExchangeRatePanel(props: {
         </label>
         <button type="submit">Nouveau taux</button>
       </ActionForm>
-      <p class="hint">
+      <p class="panel-foot hint">
         Un taux fixé à la main passe en mode manuel : la BCE ne le remplace plus
         tant que vous ne repassez pas en automatique.
       </p>

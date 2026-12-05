@@ -14,7 +14,8 @@ import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 // fictitious seed (usage, consumption reports, two clients) and a fake SMTP
 // server that prints the subject of each mail. Data stays in `.dev/`
 // (ignored by git). Ports: DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311),
-// DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314).
+// DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314),
+// DEV_MODELS_DEV_PORT (4315), DEV_ECB_PORT (4317).
 
 const root = new URL("..", import.meta.url).pathname;
 const port = (name: string, fallback: number) =>
