@@ -39,8 +39,8 @@ Placeholders used here:
     a call in flight would hold its content, ADR 0005). The gateway's limit
     must hold about three times `MAX_BYTES_IN_FLIGHT` (ADR 0034); at its
     limit, the container restarts alone, and the calls it had in flight
-    are recorded as interrupted when it starts again. On the host, keep swap off or encrypted for
-    the same reason.
+    are recorded as interrupted when it starts again. On the host, keep
+    swap off or encrypted for the same reason.
 - **Host files**, outside the repository: the gateway's settings, a
   directory of the gateway's secrets (ADR 0025), the admin's settings, and
   the price list.
@@ -216,6 +216,113 @@ docker logs <gateway-container> 2>&1 | head -n 5
 - `docker ps --filter name=<admin-container> --format '{{ .Status }} {{ .Ports }}'`
   says `healthy` and `127.0.0.1:8090->8090/tcp`: bound to the loopback,
   never `0.0.0.0`. Its first log line is `admin started`.
+
+## The gateway on another host
+
+By default the gateway runs on the consuming app's host, on its Docker
+network (ADR 0006). If it must run on a host of its own, the app reaches it
+over a private WireGuard-based network (a tailnet, for instance), with
+every compensation of
+[ADR 0035](adr/0035-the-gateway-reached-over-a-private-wireguard-network.md):
+leave any one out and keep the gateway on the app's host.
+
+Placeholders: `<gateway-port>`, a free port of the gateway's host;
+`<gateway-private-address>` (and `<gateway-private-name>`), the gateway
+host's address (and name) on the private network; `<private-range>`, the
+private network's address range (`100.64.0.0/10` on a tailnet);
+`<tunnel-interface>`, the network's interface on the app's host
+(`tailscale0` on a tailnet).
+
+1. **A network of its own for `APP_NETWORK`.** On the gateway's host,
+   `docker network create metered-app`, and `APP_NETWORK=metered-app`:
+   nothing else joins it.
+2. **The gateway's port, on the loopback only.** In your copy of the
+   compose, publish it under a port you set explicitly (no default):
+
+   ```yaml
+   services:
+     gateway:
+       ports:
+         - "127.0.0.1:${GATEWAY_PORT:?}:8080"
+   ```
+
+   and `GATEWAY_PORT=<gateway-port>` in the compose's environment.
+3. **Forward it to the private network, never to the Internet.** On a
+   tailnet, as root on the gateway's host:
+
+   ```sh
+   tailscale serve --bg --tcp=<gateway-port> tcp://127.0.0.1:<gateway-port>
+   tailscale serve status    # only the forwards you set
+   tailscale funnel status   # nothing: no public funnel
+   ```
+
+   Optional TLS: a TLS-terminated forward
+   (`--tls-terminated-tcp=<gateway-port>` on a tailnet) lets the app call
+   `https://<gateway-private-name>:<gateway-port>`; check that a call of
+   several minutes stays open before relying on it. Remove any forward you
+   no longer use.
+4. **Access rules: the app's host alone on that port.** Tag the app's host
+   and the gateway's host (never a person's device), and let only the
+   app's host reach `<gateway-port>`; the gateway's host reaches no other
+   node; SSH and the admin's port are for the operator's devices only. On
+   a tailnet, with fictitious tag and group names:
+
+   ```json
+   {
+     "tagOwners": {
+       "tag:metered-gateway": ["group:operator"],
+       "tag:app-host": ["group:operator"]
+     },
+     "acls": [
+       { "action": "accept", "src": ["tag:app-host"], "dst": ["tag:metered-gateway:<gateway-port>"] },
+       { "action": "accept", "src": ["group:operator"], "dst": ["tag:metered-gateway:22,443"] }
+     ],
+     "tests": [
+       { "src": "tag:app-host", "accept": ["tag:metered-gateway:<gateway-port>"], "deny": ["tag:metered-gateway:22"] },
+       { "src": "operator@operator.example", "deny": ["tag:metered-gateway:<gateway-port>"] },
+       { "src": "tag:metered-gateway", "deny": ["tag:app-host:22"] }
+     ]
+   }
+   ```
+
+   Require the approval of new devices, and the network's lock if it has
+   one. Protect the network's own sign-in as well as the hosts: whoever
+   changes these rules opens the port.
+5. **Nothing in clear outside the tunnel.** On the app's host, as root,
+   drop every packet to the private network that would leave by another
+   interface, for the host and for its containers (`forward`), so that a
+   stopped agent fails closed:
+
+   ```sh
+   nft -f - <<'NFT'
+   table inet metered_tunnel_only {
+     chain output {
+       type filter hook output priority 0; policy accept;
+       ip daddr <private-range> oifname != "<tunnel-interface>" drop
+     }
+     chain forward {
+       type filter hook forward priority 0; policy accept;
+       ip daddr <private-range> oifname != "<tunnel-interface>" drop
+     }
+   }
+   NFT
+   ```
+
+   Make it persistent (`/etc/nftables.conf`, or your firewall's own
+   configuration). Check it once: stop the agent for a moment, make a call
+   from the calling container, and watch the public interface
+   (`tcpdump -ni <public-interface> host <gateway-private-address>`):
+   nothing leaves, the call fails at once. Start the agent again.
+6. **The app's settings.** `AI_GATEWAY_URL=http://<gateway-private-address>:<gateway-port>`
+   (or the `https://` name with TLS). Give the app's key its operations
+   and models and low safety caps ([Creating an app key](#creating-an-app-key)),
+   and the gateway provider keys of its own, with budgets at each
+   provider, distinct from the app's direct keys.
+7. **Check it.** From the calling container,
+   `<AI_GATEWAY_URL>/healthz` answers `ok`; from any other device of the
+   private network, and from the Internet, nothing answers on
+   `<gateway-port>`. Set up the [alerts](#alerts): an invalid key refused
+   in bulk is the sign of someone else on the port.
 
 ## Creating an app key
 
@@ -442,6 +549,87 @@ gap with the calls without a price, the calls with unknown usage (the
 provider may have billed them in full), the prices and their sources, and
 the direct-route windows. Once an invoice confirms a price, set its
 `toConfirm` to `false`.
+
+## Alerts
+
+The gateway and the admin write JSON lines (metadata only, ADR 0005), and
+nothing else tells you when something goes wrong. Watch at least:
+
+| Line or event                                                  | Service | Meaning                                                                             |
+| -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `safety cap reached`                                           | gateway | A key hit its cap: a runaway loop, a stolen key, or a cap too low (ADR 0024).       |
+| `usage unknown`                                                | gateway | The provider may have billed a call the gateway could not meter in full (ADR 0022). |
+| `price missing`                                                | gateway | A model without a price: add it to the price list.                                  |
+| `calls interrupted`                                            | gateway | The gateway stopped with calls in flight, now at the reserved cost (ADR 0034).      |
+| `usage record not written`                                     | gateway | The store refused a write: disk full, file locked.                                  |
+| `call refused`, many in a few minutes                          | gateway | An app misconfigured, a client blocked, or someone trying keys (`invalid_app_key`). |
+| `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state. |
+| `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                         |
+| `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                              |
+| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                        |
+| a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.  |
+
+A sample watcher, run every 5 minutes as root on the host: it counts those
+lines and events over the last 5 minutes, posts a summary of **counts
+only** (never a log line, which holds apps and refs) to a URL of your
+choice (a chat webhook, a push notification service, a mail relay), and
+pings a heartbeat URL, so a watcher that stops is noticed too. Keep both
+URLs in a root-only file if they hold a token.
+
+```sh
+#!/bin/sh
+# /srv/metered/alert-watch.sh: metered's sample log watcher (runbook, "Alerts").
+set -eu
+. /srv/metered/alert-watch.env  # ALERT_URL, HEARTBEAT_URL (root, mode 600)
+GATEWAY=<gateway-container>
+ADMIN=<admin-container>
+SINCE=5m
+REFUSALS_MAX=50                 # more call refusals than this in $SINCE
+
+summary=""
+add() { summary="$summary
+$1"; }
+count() { docker logs --since "$SINCE" "$1" 2>&1 | grep -c -F "\"msg\":\"$2\"" || true; }
+
+for msg in "safety cap reached" "usage unknown" "price missing" \
+  "calls interrupted" "usage record not written" "gateway not started" \
+  "internal request refused" "client state refused"; do
+  n=$(count "$GATEWAY" "$msg")
+  if [ "$n" -gt 0 ]; then add "gateway: $msg x$n"; fi
+done
+n=$(count "$GATEWAY" "call refused")
+if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
+for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
+  "debits refused by the gateway" "gateway reports in conflict" \
+  "client states refused by the gateway" "admin not started"; do
+  n=$(count "$ADMIN" "$msg")
+  if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
+done
+events=$(docker events --since "$SINCE" --until "$(date +%s)" \
+  --filter "container=$GATEWAY" --filter "container=$ADMIN" \
+  --filter event=die --filter event=oom \
+  --format '{{.Actor.Attributes.name}} {{.Action}}' | sort | uniq -c)
+if [ -n "$events" ]; then add "containers: $events"; fi
+
+if [ -n "$summary" ]; then
+  printf 'metered on %s:%s\n' "$(hostname)" "$summary" |
+    curl -fsS -m 10 --data-binary @- "$ALERT_URL" >/dev/null
+fi
+curl -fsS -m 10 "$HEARTBEAT_URL" >/dev/null
+```
+
+```sh
+install -m 700 alert-watch.sh /srv/metered/alert-watch.sh
+echo '*/5 * * * * root /srv/metered/alert-watch.sh' > /etc/cron.d/metered-alerts
+```
+
+Test it once by making a key refuse a call (a key with a low cap) and
+waiting for the summary. Read the lines themselves on the host
+(`docker logs --since 10m <gateway-container> | grep '"msg":"usage unknown"'`).
+A redeploy recreates the containers: expect a `die` event then.
+
+Mails from the admin for these alerts, and a security mail on sign-in, a
+passkey added and a recovery code used, are not built yet.
 
 ## Backups
 
