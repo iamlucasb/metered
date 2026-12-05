@@ -128,6 +128,18 @@ describe("exchange rate feed: the daily ECB rate", () => {
     expect(requests).toBe(3);
   });
 
+  it("reads once when asked twice at the same time, and records one version", async () => {
+    const feed = feedWith();
+    const [first, second] = await Promise.all([
+      feed.updateIfDue(),
+      feed.updateIfDue(),
+    ]);
+    expect(first).toMatchObject({ outcome: "updated" });
+    expect(second).toEqual(first);
+    expect(requests).toBe(1);
+    expect(clients.exchangeRates()).toHaveLength(1);
+  });
+
   it("keeps the last rate when the file is invalid, and tries again at the next run", async () => {
     const feed = feedWith();
     await feed.updateIfDue();

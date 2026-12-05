@@ -251,6 +251,9 @@ export function createExchangeRateFeed(dependencies: {
     return { ...read, outcome: "updated" };
   }
 
+  /** The read under way, if any. */
+  let inFlight: Promise<RateCheck | null> | null = null;
+
   const feed: ExchangeRateFeed = {
     status() {
       const { mode, set_at: modeSince } = currentMode();
@@ -276,24 +279,34 @@ export function createExchangeRateFeed(dependencies: {
 
     setByHand: (microEurPerUsd) => setByHand.immediate(microEurPerUsd),
 
-    async updateIfDue() {
-      const { mode, set_at: modeSince } = currentMode();
-      if (mode !== "auto") return null;
-      const last = latestCheck.get();
-      if (
-        last !== null &&
-        last.checked_at >= modeSince &&
-        last.outcome !== "failed" &&
-        now() - Date.parse(last.checked_at) < DAY_MS
-      ) {
-        return null;
-      }
-      const check = await read();
-      // The operator may have switched to manual during the read.
-      if (currentMode().mode !== "auto") return null;
-      record.immediate(check);
-      return check;
+    updateIfDue() {
+      // One read at a time: a second call while one runs gets its outcome,
+      // never a second version of the same rate.
+      inFlight ??= readIfDue().finally(() => {
+        inFlight = null;
+      });
+      return inFlight;
     },
   };
+
+  /** Reads the ECB when due, in the automatic mode. */
+  async function readIfDue(): Promise<RateCheck | null> {
+    const { mode, set_at: modeSince } = currentMode();
+    if (mode !== "auto") return null;
+    const last = latestCheck.get();
+    if (
+      last !== null &&
+      last.checked_at >= modeSince &&
+      last.outcome !== "failed" &&
+      now() - Date.parse(last.checked_at) < DAY_MS
+    ) {
+      return null;
+    }
+    const check = await read();
+    // The operator may have switched to manual during the read.
+    if (currentMode().mode !== "auto") return null;
+    record.immediate(check);
+    return check;
+  }
   return feed;
 }
