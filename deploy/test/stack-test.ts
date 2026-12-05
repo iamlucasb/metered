@@ -1034,11 +1034,12 @@ async function operatorConfiguration(
     "the new key passes the gateway, its app refused for want of a client",
     [403, 503].includes(uiCall()),
   );
+  const keysPage = (await admin.get("/keys")).text;
   check(
-    "the new key in « Clés d'app », with its revoke form",
+    "the new key in « Clés d'app », with its revoke form, not shown again",
     new RegExp(
       `id="key-${uiKeyId}"(?:(?!</tr>)[\\s\\S])*?<code>${UI_APP}</code>(?:(?!</tr>)[\\s\\S])*?/keys/${uiKeyId}/revoke`,
-    ).test((await admin.get("/keys")).text),
+    ).test(keysPage) && !keysPage.includes(uiKey),
   );
   r = await admin.post(`/keys/${uiKeyId}/revoke`);
   check(
@@ -1092,12 +1093,14 @@ async function operatorConfiguration(
   // once, and revokes it.
   r = await admin.post(`/clients/${clientId}/apps/${APP}/app-keys`);
   const tabKey = /(mtr_[A-Za-z0-9_-]{43})/.exec(r.text)?.[1] ?? "";
-  const tabKeyId = /Clé n° (\d+) de /.exec(r.text)?.[1] ?? "";
+  const tabKeyId = must(
+    new RegExp(`Clé n° (\\d+) de ${APP}`).exec(r.text)?.[1],
+    "the tab's new key's number",
+  );
   check(
     "the client's « Apps » tab makes a key and shows it once",
     r.path === `/clients/${clientId}/apps?ok=app-key-created` &&
       tabKey !== "" &&
-      tabKeyId !== "" &&
       !(await admin.get(`/clients/${clientId}/apps`)).text.includes(tabKey),
     r.path,
   );
