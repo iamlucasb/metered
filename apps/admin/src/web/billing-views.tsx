@@ -149,8 +149,19 @@ export function WaitingNotice(props: {
   );
 }
 
+/** The tariff and thresholds « Nouveau client » opens with, as typed. */
+export type NewClientFields = {
+  readonly creditPrice: string;
+  readonly costMultiple: string;
+  readonly lowBalanceThreshold: string;
+  readonly blockingThreshold: string;
+};
+
 export function ClientsView(props: {
   session: PageSession;
+  newClient: NewClientFields;
+  /** The lowest blocking threshold allowed, in hundredths. */
+  thresholdFloorHundredths: number;
   rows: readonly ClientRow[];
   waiting: readonly WaitingReports[];
   /** The gateway could not be read: the apps' keys are unknown. */
@@ -242,8 +253,51 @@ export function ClientsView(props: {
               placeholder="facturation@client.example"
             />
           </label>
+          <div class="pair">
+            <label>
+              Prix d'un crédit (€)
+              <input
+                name="creditPrice"
+                required
+                inputmode="decimal"
+                value={props.newClient.creditPrice}
+              />
+            </label>
+            <label>
+              Multiple du coût réel
+              <input
+                name="costMultiple"
+                required
+                inputmode="decimal"
+                value={props.newClient.costMultiple}
+              />
+            </label>
+          </div>
+          <div class="pair">
+            <label>
+              Seuil d'alerte (crédits)
+              <input
+                name="lowBalanceThreshold"
+                required
+                inputmode="decimal"
+                value={props.newClient.lowBalanceThreshold}
+              />
+            </label>
+            <label>
+              Seuil de blocage (crédits, plancher :{" "}
+              {formatCredits(props.thresholdFloorHundredths)})
+              <input
+                name="blockingThreshold"
+                required
+                inputmode="decimal"
+                value={props.newClient.blockingThreshold}
+              />
+            </label>
+          </div>
           <p class="hint">
-            Tarif, seuils et apps se règlent ensuite sur la page du client.
+            Sous le seuil d'alerte, le client et vous recevez un mail ; sous le
+            seuil de blocage, ses appels sont refusés. Tout se change ensuite
+            dans « Paramètres ».
           </p>
           <button type="submit">Créer le client</button>
         </ActionForm>

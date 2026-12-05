@@ -1288,11 +1288,21 @@ export function clientSettingsFields(
   };
 }
 
+/** A copy worked through the client's tariff: its cost, credits, euros. */
+export type CopyExample = {
+  readonly costMicroUsd: number;
+  readonly costMicroEur: number;
+  readonly debitHundredths: number;
+  readonly valueMicroEur: number;
+};
+
 /** Tariff, thresholds and contact details, in one form. */
 export function ClientSettingsView(props: {
   session: PageSession;
   client: ClientRecord;
   fields: ClientSettingsFields;
+  /** A copy at the tariff and rate in force; null without them. */
+  example: CopyExample | null;
   /** The lowest blocking threshold allowed, in hundredths. */
   thresholdFloorHundredths: number;
   notice?: Notice | null;
@@ -1343,6 +1353,11 @@ export function ClientSettingsView(props: {
               />
             </label>
           </div>
+          <p class="panel-note hint">
+            {props.example === null
+              ? "Fixez le tarif et le taux pour voir ce que coûte une copie."
+              : `Une copie qui coûte ${formatEuros(props.example.costMicroUsd).slice(0, -2)} USD (${formatEuros(props.example.costMicroEur)}) → ${formatCreditsOf(props.example.debitHundredths)} → ${formatEuros(props.example.valueMicroEur)} pour le client.`}
+          </p>
         </Panel>
         <Panel
           title="Seuils"

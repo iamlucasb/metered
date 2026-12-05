@@ -7,7 +7,18 @@ import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import { projectBalance } from "../billing/balance-projection";
 import type { ClientStates } from "../billing/client-states";
-import type { ClientInput, ClientRecord, Clients } from "../billing/clients";
+import type {
+  ClientInput,
+  ClientPrice,
+  ClientRecord,
+  Clients,
+} from "../billing/clients";
+import {
+  type DebitPricing,
+  debitOf,
+  eurosOfCredits,
+  eurosOfUsd,
+} from "../billing/credit-math";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
 import {
@@ -21,7 +32,12 @@ import type { Reminders } from "../billing/reminders";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { OperatorSettings } from "../operator-settings";
 import type { AdminEnv } from "./admin-env";
-import { ClientsView, type Confirmation, SettingsView } from "./billing-views";
+import {
+  ClientsView,
+  type Confirmation,
+  type NewClientFields,
+  SettingsView,
+} from "./billing-views";
 import {
   ClientBillingView,
   ClientOverviewView,
@@ -29,6 +45,7 @@ import {
   type ClientSettingsFields,
   ClientSettingsView,
   type ClientTab,
+  type CopyExample,
   clientSettingsFields,
   clientTabPath,
   LedgerView,
@@ -80,9 +97,9 @@ const NOTICES: Record<string, Notice> = {
   "client-created": { kind: "success", text: "Client créé." },
   "settings-saved": { kind: "success", text: "Paramètres enregistrés." },
   "name-taken": { kind: "error", text: "Un client porte déjà ce nom." },
-  "invalid-new-client": {
+  "alert-not-above-block": {
     kind: "error",
-    text: "Il faut un nom et un mail de contact valable.",
+    text: "Le seuil d'alerte doit dépasser le seuil de blocage : sinon aucun mail ne prévient le client avant que ses appels soient refusés.",
   },
   "invalid-client": {
     kind: "error",
@@ -239,11 +256,6 @@ const clientFormSchema = z.object({
     .transform((value) => value === "yes"),
 });
 
-const newClientFormSchema = z.object({
-  name: text(120).pipe(z.string().min(1)),
-  billingEmail: text(254).pipe(z.email()),
-});
-
 const priceFormSchema = z.object({
   costMultiple: decimal(3).pipe(z.number().positive()),
   creditPrice: decimal(6).pipe(z.number().positive()),
@@ -293,6 +305,48 @@ function priceOf(
   };
 }
 
+/**
+ * The tariff « Nouveau client » opens with before any client: fictitious
+ * values, there to be changed (a credit at 0,10 €, twice the real cost).
+ */
+const DEFAULT_PRICE: ClientPrice = {
+  id: 0,
+  fromAt: "",
+  costMultipleThousandths: 2_000,
+  creditPriceMicroEur: 100_000,
+};
+
+/** How far above the blocking threshold the alert threshold starts: 100 credits. */
+const DEFAULT_ALERT_MARGIN_HUNDREDTHS = 10_000;
+
+/** The fields of a client before there is one, for the form's defaults. */
+const NO_CLIENT_YET: ClientRecord = {
+  id: 0,
+  name: "",
+  billingEmail: "",
+  notes: "",
+  lowBalanceThresholdHundredths: 0,
+  blockingThresholdHundredths: 0,
+  active: true,
+  apps: [],
+  createdAt: "",
+};
+
+/** The cost of the copy « Paramètres » works through: 0,10 USD. */
+const EXAMPLE_COPY_MICRO_USD = 100_000;
+
+/** A copy of {@link EXAMPLE_COPY_MICRO_USD} at the client's pricing now. */
+function copyExampleOf(pricing: DebitPricing | null): CopyExample | null {
+  if (pricing === null) return null;
+  const debitHundredths = debitOf(EXAMPLE_COPY_MICRO_USD, pricing);
+  return {
+    costMicroUsd: EXAMPLE_COPY_MICRO_USD,
+    costMicroEur: eurosOfUsd(EXAMPLE_COPY_MICRO_USD, pricing.microEurPerUsd),
+    debitHundredths,
+    valueMicroEur: eurosOfCredits(debitHundredths, pricing.creditPriceMicroEur),
+  };
+}
+
 /** The copies the client's overview lists. */
 const LATEST_COPIES = 10;
 
@@ -338,11 +392,19 @@ export function addBillingRoutes(
   function clientInputOf(
     fields: Record<string, unknown>,
     active: (typed: boolean) => boolean,
-  ): ClientInput | "error=invalid-client" | "error=threshold-under-floor" {
+  ):
+    | ClientInput
+    | "error=invalid-client"
+    | "error=threshold-under-floor"
+    | "error=alert-not-above-block" {
     const parsed = clientFormSchema.safeParse(fields);
     if (!parsed.success) return "error=invalid-client";
     if (parsed.data.blockingThreshold < billing.thresholdFloorHundredths) {
       return "error=threshold-under-floor";
+    }
+    // Otherwise no balance alert would ever warn before the block.
+    if (parsed.data.lowBalanceThreshold <= parsed.data.blockingThreshold) {
+      return "error=alert-not-above-block";
     }
     return {
       name: parsed.data.name,
@@ -480,6 +542,44 @@ export function addBillingRoutes(
     return read === undefined ? readGatewayKeys(gateway) : read;
   }
 
+  /**
+   * What « Nouveau client » opens with: the tariff and thresholds of the
+   * latest client, or fictitious defaults; an alert above the block.
+   */
+  function newClientDefaults(): NewClientFields {
+    const latest = clients
+      .list()
+      .reduce<ClientRecord | null>(
+        (last, client) =>
+          last === null || client.id > last.id ? client : last,
+        null,
+      );
+    const price = latest === null ? undefined : clients.prices(latest.id)[0];
+    const blocking =
+      latest === null
+        ? Math.max(0, billing.thresholdFloorHundredths)
+        : latest.blockingThresholdHundredths;
+    const alert =
+      latest !== null &&
+      latest.lowBalanceThresholdHundredths > latest.blockingThresholdHundredths
+        ? latest.lowBalanceThresholdHundredths
+        : blocking + DEFAULT_ALERT_MARGIN_HUNDREDTHS;
+    const fields = clientSettingsFields(
+      {
+        ...(latest ?? NO_CLIENT_YET),
+        lowBalanceThresholdHundredths: alert,
+        blockingThresholdHundredths: blocking,
+      },
+      price ?? DEFAULT_PRICE,
+    );
+    return {
+      creditPrice: fields.creditPrice,
+      costMultiple: fields.costMultiple,
+      lowBalanceThreshold: fields.lowBalanceThreshold,
+      blockingThreshold: fields.blockingThreshold,
+    };
+  }
+
   routes.get("/clients", async (c) => {
     const keys = await keysOf(c);
     const rows = clients.list().map((client) => ({
@@ -495,6 +595,8 @@ export function addBillingRoutes(
         rows={rows}
         waiting={ledger.waitingReports()}
         gatewayMissing={keys === null}
+        newClient={newClientDefaults()}
+        thresholdFloorHundredths={billing.thresholdFloorHundredths}
         notice={noticeOf(c)}
       />,
     );
@@ -503,23 +605,18 @@ export function addBillingRoutes(
   routes.post("/clients", async (c) => {
     const redirect = tools.recentCheckRedirect(c, "/clients");
     if (redirect !== null) return redirect;
-    const parsed = newClientFormSchema.safeParse(await form(c));
-    if (!parsed.success)
-      return c.redirect("/clients?error=invalid-new-client", 303);
-    const created = clients.create({
-      ...parsed.data,
-      notes: "",
-      lowBalanceThresholdHundredths: 0,
-      // A threshold of zero, or the floor when it is above zero.
-      blockingThresholdHundredths: Math.max(
-        0,
-        billing.thresholdFloorHundredths,
-      ),
-      active: true,
-    });
+    const fields = await form(c);
+    const input = clientInputOf({ ...fields, notes: "" }, () => true);
+    if (typeof input === "string") return c.redirect(`/clients?${input}`, 303);
+    const price = priceOf(typedSettings(fields), true);
+    if (price === "invalid") {
+      return c.redirect("/clients?error=invalid-price", 303);
+    }
+    const created = clients.create(input);
     if (created.kind === "name_taken") {
       return c.redirect("/clients?error=name-taken", 303);
     }
+    if (price !== null) clients.setPrice(created.id, price);
     return c.redirect(`/clients/${created.id}?ok=client-created`, 303);
   });
 
@@ -582,6 +679,9 @@ export function addBillingRoutes(
           clientSettingsFields(client, clients.prices(client.id)[0])
         }
         thresholdFloorHundredths={billing.thresholdFloorHundredths}
+        example={copyExampleOf(
+          clients.pricingAt(client.id, new Date(tools.now()).toISOString()),
+        )}
         notice={typed?.notice ?? noticeOf(c)}
       />,
       typed === null ? 200 : 400,

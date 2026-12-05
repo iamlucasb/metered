@@ -1247,6 +1247,14 @@ describe("admin: price list from models.dev", () => {
   });
 });
 
+/** The thresholds of the « Nouveau client » form, no tariff. */
+const newClientThresholds = {
+  lowBalanceThreshold: "10",
+  blockingThreshold: "0",
+  creditPrice: "",
+  costMultiple: "",
+};
+
 /** The settings form of a client, all fields. */
 const settingsForm = {
   name: "Atelier Exemple",
@@ -1285,6 +1293,7 @@ describe("admin: clients", () => {
     const created = await browser.form("/clients", {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
+      ...newClientThresholds,
     });
     expect(created.status).toBe(303);
     const location = created.headers.get("location") ?? "";
@@ -1299,7 +1308,7 @@ describe("admin: clients", () => {
     expect(clients.get(1)).toMatchObject({
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
-      lowBalanceThresholdHundredths: 0,
+      lowBalanceThresholdHundredths: 1_000,
       blockingThresholdHundredths: 0,
       active: true,
     });
@@ -1310,11 +1319,73 @@ describe("admin: clients", () => {
     const refused = await browser.form("/clients", {
       name: "Autre Exemple",
       billingEmail: "not a mail",
+      ...newClientThresholds,
     });
     expect(refused.headers.get("location")).toBe(
-      "/clients?error=invalid-new-client",
+      "/clients?error=invalid-client",
     );
     expect(clients.list()).toHaveLength(1);
+  });
+
+  it("prefills a new client's tariff and thresholds, and never makes one without an alert before the block", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/clients");
+    const dialog = page.slice(page.indexOf('id="new-client"'));
+    // Fictitious defaults, editable; the latest client's once there is one.
+    expect(dialog).toContain('name="creditPrice" required');
+    expect(dialog).toMatch(/name="lowBalanceThreshold"[^>]*value="100,00"/);
+    expect(dialog).toMatch(/name="blockingThreshold"[^>]*value="0,00"/);
+    const refused = await browser.form("/clients", {
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      ...newClientThresholds,
+      lowBalanceThreshold: "0",
+    });
+    expect(refused.headers.get("location")).toBe(
+      "/clients?error=alert-not-above-block",
+    );
+    expect(clients.list()).toEqual([]);
+    const created = await browser.form("/clients", {
+      name: "Atelier Exemple",
+      billingEmail: "billing@client.example",
+      lowBalanceThreshold: "20",
+      blockingThreshold: "-5",
+      creditPrice: "0,5",
+      costMultiple: "2,5",
+    });
+    expect(created.headers.get("location")).toBe(
+      "/clients/1?ok=client-created",
+    );
+    expect(clients.get(1)).toMatchObject({
+      lowBalanceThresholdHundredths: 2_000,
+      blockingThresholdHundredths: -500,
+    });
+    expect(clients.prices(1)).toMatchObject([
+      { costMultipleThousandths: 2_500, creditPriceMicroEur: 500_000 },
+    ]);
+    expect(auditLog.entries({ limit: 2 }).map((e) => e.action)).toEqual([
+      "client.price_set",
+      "client.created",
+    ]);
+    const next = await browser.page("/clients");
+    const nextDialog = next.slice(next.indexOf('id="new-client"'));
+    expect(nextDialog).toMatch(/name="creditPrice"[^>]*value="0,50"/);
+    expect(nextDialog).toMatch(/name="costMultiple"[^>]*value="2,5"/);
+    expect(nextDialog).toMatch(/name="lowBalanceThreshold"[^>]*value="20,00"/);
+  });
+
+  it("works a copy's price through in « Paramètres »: its cost, credits and euros", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    expect(await browser.page(`${base}/settings`)).toContain(
+      "Fixez le tarif et le taux pour voir ce que coûte une copie.",
+    );
+    clients.setExchangeRate(800_000);
+    await browser.form(`${base}/settings`, settingsForm);
+    // 0,10 USD × 0,80 = 0,08 € × 2,5 = 0,20 € ÷ 0,50 € = 0,40 crédit.
+    expect(await browser.page(`${base}/settings`)).toContain(
+      "Une copie qui coûte 0,10 USD (0,08\u00a0€) → 0,40 crédit → 0,20\u00a0€ pour le client.",
+    );
   });
 
   it("asks for a passkey check before any change when the last one is older than 15 minutes", async () => {
@@ -1880,6 +1951,7 @@ describe("admin: clients", () => {
     await browser.form("/clients", {
       name: "<script>alert(1)</script>",
       billingEmail: "billing@client.example",
+      ...newClientThresholds,
     });
     const page = await browser.page("/clients");
     expect(page).not.toContain("<script>alert(1)</script>");
@@ -1999,6 +2071,7 @@ describe("admin: a client's apps, keys and readiness", () => {
     await browser.form("/clients", {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
+      ...newClientThresholds,
     });
     await browser.page("/clients/1");
     return "/clients/1";
@@ -2423,6 +2496,7 @@ describe("admin: ledger safeguards", () => {
     await browser.form("/clients", {
       name: "Atelier Exemple",
       billingEmail: "billing@client.example",
+      ...newClientThresholds,
     });
     await browser.page("/clients/1");
     const response = await browser.form("/clients/1/invoices", {
