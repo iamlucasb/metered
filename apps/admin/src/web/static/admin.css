@@ -271,12 +271,6 @@ button.search:hover {
   white-space: nowrap;
 }
 
-.side-legend {
-  padding: 2px 8px 4px 18px;
-  font-size: 11px;
-  color: var(--dim);
-}
-
 .side nav a.side-client[aria-current="page"] {
   color: var(--bright);
 }
@@ -293,11 +287,15 @@ button.search:hover {
   background: var(--ok);
 }
 
-.dot-low {
+.dot-info {
+  background: var(--info);
+}
+
+.dot-warn {
   background: var(--warn);
 }
 
-.dot-spent {
+.dot-error {
   background: var(--error);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 20%, transparent);
 }

@@ -2,8 +2,9 @@ import type {
   AppKeyListing,
   AppSigningKeyListing,
 } from "@iamlucasb/metered-protocol";
-import type { ClientStateStatus } from "./client-states";
-import type { ClientRecord } from "./clients";
+import type { ClientStateStatus, ClientStates } from "./client-states";
+import type { ClientRecord, Clients } from "./clients";
+import type { Ledger } from "./ledger";
 
 /**
  * What a client needs before its apps' calls go through and get debited,
@@ -50,6 +51,7 @@ export type ClientReadinessInput = {
 /** How a client stands, as the clients list names it (GLOSSARY: Standing). */
 export type ClientStanding =
   | "active"
+  | "low"
   | "pending"
   | "blocked"
   | "not_ready"
@@ -104,9 +106,10 @@ export function clientReadiness(input: ClientReadinessInput): ReadinessItem[] {
 
 /**
  * Inactive; not ready while something but the balance is missing; blocked
- * under its threshold; pending while the gateway has not confirmed its
- * state; active otherwise. Keys the gateway could not tell are not counted
- * missing.
+ * under its blocking threshold; low under its alert threshold, as the
+ * balance alerts count them (ADR 0033); pending while the gateway has not
+ * confirmed its state; active otherwise. Keys the gateway could not tell
+ * are not counted missing.
  */
 export function clientStanding(input: ClientReadinessInput): ClientStanding {
   if (!input.client.active) return "inactive";
@@ -114,7 +117,36 @@ export function clientStanding(input: ClientReadinessInput): ClientStanding {
   const missing = items.filter((item) => item.status === "missing");
   if (missing.some((item) => item.key !== "balance")) return "not_ready";
   if (missing.length > 0) return "blocked";
+  if (input.balanceHundredths < input.client.lowBalanceThresholdHundredths) {
+    return "low";
+  }
   return items.some((item) => item.status === "pending") ? "pending" : "active";
+}
+
+/** Where the admin reads a client's readiness from. */
+export type ReadinessSources = {
+  readonly clients: Pick<Clients, "exchangeRateAt" | "prices">;
+  readonly ledger: Pick<Ledger, "balance">;
+  readonly clientStates: Pick<ClientStates, "status">;
+};
+
+/** What a client's readiness is read from, at `at` (ISO). */
+export function readinessInputOf(
+  sources: ReadinessSources,
+  client: ClientRecord,
+  keys: GatewayKeys,
+  at: string,
+): ClientReadinessInput {
+  return {
+    client,
+    balanceHundredths: sources.ledger.balance(client.id),
+    exchangeRateSet: sources.clients.exchangeRateAt(at) !== null,
+    tariffSet: sources.clients
+      .prices(client.id)
+      .some((price) => price.fromAt <= at),
+    stateStatus: sources.clientStates.status(client.id),
+    keys,
+  };
 }
 
 /** An app as the apps overview lists it. */

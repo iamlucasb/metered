@@ -118,7 +118,8 @@ export function addClientAppRoutes(
   routes.get("/clients/:id/apps", async (c) => {
     const client = clientOf(c);
     if (client === null) return notFound(c);
-    const keys = await readGatewayKeys(gateway);
+    const read = c.get("gatewayKeys");
+    const keys = read === undefined ? await readGatewayKeys(gateway) : read;
     const code = c.req.query("ok") ?? c.req.query("error");
     return tools.render(
       c,

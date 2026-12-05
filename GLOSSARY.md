@@ -293,10 +293,12 @@ client and has both keys active.
 _Avoid_: Configured, set up, complete
 
 **Standing**:
-How the admin names a client in its list: active (ready), pending (ready
-but for a change the gateway has not confirmed yet), not ready (something
-but the balance missing), blocked (under its blocking threshold), or
-inactive.
+How the admin names a client, the same in the sidebar, the clients list
+and the client's page: active (ready), pending (ready but for a change the
+gateway has not confirmed yet), low (under its low-balance threshold, its
+calls still pass), not ready (something but the balance missing), blocked
+(under its blocking threshold, as the balance alerts and the gateway count
+it, ADR 0033), or inactive.
 _Avoid_: Status, health
 
 **Invoice reference**:

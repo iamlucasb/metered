@@ -1575,7 +1575,7 @@ describe("admin: clients", () => {
     );
   });
 
-  it("charts the client's balance and dates its zero at the last 30 days' pace", async () => {
+  it("charts the client's balance and dates its blocking threshold at the last 30 days' pace", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
     clients.setExchangeRate(800_000);
@@ -1612,7 +1612,7 @@ describe("admin: clients", () => {
       'aria-labelledby="balance-trend-title balance-trend-desc"',
     );
     // 5 credits in 30 days; 95 credits last 570 days from 2030-01-15.
-    expect(page).toContain("zéro vers le 08/08/2031");
+    expect(page).toContain("seuil de blocage atteint vers le 08/08/2031");
     expect(page).toContain("<td>15/01/2030</td>");
   });
 
@@ -1726,12 +1726,58 @@ describe("admin: clients", () => {
     }
   });
 
-  it("names the figures next to the clients in the sidebar", async () => {
+  it("gives each client one standing: the sidebar's dot says what the list's badge says", async () => {
     const browser = await signedInBrowser();
-    await withClient(browser);
-    const page = await browser.page("/clients");
-    expect(page).toContain('title="Solde : 0,00 crédit"');
-    expect(page).toContain("solde en crédits");
+    const base = await withClient(browser);
+    const dot = (page: string) =>
+      /class="side-client"[^]*?aria-label="([^"]+)"/.exec(page)?.[1];
+    const badge = (page: string) =>
+      /<td><span class="badge [^"]+">([^<]+)<\/span><\/td>/.exec(page)?.[1];
+    const fresh = await browser.page("/clients");
+    expect(fresh).toContain('title="Solde : 0,00 crédit"');
+    expect(fresh).not.toContain("à droite");
+    expect([dot(fresh), badge(fresh)]).toEqual(["pas prêt", "pas prêt"]);
+    readyClient(1);
+    await browser.form(`${base}/settings`, settingsForm);
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50",
+      credits: "100",
+    });
+    await clientStates.sync();
+    const ready = await browser.page("/clients");
+    expect([dot(ready), badge(ready)]).toEqual(["actif", "actif"]);
+    // Under the alert threshold, above the blocking one: low, not exhausted.
+    ledger.adjust(1, {
+      hundredths: -9_500,
+      note: "Spent",
+      idempotencyKey: "form-0001",
+    });
+    await clientStates.sync();
+    const low = await browser.page("/clients");
+    expect([dot(low), badge(low)]).toEqual(["solde bas", "solde bas"]);
+    // An overdraft allowed: at zero, the calls still pass.
+    ledger.adjust(1, {
+      hundredths: -500,
+      note: "Spent",
+      idempotencyKey: "form-0002",
+    });
+    await clientStates.sync();
+    const overview = await browser.page("/?month=2030-01");
+    expect(overview).toContain("solde sous le seuil d&#39;alerte");
+    expect(overview).not.toContain("appels refusés");
+    ledger.adjust(1, {
+      hundredths: -501,
+      note: "Spent",
+      idempotencyKey: "form-0003",
+    });
+    await clientStates.sync();
+    const blocked = await browser.page("/clients");
+    expect([dot(blocked), badge(blocked)]).toEqual(["bloqué", "bloqué"]);
+    expect(await browser.page("/?month=2030-01")).toContain(
+      "solde sous le seuil de blocage, appels refusés",
+    );
   });
 
   it("draws a new client's balance from its first days, with whole ticks", async () => {

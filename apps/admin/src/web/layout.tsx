@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import { createHash } from "node:crypto";
 import type { Child } from "hono/jsx";
+import type { ClientStanding } from "../billing/readiness";
 import { formatCount, formatCreditsOf } from "./format";
 
 /**
@@ -59,29 +60,12 @@ function SettingsTabs(props: { current: ScreenKey }) {
   );
 }
 
-/** Where a client's balance stands, as the sidebar and the lists show it. */
-export type BalanceState = "ok" | "low" | "spent" | "inactive";
-
-/** A client's state: spent at zero or below, low under its alert threshold. */
-export function balanceStateOf(
-  client: {
-    readonly active: boolean;
-    readonly lowBalanceThresholdHundredths: number;
-  },
-  balanceHundredths: number,
-): BalanceState {
-  if (!client.active) return "inactive";
-  if (balanceHundredths <= 0) return "spent";
-  if (balanceHundredths < client.lowBalanceThresholdHundredths) return "low";
-  return "ok";
-}
-
 /** A client as the sidebar lists it, with its balance. */
 export type SidebarClient = {
   readonly id: number;
   readonly name: string;
   readonly balanceHundredths: number;
-  readonly state: BalanceState;
+  readonly standing: ClientStanding;
 };
 
 /** What every signed-in page needs: the session, and the sidebar's clients. */
@@ -137,37 +121,41 @@ export function NoticeBox(props: { notice: Notice | null | undefined }) {
   );
 }
 
-const STATE_LABELS: Record<BalanceState, string> = {
-  ok: "solde suffisant",
-  low: "sous le seuil",
-  spent: "épuisé",
-  inactive: "inactif",
+/**
+ * Each standing: its words and its tone. The sidebar's dot and the badges
+ * of the lists and the client's page say the same thing (GLOSSARY:
+ * Standing).
+ */
+const STANDINGS: Record<
+  ClientStanding,
+  {
+    readonly label: string;
+    readonly tone: "ok" | "info" | "warn" | "error" | "muted";
+  }
+> = {
+  active: { label: "actif", tone: "ok" },
+  pending: { label: "en attente", tone: "info" },
+  low: { label: "solde bas", tone: "warn" },
+  not_ready: { label: "pas prêt", tone: "warn" },
+  blocked: { label: "bloqué", tone: "error" },
+  inactive: { label: "inactif", tone: "muted" },
 };
 
-const STATE_BADGES: Record<BalanceState, string> = {
-  ok: "badge-ok",
-  low: "badge-warn",
-  spent: "badge-error",
-  inactive: "badge-muted",
-};
-
-/** A balance state as a chip: `ok`, `sous le seuil`, `épuisé`, `inactif`. */
-export function StateBadge(props: { state: BalanceState }) {
-  return (
-    <span class={`badge ${STATE_BADGES[props.state]}`}>
-      {props.state === "ok" ? "ok" : STATE_LABELS[props.state]}
-    </span>
-  );
+/** A client's standing as a chip: actif, solde bas, bloqué… */
+export function StandingBadge(props: { standing: ClientStanding }) {
+  const { label, tone } = STANDINGS[props.standing];
+  return <span class={`badge badge-${tone}`}>{label}</span>;
 }
 
-/** A coloured dot for a balance state, its meaning in words for readers. */
-export function StateDot(props: { state: BalanceState }) {
+/** A coloured dot for a client's standing, its meaning in words for readers. */
+export function StandingDot(props: { standing: ClientStanding }) {
+  const { label, tone } = STANDINGS[props.standing];
   return (
     <span
-      class={`dot dot-${props.state}`}
+      class={`dot dot-${tone}`}
       role="img"
-      aria-label={STATE_LABELS[props.state]}
-      title={STATE_LABELS[props.state]}
+      aria-label={label}
+      title={label}
     />
   );
 }
@@ -223,7 +211,7 @@ function Sidebar(props: {
                       client.id === props.clientId ? "page" : undefined
                     }
                   >
-                    <StateDot state={client.state} />
+                    <StandingDot standing={client.standing} />
                     <span class="side-client-name">{client.name}</span>
                     <span
                       class={client.balanceHundredths < 0 ? "num neg" : "num"}
@@ -233,11 +221,6 @@ function Sidebar(props: {
                     </span>
                   </a>
                 ))}
-              {screen.key === "clients" && props.session.clients.length > 0 && (
-                <span class="side-legend">
-                  à droite : le solde en crédits, arrondi
-                </span>
-              )}
             </>
           ))}
         </nav>

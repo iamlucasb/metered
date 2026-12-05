@@ -15,6 +15,7 @@ import {
   clientReadiness,
   clientStanding,
   type GatewayKeys,
+  readinessInputOf,
 } from "../billing/readiness";
 import type { Reminders } from "../billing/reminders";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
@@ -465,19 +466,22 @@ export function addBillingRoutes(
     client: ClientRecord,
     keys: GatewayKeys,
   ): ClientReadinessInput {
-    const at = new Date(tools.now()).toISOString();
-    return {
+    return readinessInputOf(
+      billing,
       client,
-      balanceHundredths: ledger.balance(client.id),
-      exchangeRateSet: clients.exchangeRateAt(at) !== null,
-      tariffSet: clients.prices(client.id).some((price) => price.fromAt <= at),
-      stateStatus: clientStates.status(client.id),
       keys,
-    };
+      new Date(tools.now()).toISOString(),
+    );
+  }
+
+  /** The keys read for this page's sidebar, or read now. */
+  async function keysOf(c: Context<AdminEnv>): Promise<GatewayKeys> {
+    const read = c.get("gatewayKeys");
+    return read === undefined ? readGatewayKeys(gateway) : read;
   }
 
   routes.get("/clients", async (c) => {
-    const keys = await readGatewayKeys(gateway);
+    const keys = await keysOf(c);
     const rows = clients.list().map((client) => ({
       id: client.id,
       name: client.name,
@@ -523,7 +527,7 @@ export function addBillingRoutes(
     const client = clientOf(c);
     if (client === null) return notFound(c);
     const month = monthOf(tools.now());
-    const input = readinessInput(client, await readGatewayKeys(gateway));
+    const input = readinessInput(client, await keysOf(c));
     const history = ledger.dailyBalances(client.id);
     const today = dayIn(tools.now());
     return tools.render(
@@ -536,7 +540,11 @@ export function addBillingRoutes(
         readiness={clientReadiness(input)}
         stateStatus={input.stateStatus}
         history={history}
-        projection={projectBalance(history, today)}
+        projection={projectBalance(
+          history,
+          today,
+          client.blockingThresholdHundredths,
+        )}
         today={today}
         month={month}
         monthTotal={

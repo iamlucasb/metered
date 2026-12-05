@@ -18,7 +18,12 @@ import {
 import type { AuditLog } from "../audit-log";
 import type { Auth, Session } from "../auth";
 import { operatorMonthMargin } from "../billing/margin";
-import { appsOverview } from "../billing/readiness";
+import {
+  appsOverview,
+  clientStanding,
+  type GatewayKeys,
+  readinessInputOf,
+} from "../billing/readiness";
 import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
 import type { OperatorSettings } from "../operator-settings";
 import type { PriceBook } from "../prices/price-book";
@@ -29,13 +34,16 @@ import {
   SetupView,
   SignInView,
 } from "./auth-views";
-import { addBillingRoutes, type Billing } from "./billing-routes";
+import {
+  addBillingRoutes,
+  type Billing,
+  readGatewayKeys,
+} from "./billing-routes";
 import { addClientAppRoutes } from "./client-app-routes";
 import { dayIn, monthOf, monthsUpTo } from "./format";
 import { keyLimitsFieldsOf, parseKeyLimitsForm } from "./key-limits-form";
 import {
   BarePage,
-  balanceStateOf,
   type Notice,
   Page,
   type PageSession,
@@ -183,25 +191,29 @@ export function createAdminApp(
     deleteCookie(c, cookieName, { path: "/", secure, ...cookiePrefix });
   }
 
-  /** Every client with its balance, for the sidebar and the palette. */
-  function sidebarClients(): SidebarClient[] {
-    return dependencies.billing.clients.list().map((client) => {
-      const balanceHundredths = dependencies.billing.ledger.balance(client.id);
-      return {
-        id: client.id,
-        name: client.name,
-        balanceHundredths,
-        state: balanceStateOf(client, balanceHundredths),
-      };
-    });
+  /**
+   * Every client with its balance and standing, for the sidebar and the
+   * palette; `keys`: the gateway's, as read for this request.
+   */
+  function sidebarClients(keys: GatewayKeys): SidebarClient[] {
+    const at = new Date(now()).toISOString();
+    return dependencies.billing.clients.list().map((client) => ({
+      id: client.id,
+      name: client.name,
+      balanceHundredths: dependencies.billing.ledger.balance(client.id),
+      standing: clientStanding(
+        readinessInputOf(dependencies.billing, client, keys, at),
+      ),
+    }));
   }
 
-  function pageSession(session: Session): PageSession {
+  /** A page's session: the request's session and the gateway's keys. */
+  function pageSession(c: Context<AdminEnv>, session: Session): PageSession {
     return {
       csrfToken: session.csrfToken,
       recent: auth.isRecent(session),
       verifiedWith: session.verifiedWith,
-      clients: sidebarClients(),
+      clients: sidebarClients(c.get("gatewayKeys") ?? null),
     };
   }
 
@@ -431,6 +443,22 @@ export function createAdminApp(
     app.use(path, signedIn);
   }
 
+  // A page's sidebar names each client's standing, which needs the keys the
+  // gateway holds: read once per page, null when it cannot be read.
+  app.use(async (c, next) => {
+    const path = c.req.path;
+    if (
+      c.req.method === "GET" &&
+      c.get("session") !== null &&
+      path !== "/palette" &&
+      !path.startsWith("/static/") &&
+      !path.endsWith("/export")
+    ) {
+      c.set("gatewayKeys", await readGatewayKeys(gateway));
+    }
+    await next();
+  });
+
   app.post("/sign-out", (c) => {
     auth.signOut(c.get("token"));
     clearSessionCookie(c);
@@ -442,7 +470,7 @@ export function createAdminApp(
     return c.html(
       document(
         <ReauthView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           next={NEXT_PAGE.test(next) ? next : "/"}
         />,
       ),
@@ -492,7 +520,7 @@ export function createAdminApp(
     return c.html(
       document(
         <OverviewView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           month={month}
           months={months.map((m) => m.month)}
           usage={usage}
@@ -557,7 +585,7 @@ export function createAdminApp(
     return c.html(
       document(
         <UsageView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           month={month}
           months={months}
           usage={usage}
@@ -591,7 +619,10 @@ export function createAdminApp(
   app.get("/palette", async (c) => {
     const query = (c.req.query("q") ?? "").slice(0, 64);
     return c.json({
-      items: await paletteItems(query, { clients: sidebarClients(), gateway }),
+      items: await paletteItems(query, {
+        clients: sidebarClients(null),
+        gateway,
+      }),
     });
   });
 
@@ -671,7 +702,7 @@ export function createAdminApp(
     return c.html(
       document(
         <KeysView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           apps={appsOverview({
             clients: dependencies.billing.clients.list(),
             appKeys: keys,
@@ -747,7 +778,9 @@ export function createAdminApp(
       app: created.app,
     });
     return c.html(
-      document(<NewKeyView session={pageSession(session)} created={created} />),
+      document(
+        <NewKeyView session={pageSession(c, session)} created={created} />,
+      ),
     );
   });
 
@@ -779,7 +812,7 @@ export function createAdminApp(
     return c.html(
       document(
         <KeyLimitsView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           listing={listing}
           fields={keyLimitsFieldsOf(listing.limits)}
           errors={[]}
@@ -803,7 +836,7 @@ export function createAdminApp(
       return c.html(
         document(
           <KeyLimitsView
-            session={pageSession(session)}
+            session={pageSession(c, session)}
             listing={listing}
             fields={form.fields}
             errors={form.errors}
@@ -840,7 +873,7 @@ export function createAdminApp(
     return c.html(
       document(
         <AuditView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           entries={auditLog.entries({
             limit: 100,
             ...(Number.isSafeInteger(before) && before > 0 && { before }),
@@ -856,7 +889,7 @@ export function createAdminApp(
     return c.html(
       document(
         <SecurityView
-          session={pageSession(signedInSession(c))}
+          session={pageSession(c, signedInSession(c))}
           passkeys={auth.passkeys()}
           recoveryCodesLeft={auth.recoveryCodesLeft()}
           notice={notice}
@@ -925,7 +958,7 @@ export function createAdminApp(
     if (codes === null) return c.redirect("/reauth?next=/security", 303);
     return c.html(
       document(
-        <RecoveryCodesView session={pageSession(session)} codes={codes} />,
+        <RecoveryCodesView session={pageSession(c, session)} codes={codes} />,
       ),
     );
   });
@@ -936,7 +969,7 @@ export function createAdminApp(
       content: Child,
       status: 200 | 400 | 404 = 200,
     ) => c.html(document(content), status),
-    pageSession: (c: Context<AdminEnv>) => pageSession(signedInSession(c)),
+    pageSession: (c: Context<AdminEnv>) => pageSession(c, signedInSession(c)),
     recentCheckRedirect: (c: Context<AdminEnv>, next: string) =>
       recentCheckRedirect(c, signedInSession(c), next),
     now,
@@ -974,7 +1007,7 @@ export function createAdminApp(
           <Page
             title="Page introuvable"
             screen={null}
-            session={pageSession(session)}
+            session={pageSession(c, session)}
           >
             {content}
           </Page>
@@ -1006,7 +1039,7 @@ export function createAdminApp(
         session === null ? (
           <BarePage title={title}>{content}</BarePage>
         ) : (
-          <Page title={title} screen={null} session={pageSession(session)}>
+          <Page title={title} screen={null} session={pageSession(c, session)}>
             {content}
           </Page>
         ),

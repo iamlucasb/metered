@@ -31,7 +31,6 @@ import {
   ConfirmationPanel,
   Credits,
   RECENT_HINT,
-  StandingBadge,
   WaitingNotice,
 } from "./billing-views";
 import { TrendChart } from "./charts";
@@ -58,6 +57,7 @@ import {
   Page,
   type PageSession,
   Panel,
+  StandingBadge,
 } from "./layout";
 import { Kpi, MonthTabs } from "./usage-views";
 
@@ -159,12 +159,12 @@ function daysBetween(from: string, to: string): number {
 /** What the projection says, in a sentence. */
 function projectionText(projection: BalanceProjection): string {
   switch (projection.kind) {
-    case "spent":
-      return "Solde épuisé : recréditez-le par une facture ou un ajustement.";
+    case "blocked":
+      return "Sous le seuil de blocage : ses appels sont refusés. Recréditez-le par une facture ou un ajustement.";
     case "no_consumption":
       return "Aucune consommation sur les 30 derniers jours : pas de projection.";
-    case "zero_on":
-      return `Au rythme des 30 derniers jours (${formatCreditsOf(Math.round(projection.consumedHundredths / 30))} par jour), zéro vers le ${formatDay(projection.day)}.`;
+    case "threshold_on":
+      return `Au rythme des 30 derniers jours (${formatCreditsOf(Math.round(projection.consumedHundredths / 30))} par jour), seuil de blocage atteint vers le ${formatDay(projection.day)}.`;
   }
 }
 
@@ -178,7 +178,10 @@ function BalanceChart(props: {
   today: string;
   /** The day the client was created, `YYYY-MM-DD`. */
   createdOn: string;
+  /** Where the projection heads: the client's blocking threshold. */
+  blockingThresholdHundredths: number;
 }) {
+  const threshold = props.blockingThresholdHundredths;
   const historyDays = Math.min(
     HISTORY_DAYS,
     Math.max(MIN_HISTORY_DAYS, daysBetween(props.createdOn, props.today) + 1),
@@ -197,11 +200,11 @@ function BalanceChart(props: {
   const p = props.projection;
   let projection: { index: number; value: number } | null = null;
   let label: string | undefined;
-  if (p.kind === "zero_on") {
-    const toZero = daysBetween(props.today, p.day);
-    if (toZero <= PROJECTION_DAYS) {
-      projection = { index: historyDays - 1 + toZero, value: 0 };
-      label = `zéro vers le ${formatDay(p.day).slice(0, 5)}`;
+  if (p.kind === "threshold_on") {
+    const toThreshold = daysBetween(props.today, p.day);
+    if (toThreshold <= PROJECTION_DAYS) {
+      projection = { index: historyDays - 1 + toThreshold, value: threshold };
+      label = `seuil vers le ${formatDay(p.day).slice(0, 5)}`;
     } else {
       projection = {
         index: days.length - 1,
@@ -247,10 +250,10 @@ function BalanceChart(props: {
                 <td class="num">{formatCredits(d.consumedHundredths)}</td>
               </tr>
             ))}
-            {p.kind === "zero_on" && (
+            {p.kind === "threshold_on" && (
               <tr>
-                <td>{formatDay(p.day)} (projection)</td>
-                <td class="num">0,00</td>
+                <td>{formatDay(p.day)} (projection : seuil de blocage)</td>
+                <td class="num">{formatCredits(threshold)}</td>
                 <td class="num" />
               </tr>
             )}
@@ -923,6 +926,7 @@ export function ClientOverviewView(props: {
               projection={props.projection}
               today={props.today}
               createdOn={dayIn(Date.parse(client.createdAt))}
+              blockingThresholdHundredths={client.blockingThresholdHundredths}
             />
           </Panel>
           <Panel
@@ -1647,9 +1651,9 @@ export function ClientBillingView(props: {
             />
           </label>
           <p class="hint">
-            Un solde qui passe sous le seuil d'alerte ou à zéro envoie un mail
-            au client, en copie à vous ; un solde négatif est demandé en
-            confirmation.
+            Un solde qui passe sous le seuil d'alerte ou sous le seuil de
+            blocage envoie un mail au client, en copie à vous ; un solde négatif
+            est demandé en confirmation.
           </p>
           <button type="submit">Ajuster le solde</button>
         </ActionForm>

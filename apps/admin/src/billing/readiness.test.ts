@@ -160,6 +160,22 @@ describe("clientReadiness", () => {
     expect(clientStanding(under)).toBe("blocked");
   });
 
+  it("calls a client under its alert threshold low, as the balance alerts do", () => {
+    const low = { ...ready, balanceHundredths: 999 };
+    expect(clientStanding(low)).toBe("low");
+    expect(clientStanding({ ...ready, balanceHundredths: 1_000 })).toBe(
+      "active",
+    );
+    // Blocked wins over low; low over a pending state.
+    expect(clientStanding({ ...low, balanceHundredths: -1 })).toBe("blocked");
+    expect(
+      clientStanding({
+        ...low,
+        stateStatus: { kind: "pending", version: 4 },
+      }),
+    ).toBe("low");
+  });
+
   it("calls an inactive client inactive, whatever it lacks", () => {
     expect(
       clientStanding({ ...ready, client: { ...client, active: false } }),

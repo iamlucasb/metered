@@ -20,6 +20,7 @@ import {
   Page,
   type PageSession,
   Panel,
+  StandingBadge,
 } from "./layout";
 
 // The screens of the clients and their credits (ADR 0018, ADR 0020), in
@@ -98,20 +99,6 @@ export function Euros(props: { microEur: number | null }) {
       {formatEuros(props.microEur)}
     </span>
   );
-}
-
-const STANDING_BADGES: Record<ClientStanding, [string, string]> = {
-  active: ["badge-ok", "actif"],
-  pending: ["badge-info", "en attente"],
-  blocked: ["badge-error", "bloqué"],
-  not_ready: ["badge-warn", "pas prêt"],
-  inactive: ["badge-muted", "inactif"],
-};
-
-/** How a client stands: actif, bloqué, pas prêt or inactif. */
-export function StandingBadge(props: { standing: ClientStanding }) {
-  const [badge, label] = STANDING_BADGES[props.standing];
-  return <span class={`badge ${badge}`}>{label}</span>;
 }
 
 const WAITING_REASONS: Record<WaitingReports["reason"], string> = {

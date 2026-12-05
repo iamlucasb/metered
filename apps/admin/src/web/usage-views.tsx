@@ -169,10 +169,10 @@ function attentionItems(input: {
     });
   }
   for (const client of input.session.clients) {
-    if (client.state === "spent" || client.state === "low") {
+    if (client.standing === "blocked" || client.standing === "low") {
       items.push({
-        level: client.state === "spent" ? "urgent" : "warn",
-        title: `${client.name} : ${client.state === "spent" ? "solde épuisé" : "solde sous le seuil"}`,
+        level: client.standing === "blocked" ? "urgent" : "warn",
+        title: `${client.name} : ${client.standing === "blocked" ? "solde sous le seuil de blocage, appels refusés" : "solde sous le seuil d'alerte"}`,
         detail: formatCreditsOf(client.balanceHundredths),
         href: `/clients/${client.id}`,
       });
