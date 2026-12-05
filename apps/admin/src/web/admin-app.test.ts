@@ -507,6 +507,18 @@ describe("admin: pages over a slow network", () => {
     expect(assetsOf(await browser.page("/usage"))).toEqual(assets);
   });
 
+  it("answers the browser's icon request at once, with no page, and lets it keep the answer a day", async () => {
+    const browser = await signedInBrowser();
+    const icon = await browser.request("/favicon.ico");
+    expect(icon.status).toBe(404);
+    expect(icon.headers.get("content-type") ?? "").not.toContain("text/html");
+    expect(icon.headers.get("cache-control")).toBe("public, max-age=86400");
+    expect(icon.headers.get("content-security-policy")).toContain(
+      "default-src 'none'",
+    );
+    expect(await icon.text()).toBe("");
+  });
+
   it("serves no asset under another name than its current version", async () => {
     for (const path of [
       "/static/admin.css",

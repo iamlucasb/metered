@@ -260,6 +260,11 @@ export function createAdminApp(
   app.use(compressAnswers);
 
   app.get("/healthz", (c) => c.text("ok"));
+  // Browsers ask for it on their own: the admin has no icon, and says so
+  // without rendering a page.
+  app.get("/favicon.ico", (c) =>
+    c.body(null, 404, { "cache-control": "public, max-age=86400" }),
+  );
   app.get("/static/:name", (c) => {
     const asset = staticAsset(c.req.path, c.req.header("accept-encoding"));
     return asset ?? c.notFound();
