@@ -9,6 +9,12 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
+The USD → EUR rate comes from the ECB's daily reference rate, a manual
+rate still possible (ADR 0036). Upgrading from 0.3.0: nothing to do; the
+admin reads the ECB at start (see the runbook for the optional settings).
+
 ### Admin
 
 - The USD → EUR rate comes from the ECB's daily reference rate, read at
@@ -185,7 +191,8 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/iamlucasb/metered/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/iamlucasb/metered/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iamlucasb/metered/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iamlucasb/metered/releases/tag/v0.1.0

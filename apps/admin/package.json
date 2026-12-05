@@ -1,6 +1,6 @@
 {
   "name": "@metered/admin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "The operator's admin: usage, app keys and price list of the gateway, behind passkeys.",
   "license": "AGPL-3.0-or-later",
