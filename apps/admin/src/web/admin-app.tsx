@@ -1,5 +1,4 @@
 /** @jsxImportSource hono/jsx */
-import { readFileSync } from "node:fs";
 import {
   appNameSchema,
   monthSchema,
@@ -40,6 +39,8 @@ import {
   readGatewayKeys,
 } from "./billing-routes";
 import { addClientAppRoutes } from "./client-app-routes";
+import { compressAnswers } from "./compression";
+import { isMaskedCsrfToken, maskCsrfToken } from "./csrf";
 import { dayIn, monthOf, monthsUpTo } from "./format";
 import { createKeyFlash } from "./key-flash";
 import {
@@ -64,6 +65,7 @@ import {
 import { paletteItems } from "./palette";
 import { addPriceRoutes } from "./price-routes";
 import { createRateLimiter } from "./rate-limit";
+import { staticAsset } from "./static-assets";
 import { type AppClient, OverviewView, UsageView } from "./usage-views";
 
 export type AdminAppDependencies = {
@@ -92,17 +94,6 @@ export type AdminLogLine = {
   readonly msg: "gateway unavailable" | "request failed";
   readonly reason: string;
 };
-
-const STATIC = {
-  "admin.css": {
-    body: readFileSync(new URL("./static/admin.css", import.meta.url)),
-    type: "text/css; charset=utf-8",
-  },
-  "admin.js": {
-    body: readFileSync(new URL("./static/admin.js", import.meta.url)),
-    type: "text/javascript; charset=utf-8",
-  },
-} as const;
 
 /**
  * Scripts and styles from this origin only, no inline code but the theme
@@ -206,20 +197,22 @@ export function createAdminApp(
    */
   function sidebarClients(keys: GatewayKeys): SidebarClient[] {
     const at = new Date(now()).toISOString();
-    return dependencies.billing.clients.list().map((client) => ({
-      id: client.id,
-      name: client.name,
-      balanceHundredths: dependencies.billing.ledger.balance(client.id),
-      standing: clientStanding(
-        readinessInputOf(dependencies.billing, client, keys, at),
-      ),
-    }));
+    return dependencies.billing.clients.list().map((client) => {
+      const input = readinessInputOf(dependencies.billing, client, keys, at);
+      return {
+        id: client.id,
+        name: client.name,
+        balanceHundredths: input.balanceHundredths,
+        standing: clientStanding(input),
+      };
+    });
   }
 
   /** A page's session: the request's session and the gateway's keys. */
   function pageSession(c: Context<AdminEnv>, session: Session): PageSession {
     return {
-      csrfToken: session.csrfToken,
+      // Masked anew for each page (BREACH): see `csrf.ts`.
+      csrfToken: maskCsrfToken(session.csrfToken),
       recent: auth.isRecent(session),
       verifiedWith: session.verifiedWith,
       clients: sidebarClients(c.get("gatewayKeys") ?? null),
@@ -264,14 +257,17 @@ export function createAdminApp(
     }),
   );
 
+  app.use(compressAnswers);
+
   app.get("/healthz", (c) => c.text("ok"));
+  // Browsers ask for it on their own: the admin has no icon, and says so
+  // without rendering a page.
+  app.get("/favicon.ico", (c) =>
+    c.body(null, 404, { "cache-control": "public, max-age=86400" }),
+  );
   app.get("/static/:name", (c) => {
-    const asset = STATIC[c.req.param("name") as keyof typeof STATIC];
-    if (asset === undefined) return c.notFound();
-    return c.body(asset.body, 200, {
-      "content-type": asset.type,
-      "cache-control": "no-cache",
-    });
+    const asset = staticAsset(c.req.path, c.req.header("accept-encoding"));
+    return asset ?? c.notFound();
   });
 
   // Every change comes from the admin's own pages.
@@ -336,7 +332,7 @@ export function createAdminApp(
       const presented = wantsJson(c)
         ? c.req.header("x-csrf-token")
         : await formField(c, "csrf");
-      if (presented !== session.csrfToken) {
+      if (!isMaskedCsrfToken(presented, session.csrfToken)) {
         return c.text("Requête refusée.", 403);
       }
     }
@@ -996,7 +992,8 @@ export function createAdminApp(
   addPriceRoutes(app, { prices: dependencies.prices, gateway }, routeTools);
 
   app.notFound((c) => {
-    const session = c.get("session");
+    // Unset on the paths answered before the session is read: /static/.
+    const session = c.get("session") ?? null;
     const content = <p>Cette page n'existe pas.</p>;
     return c.html(
       document(

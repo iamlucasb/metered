@@ -882,6 +882,59 @@ aside (keep it: it holds the audit log) and start over with
   does not know the admin's public key (`ADMIN_PUBLIC_KEY`), or the two
   halves are not from the same pair.
 
+### Slow pages
+
+The admin answers a page in a few milliseconds on the host; what the
+operator waits for is mostly the way to it. Measure each leg, from the
+inside out:
+
+```sh
+# On the host: the admin alone (its port on the loopback).
+curl -s -o /dev/null -w 'ttfb %{time_starttransfer}\n' http://127.0.0.1:8090/healthz
+# On the host: through `tailscale serve` (its TLS and its proxy).
+curl -s -o /dev/null -w 'tls %{time_appconnect} ttfb %{time_starttransfer}\n' <admin-origin>/healthz
+# On the operator's device: each step of a new connection, then a reused one.
+curl -s -w 'connect %{time_connect} tls %{time_appconnect} ttfb %{time_starttransfer} total %{time_total}\n' \
+  -o /dev/null <admin-origin>/healthz -o /dev/null <admin-origin>/healthz
+# The path: direct or relayed, its round trip, its losses.
+tailscale status          # "direct <address>" or "relay <region>" for the host
+tailscale ping <host>     # "via DERP(...)" means relayed
+tailscale netcheck        # UDP, nearest relay regions
+ping -c 50 <host's tailnet address>      # loss and round trip in the tunnel
+ping -c 50 <host's public address>       # the same outside it, if it answers
+```
+
+How to read them:
+
+- A new connection costs a TCP handshake and a TLS handshake before the
+  request: three round trips before the first byte; a reused one, one.
+  With a 200 ms round trip, a first request takes 0.6 s at best.
+- **Losses** make it worse than the round trips: a lost handshake packet
+  waits one second, then two, before it is sent again, and a lossy link
+  carries little per second. If the ping to the host's public address
+  loses as many packets as the one in the tunnel, the loss is on the
+  Internet route between the two networks, not in the tailnet: another
+  network on the operator's side (a phone's connection, for instance), or
+  a host closer to the operator, is the fix.
+- **Relayed** (`relay`, `via DERP`): every packet goes through a relay
+  server; let the host take direct connections (UDP 41641 open in its
+  firewall) and check `tailscale netcheck` on both sides.
+- After a few minutes without traffic, the first packet renews the tunnel's
+  keys (one round trip more) and the browser has closed its connection
+  (three more): the first page after a pause is the slow one. An open tab
+  does not keep them warm; it is the network's cost, not the admin's.
+  `tailscale ping <host>` just before opening the admin renews the tunnel
+  and checks the path; nothing on the admin's side keeps the browser's
+  connection open longer.
+- `tailscale serve` itself adds a few tens of milliseconds for its TLS on
+  the host: compare the first two lines.
+
+On its side, the admin keeps a page to one request once the browser holds
+its stylesheet and script: they are served under names that change with
+their content and kept a year, and pages and assets are compressed
+(brotli or gzip). A page that is slow on the host too (the first line) is
+a bug: note the page and the time, and open an issue.
+
 ### Clients and credits
 
 The admin holds the clients and their credit ledger

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";
 import { type Clients, createClients } from "./clients";
-import { createLedger, type Ledger } from "./ledger";
+import { BALANCE_SQL, createLedger, type Ledger } from "./ledger";
 
 const DAY = 24 * 60 * 60 * 1000;
 const START = Date.UTC(2030, 0, 1, 9, 0, 0);
@@ -123,6 +123,18 @@ describe("balance", () => {
       { day: "2030-01-03", balanceHundredths: 9_400, consumedHundredths: -500 },
     ]);
     expect(ledger.dailyBalances(2)).toEqual([]);
+  });
+
+  // Every page reads each client's balance for the sidebar, and each debit
+  // adds a movement: the sum must come from an index alone.
+  it("is summed from an index, without reading the movements", () => {
+    const plan = db
+      .query<{ detail: string }, [number]>(`EXPLAIN QUERY PLAN ${BALANCE_SQL}`)
+      .all(1)
+      .map((row) => row.detail);
+    expect(plan).toEqual([
+      expect.stringMatching(/^SEARCH ledger_movements USING COVERING INDEX /),
+    ]);
   });
 
   it("refuses any change or removal of a movement", () => {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { Child } from "hono/jsx";
 import type { ClientStanding } from "../billing/readiness";
 import { formatCount, formatCreditsOf } from "./format";
+import { ASSET_PATHS } from "./static-assets";
 
 /**
  * The screens of the signed-in admin, in the order of the sidebar;
@@ -106,8 +107,8 @@ function Head(props: { title: string; csrfToken?: string | undefined }) {
       )}
       <title>{`${props.title} · metered`}</title>
       <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
-      <link rel="stylesheet" href="/static/admin.css" />
-      <script src="/static/admin.js" defer />
+      <link rel="stylesheet" href={ASSET_PATHS.css} />
+      <script src={ASSET_PATHS.js} defer />
     </head>
   );
 }

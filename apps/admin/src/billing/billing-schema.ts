@@ -220,6 +220,10 @@ CREATE TABLE balance_levels (
   CHECK (source IN ('manual', 'ecb'));
 ALTER TABLE exchange_rates ADD COLUMN rate_date TEXT
   CHECK ((source = 'ecb') = (rate_date IS NOT NULL));`,
+  // Every page sums each client's movements (the sidebar's balances): from
+  // this index alone, without reading the movements.
+  `CREATE INDEX ledger_movements_balance
+  ON ledger_movements (client_id, hundredths);`,
 ];
 
 /** Creates or updates the billing tables. */
