@@ -44,5 +44,8 @@ be replaced by restarting both services at once, with no overlap.
 
 - `docker inspect` no longer shows the provider keys when they come from
   files; root on the host still reads them, as before.
-- The admin's own secrets (its signing key, the SMTP password) are still
-  environment variables: the admin reads no `_FILE` variant yet.
+- The admin's own secrets, `ADMIN_SIGNING_KEY` and `SMTP_PASSWORD`, have
+  the same `_FILE` variants, with the same rules. The compose mounts a
+  directory of their own (`ADMIN_SECRETS_DIR`) at `/run/secrets/metered`
+  in the admin's container only: neither service reads the other's
+  secrets.

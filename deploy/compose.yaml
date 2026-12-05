@@ -17,8 +17,13 @@
 #                          mode 440: out of the container's environment
 #                          (ADR 0025)
 #   ADMIN_ENV_FILE         absolute host path of the admin's settings
-#                          (apps/admin/.env.example): ADMIN_ORIGIN and
-#                          ADMIN_SIGNING_KEY; root-owned, mode 600
+#                          (apps/admin/.env.example): ADMIN_ORIGIN, and
+#                          each secret named by its _FILE variable under
+#                          /run/secrets/metered; root-owned, mode 600
+#   ADMIN_SECRETS_DIR      absolute host path of the directory of the
+#                          admin's secret files (its signing key, the SMTP
+#                          password), apart from the gateway's: root-owned,
+#                          group 65532, files of mode 440 (ADR 0025)
 #   PRICE_LIST_FILE        absolute host path of the operator's price list
 #                          (apps/gateway/prices/price-list.example.json);
 #                          readable by the container's user 65532
@@ -27,7 +32,8 @@
 #   ADMIN_PORT             the host loopback port of the admin (default
 #                          8090), served to the tailnet by `tailscale serve`
 #   GATEWAY_MEM_LIMIT      the gateway's memory limit (default 1g); it must
-#                          hold MAX_BODY_BYTES for each call in flight
+#                          hold about three times MAX_BYTES_IN_FLIGHT
+#                          (ADR 0034)
 #   ADMIN_MEM_LIMIT        the admin's memory limit (default 256m)
 #
 # The consuming app reaches the gateway on its own network at
@@ -121,6 +127,7 @@ services:
       # Passkeys, sessions, recovery codes and the audit log. Back it up with
       # deploy/backup.sh, never by copying the files.
       - admin-data:/data
+      - ${ADMIN_SECRETS_DIR:?}:/run/secrets/metered:ro
     ports:
       - "127.0.0.1:${ADMIN_PORT:-8090}:8090"
     networks: [admin, admin-access]

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CallBytes } from "./bytes-in-flight";
 import { NO_USAGE, type Usage } from "./pricing";
 import type { UpstreamCall } from "./upstream";
 
@@ -13,9 +14,12 @@ export type UsageReading = {
 /**
  * Reads the usage of a call from the response bytes as they pass, without
  * changing them: `push` every chunk relayed, then `finish`. Server-sent
- * events are read one event at a time and dropped; a JSON body is kept in
- * memory, up to `maxBytes`, only until `finish` parses it. Nothing read is
- * kept after `finish`.
+ * events are read one event at a time and dropped, the event under way
+ * kept up to `maxBytes`; a JSON body is kept, up to `maxBytes`, only until
+ * `finish` parses it. Both count against the gateway's cap on bytes in
+ * flight (`bytes`); an event or a body that passes either cap stops the
+ * reading, and the call's usage is unknown. Nothing read is kept after
+ * `finish`.
  */
 export type UsageReader = {
   push(chunk: Uint8Array): void;
@@ -133,10 +137,14 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** The slice of a stream chunk read at a time, in bytes. */
+const SSE_PIECE = 1024;
+
 export function createUsageReader(
   call: UpstreamCall,
   contentType: string | null,
   maxBytes: number,
+  bytes: CallBytes,
 ): UsageReader {
   let model: string | null = call.model;
   let usage: Usage | null = null;
@@ -155,29 +163,73 @@ export function createUsageReader(
 
   if (contentType?.toLowerCase().includes("text/event-stream")) {
     const decoder = new TextDecoder();
+    // The text of the event under way, and the bytes it holds, taken from
+    // the gateway's cap on bytes in flight.
     let pending = "";
-    const takeEvents = (final: boolean) => {
-      const events = pending.split(/\r?\n\r?\n/);
-      pending = final ? "" : (events.pop() ?? "");
-      for (const event of events) {
-        const data = event
-          .split(/\r?\n/)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n");
-        if (data !== "" && data !== "[DONE]") take(parseJson(data));
+    let held = 0;
+    let stopped = false;
+    const boundary = /\r?\n\r?\n/g;
+    const readEvent = (event: string) => {
+      const data = event
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (data !== "" && data !== "[DONE]") take(parseJson(data));
+    };
+    /** Reads the events `pending` completes, searching from `from` on. */
+    const readEvents = (from: number) => {
+      boundary.lastIndex = from;
+      for (;;) {
+        const end = boundary.exec(pending);
+        if (end === null) return;
+        const event = pending.slice(0, end.index);
+        const read = end.index + end[0].length;
+        const freed = Buffer.byteLength(pending.slice(0, read));
+        pending = pending.slice(read);
+        bytes.give(Math.min(freed, held));
+        held -= Math.min(freed, held);
+        readEvent(event);
+        boundary.lastIndex = 0;
       }
-      // An event larger than the cap is not read.
-      if (pending.length > maxBytes) pending = "";
+    };
+    // An event larger than the cap, or without room in the bytes in
+    // flight, is never assembled: the usage is no longer read, and the
+    // call's usage is unknown, its counters read so far a lower bound.
+    const dropPending = () => {
+      pending = "";
+      bytes.give(held);
+      held = 0;
+    };
+    const stop = () => {
+      stopped = true;
+      dropPending();
     };
     return {
       push(chunk) {
-        pending += decoder.decode(chunk, { stream: true });
-        takeEvents(false);
+        // In pieces: a chunk of many small events needs no room for all.
+        for (let at = 0; at < chunk.byteLength && !stopped; at += SSE_PIECE) {
+          const piece = chunk.subarray(at, at + SSE_PIECE);
+          if (
+            held + piece.byteLength > maxBytes ||
+            !bytes.take(piece.byteLength)
+          ) {
+            stop();
+            return;
+          }
+          held += piece.byteLength;
+          // A boundary may start up to three characters back.
+          const from = Math.max(0, pending.length - 3);
+          pending += decoder.decode(piece, { stream: true });
+          readEvents(from);
+        }
       },
       finish() {
+        if (stopped) return { ...reading(), found: false };
         pending += decoder.decode();
-        takeEvents(true);
+        readEvents(0);
+        if (pending !== "") readEvent(pending);
+        dropPending();
         return reading();
       },
     };
@@ -185,14 +237,21 @@ export function createUsageReader(
 
   let chunks: Uint8Array[] = [];
   let size = 0;
+  let kept = true;
   return {
     push(chunk) {
+      if (!kept) return;
       size += chunk.byteLength;
-      if (size <= maxBytes) chunks.push(chunk);
-      else chunks = [];
+      if (size <= maxBytes && bytes.take(chunk.byteLength)) {
+        chunks.push(chunk);
+        return;
+      }
+      kept = false;
+      chunks = [];
+      bytes.give(size - chunk.byteLength);
     },
     finish() {
-      if (size <= maxBytes) {
+      if (kept) {
         const value = parseJson(Buffer.concat(chunks).toString("utf8"));
         // A Gemini stream without `alt=sse` is one JSON array of responses.
         for (const item of Array.isArray(value) ? value : [value]) take(item);

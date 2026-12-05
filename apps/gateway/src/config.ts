@@ -38,8 +38,18 @@ const envSchema = z.object({
   PRICE_LIST_PATH: z.string().min(1),
   /** End to end, streaming included (ADR 0003): 6 minutes. */
   UPSTREAM_TIMEOUT_MS: positiveInt(360_000),
-  MAX_BODY_BYTES: positiveInt(64 * 1024 * 1024),
-  MAX_CONCURRENT_CALLS_PER_KEY: positiveInt(32),
+  /**
+   * A request body, and a JSON response kept to read its usage, at most:
+   * 16 MiB, 8 calls in flight per key (ADR 0034).
+   */
+  MAX_BODY_BYTES: positiveInt(16 * 1024 * 1024),
+  MAX_CONCURRENT_CALLS_PER_KEY: positiveInt(8),
+  /**
+   * The request bodies and JSON responses the whole gateway holds at once,
+   * every key together: 256 MiB, which a 1 GiB container holds with room
+   * for the copies a body goes through (ADR 0034).
+   */
+  MAX_BYTES_IN_FLIGHT: positiveInt(256 * 1024 * 1024),
   OPENAI_API_KEY: optional(z.string()),
   OPENAI_BASE_URL: baseUrl("https://api.openai.com/v1"),
   MISTRAL_API_KEY: optional(z.string()),
@@ -92,6 +102,8 @@ export type Config = {
   readonly upstreamTimeoutMs: number;
   readonly maxBodyBytes: number;
   readonly maxConcurrentCallsPerKey: number;
+  /** The bytes the calls in flight may hold together (ADR 0034). */
+  readonly maxBytesInFlight: number;
   readonly openai: { readonly baseUrl: string; readonly apiKey: string } | null;
   readonly mistral: {
     readonly baseUrl: string;
@@ -219,6 +231,9 @@ export function loadConfig(
       throw new ConfigError(["INTERNAL_PORT: must differ from PORT"]);
     }
   }
+  if (e.MAX_BYTES_IN_FLIGHT < e.MAX_BODY_BYTES) {
+    throw new ConfigError(["MAX_BYTES_IN_FLIGHT: at least MAX_BODY_BYTES"]);
+  }
   const config: Config = {
     port: e.PORT,
     dataDir: e.DATA_DIR,
@@ -226,6 +241,7 @@ export function loadConfig(
     upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
     maxBodyBytes: e.MAX_BODY_BYTES,
     maxConcurrentCallsPerKey: e.MAX_CONCURRENT_CALLS_PER_KEY,
+    maxBytesInFlight: e.MAX_BYTES_IN_FLIGHT,
     openai:
       e.OPENAI_API_KEY === undefined
         ? null

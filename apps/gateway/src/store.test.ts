@@ -219,6 +219,115 @@ describe("client spend", () => {
   });
 });
 
+describe("calls in flight on record", () => {
+  const RULES = { thresholdFloorHundredths: -5_000, maxVersionStep: 1_000 };
+  const state = (version: number) => ({
+    clientId: 1,
+    version,
+    balanceHundredths: 10_000,
+    blockingThresholdHundredths: 0,
+    rateHundredthsPerMillionUsd: 2_300_000_000,
+    apps: ["sample-app"],
+  });
+  const start = (at: string) => ({
+    at,
+    app: "sample-app",
+    keyId: 1,
+    copyRef: COPY_REF,
+    attemptRef: COPY_REF,
+    provider: "openai" as const,
+    operation: "responses",
+    model: "text-model-a",
+    priceListVersion: "test-1",
+  });
+
+  it("keeps a started call as unknown usage, not failed, counted at the reserved cost against its key's caps", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.recordCallStart(start("2030-01-15T11:00:00.000Z"));
+    expect(store.usageRecords()).toEqual([
+      {
+        ...start("2030-01-15T11:00:00.000Z"),
+        status: 0,
+        outcome: "started",
+        durationMs: 0,
+        usage: NO_USAGE,
+        usageUnknown: true,
+        costMicroUsd: null,
+      },
+    ]);
+    expect(
+      store.keySpend(1, Date.parse("2030-01-15T12:00:00.000Z"), 1000),
+    ).toEqual({ lastDayMicroUsd: 1000, last30DaysMicroUsd: 1000 });
+    expect(store.usageMonths()).toEqual([
+      expect.objectContaining({
+        calls: 1,
+        callsWithUnknownUsage: 1,
+        failedCalls: 0,
+      }),
+    ]);
+    store.close();
+  });
+
+  it("replaces a started call with its record when it ends, counted in the live balance once it ends only, even across a state received meanwhile", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.acceptClientState(state(1), RULES, "2030-01-15T10:00:00.000Z");
+    const started = store.recordCallStart(start("2030-01-15T10:01:00.000Z"));
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      spentMicroUsd: 0,
+    });
+    store.acceptClientState(state(2), RULES, "2030-01-15T10:02:00.000Z");
+    store.recordUsage(call("2030-01-15T10:03:00.000Z", 1, 4_000), started);
+    expect(store.usageRecords()).toEqual([
+      call("2030-01-15T10:03:00.000Z", 1, 4_000),
+    ]);
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      state: { version: 2 },
+      spentMicroUsd: 4_000,
+    });
+    store.close();
+  });
+
+  it("ends the calls a stopped gateway left started as interrupted, dated when found, at an unknown cost, counted at the reserved cost in the live balance and both caps", () => {
+    const path = join(dir, "gateway.sqlite");
+    const stopped = openStore(path);
+    stopped.recordCallStart(start("2030-01-15T10:01:00.000Z"));
+    stopped.recordCallStart(start("2030-01-20T10:01:00.000Z"));
+    // A state received while the calls were in flight, before the stop.
+    stopped.acceptClientState(state(1), RULES, "2030-01-20T10:02:00.000Z");
+    stopped.close();
+
+    // Found when the gateway starts again, more than 30 days later.
+    const store = openStore(path);
+    expect(store.endInterruptedCalls("2030-03-01T00:00:00.000Z")).toEqual({
+      calls: 2,
+      oldestStartedAt: "2030-01-15T10:01:00.000Z",
+    });
+    expect(store.usageRecords()).toEqual([
+      expect.objectContaining({
+        at: "2030-03-01T00:00:00.000Z",
+        outcome: "interrupted",
+        usageUnknown: true,
+        costMicroUsd: null,
+      }),
+      expect.objectContaining({
+        at: "2030-03-01T00:00:00.000Z",
+        outcome: "interrupted",
+      }),
+    ]);
+    expect(
+      store.keySpend(1, Date.parse("2030-03-01T01:00:00.000Z"), 1_000),
+    ).toEqual({ lastDayMicroUsd: 2_000, last30DaysMicroUsd: 2_000 });
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      spentMicroUsd: 2 * DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
+    });
+    expect(store.endInterruptedCalls("2030-03-01T00:00:01.000Z")).toEqual({
+      calls: 0,
+      oldestStartedAt: null,
+    });
+    store.close();
+  });
+});
+
 describe("the live balance's queries", () => {
   // They run before every call; with the admin's sync interrupted, the calls
   // since the last state pile up: each step must be an index search.

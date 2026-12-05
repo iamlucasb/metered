@@ -28,12 +28,30 @@ describe("loadConfig", () => {
       dataDir: "/data",
       priceListPath: "/config/price-list.json",
       upstreamTimeoutMs: 360_000,
-      maxBodyBytes: 64 * 1024 * 1024,
-      maxConcurrentCallsPerKey: 32,
+      maxBodyBytes: 16 * 1024 * 1024,
+      maxConcurrentCallsPerKey: 8,
+      maxBytesInFlight: 256 * 1024 * 1024,
       openai: { baseUrl: "https://api.openai.com/v1" },
       mistral: null,
       vertex: null,
     });
+  });
+
+  it("bounds the bytes in flight of the whole gateway, never under one body", () => {
+    expect(
+      loadConfig({
+        ...minimal,
+        MAX_BODY_BYTES: "1048576",
+        MAX_BYTES_IN_FLIGHT: "4194304",
+      }).maxBytesInFlight,
+    ).toBe(4_194_304);
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        MAX_BODY_BYTES: "2048",
+        MAX_BYTES_IN_FLIGHT: "1024",
+      }),
+    ).toThrow("MAX_BYTES_IN_FLIGHT: at least MAX_BODY_BYTES");
   });
 
   it("keeps client states above a threshold floor of −50 credits and within a version step of 1 000, by default", () => {

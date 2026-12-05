@@ -37,9 +37,10 @@ Placeholders used here:
     `/healthz`, a memory and process limit (`GATEWAY_MEM_LIMIT`, default
     `1g`; `ADMIN_MEM_LIMIT`, default `256m`) and no core dump (a dump of
     a call in flight would hold its content, ADR 0005). The gateway's limit
-    must hold `MAX_BODY_BYTES` for the calls in flight; at its limit, the
-    container restarts alone. On the host, keep swap off or encrypted for
-    the same reason.
+    must hold about three times `MAX_BYTES_IN_FLIGHT` (ADR 0034); at its
+    limit, the container restarts alone, and the calls it had in flight
+    are recorded as interrupted when it starts again. On the host, keep
+    swap off or encrypted for the same reason.
 - **Host files**, outside the repository: the gateway's settings, a
   directory of the gateway's secrets (ADR 0025), the admin's settings, and
   the price list.
@@ -89,6 +90,11 @@ install -d -m 750 -o root -g 65532 /srv/metered/secrets
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/openai-api-key
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/mistral-api-key
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/google-service-account.json
+# The admin's secrets, in a directory of their own: the gateway never sees
+# them, nor the admin the gateway's.
+install -d -m 750 -o root -g 65532 /srv/metered/admin-secrets
+install -m 440 -o root -g 65532 /dev/null /srv/metered/admin-secrets/admin-signing-key
+install -m 440 -o root -g 65532 /dev/null /srv/metered/admin-secrets/smtp-password
 ```
 
 Create only the secret files of the providers you use. Write each secret
@@ -105,8 +111,10 @@ bun run admin:signing-key
 ```
 
 It prints `ADMIN_SIGNING_KEY=…` (secret) and `ADMIN_PUBLIC_KEY=…`
-(public). Copy each line straight into its file below, then clear the
-terminal; never paste the private key anywhere else.
+(public). Copy the private key, without `ADMIN_SIGNING_KEY=`, into
+`admin-secrets/admin-signing-key`, and the public line into `gateway.env`
+(below), then clear the terminal; never paste the private key anywhere
+else.
 
 - `secrets/`: each provider secret in its own file: the OpenAI key, the
   Mistral key, the whole JSON key of the service account. The compose
@@ -123,9 +131,14 @@ terminal; never paste the private key anywhere else.
   `PORT` out: the compose sets them, with `INTERNAL_PORT` and
   `INTERNAL_HOST`. Add the `ADMIN_PUBLIC_KEY=…` line: without it the
   gateway serves no internal API, and the admin cannot read it.
+- `admin-secrets/`: the admin's private key and, if you send mail, the
+  SMTP password, each in its own file. The compose mounts the directory
+  read-only at `/run/secrets/metered` in the admin's container only.
 - `admin.env`: the settings of
   [`apps/admin/.env.example`](../apps/admin/.env.example):
-  `ADMIN_SIGNING_KEY=…`, and `ADMIN_ORIGIN=<admin-origin>`, the address you
+  `ADMIN_SIGNING_KEY_FILE=/run/secrets/metered/admin-signing-key` (and
+  `SMTP_PASSWORD_FILE=/run/secrets/metered/smtp-password` with mail), and
+  `ADMIN_ORIGIN=<admin-origin>`, the address you
   will open (see [The admin](#the-admin)). Passkeys are bound to that
   address: changing it later means enrolling them again. Leave `DATA_DIR`,
   `PORT` and `GATEWAY_INTERNAL_URL` out: the compose sets them.
@@ -164,6 +177,7 @@ network: prefer a network that holds the app's services only.
    GATEWAY_ENV_FILE=/srv/metered/gateway.env
    GATEWAY_SECRETS_DIR=/srv/metered/secrets
    ADMIN_ENV_FILE=/srv/metered/admin.env
+   ADMIN_SECRETS_DIR=/srv/metered/admin-secrets
    PRICE_LIST_FILE=/srv/metered/price-list.json
    APP_NETWORK=<app-network>
    ADMIN_PORT=8090
@@ -202,6 +216,113 @@ docker logs <gateway-container> 2>&1 | head -n 5
 - `docker ps --filter name=<admin-container> --format '{{ .Status }} {{ .Ports }}'`
   says `healthy` and `127.0.0.1:8090->8090/tcp`: bound to the loopback,
   never `0.0.0.0`. Its first log line is `admin started`.
+
+## The gateway on another host
+
+By default the gateway runs on the consuming app's host, on its Docker
+network (ADR 0006). If it must run on a host of its own, the app reaches it
+over a private WireGuard-based network (a tailnet, for instance), with
+every compensation of
+[ADR 0035](adr/0035-the-gateway-reached-over-a-private-wireguard-network.md):
+leave any one out and keep the gateway on the app's host.
+
+Placeholders: `<gateway-port>`, a free port of the gateway's host;
+`<gateway-private-address>` (and `<gateway-private-name>`), the gateway
+host's address (and name) on the private network; `<private-range>`, the
+private network's address range (`100.64.0.0/10` on a tailnet);
+`<tunnel-interface>`, the network's interface on the app's host
+(`tailscale0` on a tailnet).
+
+1. **A network of its own for `APP_NETWORK`.** On the gateway's host,
+   `docker network create metered-app`, and `APP_NETWORK=metered-app`:
+   nothing else joins it.
+2. **The gateway's port, on the loopback only.** In your copy of the
+   compose, publish it under a port you set explicitly (no default):
+
+   ```yaml
+   services:
+     gateway:
+       ports:
+         - "127.0.0.1:${GATEWAY_PORT:?}:8080"
+   ```
+
+   and `GATEWAY_PORT=<gateway-port>` in the compose's environment.
+3. **Forward it to the private network, never to the Internet.** On a
+   tailnet, as root on the gateway's host:
+
+   ```sh
+   tailscale serve --bg --tcp=<gateway-port> tcp://127.0.0.1:<gateway-port>
+   tailscale serve status    # only the forwards you set
+   tailscale funnel status   # nothing: no public funnel
+   ```
+
+   Optional TLS: a TLS-terminated forward
+   (`--tls-terminated-tcp=<gateway-port>` on a tailnet) lets the app call
+   `https://<gateway-private-name>:<gateway-port>`; check that a call of
+   several minutes stays open before relying on it. Remove any forward you
+   no longer use.
+4. **Access rules: the app's host alone on that port.** Tag the app's host
+   and the gateway's host (never a person's device), and let only the
+   app's host reach `<gateway-port>`; the gateway's host reaches no other
+   node; SSH and the admin's port are for the operator's devices only. On
+   a tailnet, with fictitious tag and group names:
+
+   ```json
+   {
+     "tagOwners": {
+       "tag:metered-gateway": ["group:operator"],
+       "tag:app-host": ["group:operator"]
+     },
+     "acls": [
+       { "action": "accept", "src": ["tag:app-host"], "dst": ["tag:metered-gateway:<gateway-port>"] },
+       { "action": "accept", "src": ["group:operator"], "dst": ["tag:metered-gateway:22,443"] }
+     ],
+     "tests": [
+       { "src": "tag:app-host", "accept": ["tag:metered-gateway:<gateway-port>"], "deny": ["tag:metered-gateway:22"] },
+       { "src": "operator@operator.example", "deny": ["tag:metered-gateway:<gateway-port>"] },
+       { "src": "tag:metered-gateway", "deny": ["tag:app-host:22"] }
+     ]
+   }
+   ```
+
+   Require the approval of new devices, and the network's lock if it has
+   one. Protect the network's own sign-in as well as the hosts: whoever
+   changes these rules opens the port.
+5. **Nothing in clear outside the tunnel.** On the app's host, as root,
+   drop every packet to the private network that would leave by another
+   interface, for the host and for its containers (`forward`), so that a
+   stopped agent fails closed:
+
+   ```sh
+   nft -f - <<'NFT'
+   table inet metered_tunnel_only {
+     chain output {
+       type filter hook output priority 0; policy accept;
+       ip daddr <private-range> oifname != "<tunnel-interface>" drop
+     }
+     chain forward {
+       type filter hook forward priority 0; policy accept;
+       ip daddr <private-range> oifname != "<tunnel-interface>" drop
+     }
+   }
+   NFT
+   ```
+
+   Make it persistent (`/etc/nftables.conf`, or your firewall's own
+   configuration). Check it once: stop the agent for a moment, make a call
+   from the calling container, and watch the public interface
+   (`tcpdump -ni <public-interface> host <gateway-private-address>`):
+   nothing leaves, the call fails at once. Start the agent again.
+6. **The app's settings.** `AI_GATEWAY_URL=http://<gateway-private-address>:<gateway-port>`
+   (or the `https://` name with TLS). Give the app's key its operations
+   and models and low safety caps ([Creating an app key](#creating-an-app-key)),
+   and the gateway provider keys of its own, with budgets at each
+   provider, distinct from the app's direct keys.
+7. **Check it.** From the calling container,
+   `<AI_GATEWAY_URL>/healthz` answers `ok`; from any other device of the
+   private network, and from the Internet, nothing answers on
+   `<gateway-port>`. Set up the [alerts](#alerts): an invalid key refused
+   in bulk is the sign of someone else on the port.
 
 ## Creating an app key
 
@@ -429,6 +550,87 @@ provider may have billed them in full), the prices and their sources, and
 the direct-route windows. Once an invoice confirms a price, set its
 `toConfirm` to `false`.
 
+## Alerts
+
+The gateway and the admin write JSON lines (metadata only, ADR 0005), and
+nothing else tells you when something goes wrong. Watch at least:
+
+| Line or event                                                  | Service | Meaning                                                                                                     |
+| -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `safety cap reached`                                           | gateway | A key hit its cap: a runaway loop, a stolen key, or a cap too low (ADR 0024).                               |
+| `usage unknown`                                                | gateway | The provider may have billed a call the gateway could not meter in full (ADR 0022).                         |
+| `price missing`                                                | gateway | A model without a price: add it to the price list.                                                          |
+| `calls interrupted`                                            | gateway | The gateway stopped with calls in flight (`calls`, `oldestStartedAt`), now at the reserved cost (ADR 0034). |
+| `usage record not written`                                     | gateway | The store refused a write: disk full, file locked.                                                          |
+| `call refused`, many in a few minutes                          | gateway | An app misconfigured, a client blocked, or someone trying keys (`invalid_app_key`).                         |
+| `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state.                         |
+| `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
+| `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
+| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                                                |
+| a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.                          |
+
+A sample watcher, run every 5 minutes as root on the host: it counts those
+lines and events over the last 5 minutes, posts a summary of **counts
+only** (never a log line, which holds apps and refs) to a URL of your
+choice (a chat webhook, a push notification service, a mail relay), and
+pings a heartbeat URL, so a watcher that stops is noticed too. Keep both
+URLs in a root-only file if they hold a token.
+
+```sh
+#!/bin/sh
+# /srv/metered/alert-watch.sh: metered's sample log watcher (runbook, "Alerts").
+set -eu
+. /srv/metered/alert-watch.env  # ALERT_URL, HEARTBEAT_URL (root, mode 600)
+GATEWAY=<gateway-container>
+ADMIN=<admin-container>
+SINCE=5m
+REFUSALS_MAX=50                 # more call refusals than this in $SINCE
+
+summary=""
+add() { summary="$summary
+$1"; }
+count() { docker logs --since "$SINCE" "$1" 2>&1 | grep -c -F "\"msg\":\"$2\"" || true; }
+
+for msg in "safety cap reached" "usage unknown" "price missing" \
+  "calls interrupted" "usage record not written" "gateway not started" \
+  "internal request refused" "client state refused"; do
+  n=$(count "$GATEWAY" "$msg")
+  if [ "$n" -gt 0 ]; then add "gateway: $msg x$n"; fi
+done
+n=$(count "$GATEWAY" "call refused")
+if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
+for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
+  "debits refused by the gateway" "gateway reports in conflict" \
+  "client states refused by the gateway" "admin not started"; do
+  n=$(count "$ADMIN" "$msg")
+  if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
+done
+events=$(docker events --since "$SINCE" --until "$(date +%s)" \
+  --filter "container=$GATEWAY" --filter "container=$ADMIN" \
+  --filter event=die --filter event=oom \
+  --format '{{.Actor.Attributes.name}} {{.Action}}' | sort | uniq -c)
+if [ -n "$events" ]; then add "containers: $events"; fi
+
+if [ -n "$summary" ]; then
+  printf 'metered on %s:%s\n' "$(hostname)" "$summary" |
+    curl -fsS -m 10 --data-binary @- "$ALERT_URL" >/dev/null
+fi
+curl -fsS -m 10 "$HEARTBEAT_URL" >/dev/null
+```
+
+```sh
+install -m 700 alert-watch.sh /srv/metered/alert-watch.sh
+echo '*/5 * * * * root /srv/metered/alert-watch.sh' > /etc/cron.d/metered-alerts
+```
+
+Test it once by making a key refuse a call (a key with a low cap) and
+waiting for the summary. Read the lines themselves on the host
+(`docker logs --since 10m <gateway-container> | grep '"msg":"usage unknown"'`).
+A redeploy recreates the containers: expect a `die` event then.
+
+Mails from the admin for these alerts, and a security mail on sign-in, a
+passkey added and a recovery code used, are not built yet.
+
 ## Backups
 
 [`deploy/backup.sh`](../deploy/backup.sh) takes a consistent snapshot of
@@ -542,6 +744,15 @@ current ones again at its next sync, unless its versions are now more than
 
 To go back, redeploy the previous digest. If the new version changed the
 store's schema, restore the backup of step 3 as well.
+
+From 0.2.0: the compose mounts the admin's own secrets directory, and
+needs `ADMIN_SECRETS_DIR`. Before upgrading, create it as in
+[Prepare the host files](#2-prepare-the-host-files), move the admin's
+private key from `admin.env` into `admin-secrets/admin-signing-key` (and
+the SMTP password into `admin-secrets/smtp-password`), replace their lines
+in `admin.env` with `ADMIN_SIGNING_KEY_FILE=…` (and `SMTP_PASSWORD_FILE=…`),
+and add `ADMIN_SECRETS_DIR` to the compose's environment. The plain
+variables still work, but `docker inspect` shows them.
 
 A version that changes the signed requests (ADR 0026) needs the gateway and
 the admin deployed together, and the consuming apps' signer updated before
@@ -668,8 +879,10 @@ issued in the e-invoicing platform; the admin only records their
 references.
 
 1. **Mail.** Put the SMTP settings in `admin.env` (`SMTP_HOST`,
-   `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
-   `OPERATOR_EMAIL`; see `apps/admin/.env.example`) and redeploy. In
+   `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `MAIL_FROM`,
+   `OPERATOR_EMAIL`; see `apps/admin/.env.example`), the password in
+   `admin-secrets/smtp-password` named by `SMTP_PASSWORD_FILE`, and
+   redeploy. In
    « Réglages », set the name that signs the mails to clients, and send a
    test mail. Without them, reminders wait in the queue.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
@@ -769,14 +982,15 @@ older than the admin, or if a version was forged with the admin's key.
 
 ### Rotating the admin's key pair
 
-Every 90 days, and at once if `admin.env` may have leaked:
+Every 90 days, and at once if the private key may have leaked:
 
 1. Make a new pair (`admin:signing-key`).
 2. In `gateway.env`, set both public keys, the old one first:
    `ADMIN_PUBLIC_KEY=<old public key>,<new public key>`. Redeploy: the
    gateway accepts either.
-3. In `admin.env`, replace `ADMIN_SIGNING_KEY` with the new private key.
-   Redeploy, and check that the admin reads the gateway.
+3. Write the new private key over `admin-secrets/admin-signing-key` (with
+   an editor, never on a command line). Redeploy, and check that the
+   admin reads the gateway.
 4. In `gateway.env`, keep only the new public key. Redeploy.
 
 On a leak, skip the overlap: set the new public key alone at step 2.

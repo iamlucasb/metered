@@ -5,6 +5,7 @@ import {
   readUsageRefs,
 } from "@iamlucasb/metered-protocol";
 import { Hono } from "hono";
+import { type CallBytes, createBytesInFlight } from "./bytes-in-flight";
 import { checkBody, refusalBeforeBody } from "./call-checks";
 import type { Config } from "./config";
 import {
@@ -47,7 +48,13 @@ export type GatewayDependencies = {
   readonly config: Config;
   readonly store: Pick<
     Store,
-    "appOfKey" | "appKeyLimits" | "keySpend" | "recordUsage" | "clientSpend"
+    | "appOfKey"
+    | "appKeyLimits"
+    | "keySpend"
+    | "recordCallStart"
+    | "recordUsage"
+    | "endInterruptedCalls"
+    | "clientSpend"
   > &
     ConsumptionApiDependencies["store"];
   readonly pricer: Pricer;
@@ -127,16 +134,20 @@ function appKeyOf(headers: Headers): string | null {
 type BodyRead =
   | { readonly kind: "read"; readonly body: Uint8Array }
   | { readonly kind: "too-large" }
+  /** The gateway's cap on bytes in flight has no room for it. */
+  | { readonly kind: "no-room" }
   | { readonly kind: "cut" }
   | { readonly kind: "timeout" };
 
 /**
  * The request body, read as it comes: refused as soon as it passes
- * `maxBytes`, with or without a length, and given up after `deadlineMs`.
+ * `maxBytes`, with or without a length, or the room left under the
+ * gateway's cap on bytes in flight, and given up after `deadlineMs`.
  */
 async function readBody(
   request: Request,
   maxBytes: number,
+  bytes: CallBytes,
   deadlineMs: number,
 ): Promise<BodyRead> {
   if (Number(request.headers.get("content-length") ?? 0) > maxBytes) {
@@ -160,6 +171,10 @@ async function readBody(
       if (size > maxBytes) {
         await reader.cancel();
         return { kind: "too-large" };
+      }
+      if (!bytes.take(value.byteLength)) {
+        await reader.cancel();
+        return { kind: "no-room" };
       }
       chunks.push(value);
     }
@@ -225,8 +240,9 @@ const CAP_WINDOW_NAMES: Readonly<Record<CapWindow, string>> = {
 
 /**
  * The window whose safety cap a new call would pass (ADR 0024): the cost of
- * the key's calls in the window, plus the reserved cost of each call in
- * flight and of the new one. Null when both caps hold.
+ * the key's calls in the window, the calls in flight already recorded as
+ * started included, plus the reserved cost of each call in flight not yet
+ * recorded and of the new one. Null when both caps hold.
  */
 function passedCapWindow(
   limits: AppKeyLimits,
@@ -234,9 +250,9 @@ function passedCapWindow(
     readonly lastDayMicroUsd: number;
     readonly last30DaysMicroUsd: number;
   },
-  callsInFlight: number,
+  callsNotRecorded: number,
 ): CapWindow | null {
-  const reserved = limits.reservedCostPerCallMicroUsd * (callsInFlight + 1);
+  const reserved = limits.reservedCostPerCallMicroUsd * (callsNotRecorded + 1);
   if (spend.lastDayMicroUsd + reserved > limits.safetyCapPerDayMicroUsd) {
     return "24h";
   }
@@ -256,15 +272,70 @@ function errorFields(error: unknown): LogFields {
   return { error: name, errorCode: code };
 }
 
+/** A key's calls in flight, and how many of them have no started record. */
+type KeyCalls = { readonly calls: number; readonly notRecorded: number };
+
+/** One call in flight, as its key counts it. */
+type CallInFlight = {
+  /** Its started record is written: the file reserves it from now on. */
+  recorded(): void;
+  /** It has ended, or was refused. */
+  leave(): void;
+};
+
+/**
+ * The calls in flight of each key: their count against the key's
+ * concurrency limit, and those not recorded yet, which only memory
+ * reserves against its safety caps (ADR 0024, ADR 0034).
+ */
+function createCallsInFlight() {
+  const byKey = new Map<number, KeyCalls>();
+  const change = (keyId: number, calls: number, notRecorded: number) => {
+    const held = byKey.get(keyId) ?? { calls: 0, notRecorded: 0 };
+    const changed = {
+      calls: held.calls + calls,
+      notRecorded: held.notRecorded + notRecorded,
+    };
+    if (changed.calls === 0) byKey.delete(keyId);
+    else byKey.set(keyId, changed);
+  };
+  return {
+    of(keyId: number): KeyCalls {
+      return byKey.get(keyId) ?? { calls: 0, notRecorded: 0 };
+    },
+    enter(keyId: number): CallInFlight {
+      change(keyId, 1, 1);
+      let recorded = false;
+      return {
+        recorded() {
+          if (recorded) return;
+          recorded = true;
+          change(keyId, 0, -1);
+        },
+        leave() {
+          change(keyId, -1, recorded ? 0 : -1);
+        },
+      };
+    },
+  };
+}
+
 /**
  * The gateway: checks the app key and the refs, relays the call to its
  * provider unchanged, streams the response back unchanged, and writes one
- * usage record when the response ends, however it ends.
+ * usage record when the call is sent, replaced when the response ends,
+ * however it ends (ADR 0034). As it starts, it ends the calls a stopped
+ * gateway left in flight.
  */
 export function createGateway(dependencies: GatewayDependencies): Hono {
   const { config, store, pricer, log } = dependencies;
   const upstream = dependencies.upstream ?? createUpstream(config);
-  const callsInFlight = new Map<number, number>();
+  const interrupted = store.endInterruptedCalls(new Date().toISOString());
+  if (interrupted.calls > 0) {
+    log({ level: "warn", msg: "calls interrupted", ...interrupted });
+  }
+  const callsInFlight = createCallsInFlight();
+  const bytesInFlight = createBytesInFlight(config.maxBytesInFlight);
 
   async function relay(
     request: Request,
@@ -335,8 +406,8 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       const now = liveBalanceOf(store, owner.app);
       return now.kind === "live" ? now.balance : live.balance;
     };
-    const inFlight = callsInFlight.get(owner.keyId) ?? 0;
-    if (inFlight >= config.maxConcurrentCallsPerKey) {
+    const inFlight = callsInFlight.of(owner.keyId);
+    if (inFlight.calls >= config.maxConcurrentCallsPerKey) {
       return refused(
         "too_many_concurrent_calls",
         "Too many calls in flight for this app key.",
@@ -349,7 +420,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         Date.now(),
         limits.reservedCostPerCallMicroUsd,
       ),
-      inFlight,
+      inFlight.notRecorded,
     );
     if (capWindow !== null) {
       log({
@@ -367,12 +438,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     }
     // Counted before the body is read, so a key holds at most its limit of
     // bodies in memory at once; until it ends, the call counts against the
-    // safety caps at the reserved cost.
-    callsInFlight.set(owner.keyId, inFlight + 1);
+    // safety caps at the reserved cost. Its bytes count against the
+    // gateway's cap until then too (ADR 0034).
+    const keyCall = callsInFlight.enter(owner.keyId);
+    const callBytes = bytesInFlight.hold();
     const release = () => {
-      const count = (callsInFlight.get(owner.keyId) ?? 1) - 1;
-      if (count === 0) callsInFlight.delete(owner.keyId);
-      else callsInFlight.set(owner.keyId, count);
+      keyCall.leave();
+      callBytes.release();
     };
     const refusedInFlight = (type: PlainMeteredErrorType, message: string) => {
       release();
@@ -382,6 +454,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     const read = await readBody(
       request,
       config.maxBodyBytes,
+      callBytes,
       config.upstreamTimeoutMs,
     );
     switch (read.kind) {
@@ -389,6 +462,11 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         return refusedInFlight(
           "request_too_large",
           `The request is larger than ${config.maxBodyBytes} bytes.`,
+        );
+      case "no-room":
+        return refusedInFlight(
+          "too_many_concurrent_calls",
+          "Too many bytes in flight on the gateway.",
         );
       case "cut":
         return refusedInFlight("request_not_read", "The request body was cut.");
@@ -422,6 +500,37 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       );
     }
 
+    // A trace before anything reaches the provider: if the gateway stops
+    // before the call ends, the record stays, as unknown usage (ADR 0034).
+    let startedId: number | null = null;
+    try {
+      startedId = store.recordCallStart({
+        at: new Date().toISOString(),
+        app: owner.app,
+        keyId: owner.keyId,
+        copyRef: refs.copyRef,
+        attemptRef: refs.attemptRef,
+        provider: call.provider,
+        operation: call.operation,
+        model: call.model ?? checked.model,
+        priceListVersion: pricer.version,
+      });
+      keyCall.recorded();
+    } catch (error) {
+      log({
+        level: "error",
+        msg: "usage record not written",
+        app: owner.app,
+        keyId: owner.keyId,
+        copyRef: refs.copyRef,
+        attemptRef: refs.attemptRef,
+        provider: call.provider,
+        operation: call.operation,
+        outcome: "started",
+        ...errorFields(error),
+      });
+    }
+
     const started = performance.now();
     const abort = new AbortController();
     let timedOut = false;
@@ -444,6 +553,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       request.signal.removeEventListener("abort", onClientAbort);
       release();
       meter({
+        startedId,
         call,
         app: owner.app,
         keyId: owner.keyId,
@@ -508,6 +618,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
       call,
       response.headers.get("content-type"),
       config.maxBodyBytes,
+      callBytes,
     );
     reader = usageReader;
     const source = response.body.getReader();
@@ -550,6 +661,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
   }
 
   function meter(ended: {
+    startedId: number | null;
     call: UpstreamCall;
     app: string;
     keyId: number;
@@ -611,7 +723,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
     };
     let written = true;
     try {
-      store.recordUsage(record);
+      store.recordUsage(record, ended.startedId);
     } catch (error) {
       written = false;
       log({

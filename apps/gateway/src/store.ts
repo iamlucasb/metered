@@ -18,7 +18,7 @@ import {
   type UsageDay,
   type UsageMonth,
 } from "@iamlucasb/metered-protocol";
-import type { Usage } from "./pricing";
+import { NO_USAGE, type Usage } from "./pricing";
 
 /** The app an app key belongs to. */
 export type KeyOwner = { readonly keyId: number; readonly app: string };
@@ -31,8 +31,18 @@ export type AppKeyListing = {
   readonly revokedAt: string | null;
 };
 
-/** How a relayed call ended, for the gateway. */
+/** How a relayed call ended, for the gateway, or that it has not ended. */
 export type CallOutcome =
+  /**
+   * The call is in flight: recorded before it is sent, its record replaced
+   * when it ends (ADR 0034).
+   */
+  | "started"
+  /**
+   * The gateway stopped before the call ended (a crash, a kill): its
+   * started record, kept as unknown usage when the gateway starts again.
+   */
+  | "interrupted"
   /** The response reached the app in full, whatever its status. */
   | "completed"
   /** The app went away before the end; the call was cancelled upstream. */
@@ -65,6 +75,30 @@ export type UsageRecord = {
   readonly costMicroUsd: number | null;
   readonly priceListVersion: string;
 };
+
+/** The calls a stopped gateway left started, as the gateway found them. */
+export type InterruptedCalls = {
+  readonly calls: number;
+  /** When the oldest of them started; null without any. */
+  readonly oldestStartedAt: string | null;
+};
+
+/**
+ * What the gateway knows of a call before sending it: its started record
+ * has no status, no counters and an unknown cost (ADR 0034).
+ */
+export type CallStart = Pick<
+  UsageRecord,
+  | "at"
+  | "app"
+  | "keyId"
+  | "copyRef"
+  | "attemptRef"
+  | "provider"
+  | "operation"
+  | "model"
+  | "priceListVersion"
+>;
 
 /** The usage of one provider model over a month: counters only. */
 export type ModelUsageTotal = {
@@ -188,7 +222,26 @@ export type Store = {
    * restart. Expired nonces are forgotten.
    */
   claimSignatureNonce(nonce: string, expiresAt: number, now: number): boolean;
-  recordUsage(record: UsageRecord): void;
+  /**
+   * Records a call about to be sent as started: unknown usage, at the
+   * reserved cost against its key's caps, left out of the live balance
+   * until it ends (ADR 0034). Returns the started record's id.
+   */
+  recordCallStart(start: CallStart): number;
+  /**
+   * Records a call that ended; with `startedId`, in place of its started
+   * record, under a new id: the live balance counts it once it ends, as if
+   * no started record had been written.
+   */
+  recordUsage(record: UsageRecord, startedId?: number | null): void;
+  /**
+   * Ends the calls a stopped gateway left started, as interrupted, dated
+   * `at`, when they are found, each under a new id: from then on the live
+   * balance and both safety caps count it at its key's reserved cost,
+   * however long ago it started. For the gateway as it starts, never while
+   * it relays. Returns how many there were, and the oldest start.
+   */
+  endInterruptedCalls(at: string): InterruptedCalls;
   /** The usage records, oldest first. */
   usageRecords(): UsageRecord[];
   /** The usage of a month (`YYYY-MM`, UTC), per provider and model. */
@@ -409,11 +462,14 @@ type ReportRow = {
   refunded: number;
 };
 
-/** The totals every usage view shows; a failed call is not a completed 2xx or 3xx. */
+/**
+ * The totals every usage view shows; a failed call is not a completed 2xx
+ * or 3xx, and a call still in flight (started) has not failed yet.
+ */
 const CALL_TOTALS = `COUNT(*) AS calls,
   SUM(cost_micro_usd IS NULL AND usage_unknown = 0) AS calls_without_price,
   SUM(usage_unknown) AS calls_with_unknown_usage,
-  SUM(outcome <> 'completed' OR status >= 400) AS failed_calls,
+  SUM(outcome NOT IN ('completed', 'started') OR status >= 400) AS failed_calls,
   COALESCE(SUM(cost_micro_usd), 0) AS cost_micro_usd`;
 
 type CallTotalsRow = {
@@ -490,14 +546,15 @@ export const CLIENT_STATE_OF_APP_SQL = `SELECT s.* FROM client_states s
  * of the apps whose last state is the client's, so that an app moving to
  * another client counts for the one whose state named it last. A call
  * recorded without a cost (unknown usage, no price) counts at its key's
- * reserved cost, as against the safety caps (ADR 0024). Run before every
+ * reserved cost, as against the safety caps (ADR 0024); a call still in
+ * flight (started) counts once it ends (ADR 0034). Run before every
  * call: it searches `usage_records_by_app` from the state's record on, so
  * its cost grows with the calls since the last state (ADR 0032).
  */
 export const CLIENT_SPEND_SQL = `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
     l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
   FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
-  WHERE u.id > ?2
+  WHERE u.id > ?2 AND u.outcome <> 'started'
     AND u.app IN (
       SELECT a.app FROM client_state_apps a
       JOIN client_states s ON s.client_id = a.client_id
@@ -553,6 +610,70 @@ export function openStore(path: string): Store {
        $cached_input_tokens, $cache_write_tokens, $output_tokens, $units,
        $usage_unknown, $cost_micro_usd, $price_list_version)`,
   );
+
+  const deleteStarted = db.query(
+    "DELETE FROM usage_records WHERE id = ? AND outcome = 'started'",
+  );
+  const writeUsage = (record: UsageRecord): number =>
+    Number(
+      insertUsage.run({
+        at: record.at,
+        app: record.app,
+        key_id: record.keyId,
+        copy_ref: record.copyRef,
+        attempt_ref: record.attemptRef,
+        provider: record.provider,
+        operation: record.operation,
+        model: record.model,
+        status: record.status,
+        outcome: record.outcome,
+        duration_ms: record.durationMs,
+        input_tokens: record.usage.inputTokens,
+        cached_input_tokens: record.usage.cachedInputTokens,
+        cache_write_tokens: record.usage.cacheWriteTokens,
+        output_tokens: record.usage.outputTokens,
+        units: record.usage.units,
+        usage_unknown: record.usageUnknown ? 1 : 0,
+        cost_micro_usd: record.costMicroUsd,
+        price_list_version: record.priceListVersion,
+      }).lastInsertRowid,
+    );
+  // The new record first: deleting the started one, the last id, first
+  // would give its id again, which a state received meanwhile excludes.
+  const replaceStarted = db.transaction(
+    (record: UsageRecord, startedId: number) => {
+      writeUsage(record);
+      deleteStarted.run(startedId);
+    },
+  );
+  const startedCalls = db.query<
+    { calls: number; oldest_started_at: string | null },
+    []
+  >(
+    `SELECT COUNT(*) AS calls, MIN(at) AS oldest_started_at
+     FROM usage_records WHERE outcome = 'started'`,
+  );
+  // Dated when found, not when started: a call left started for longer
+  // than the caps' windows still counts against them (ADR 0034).
+  const interruptStarted = db.transaction((at: string): InterruptedCalls => {
+    const found = startedCalls.get();
+    db.query(
+      `INSERT INTO usage_records (at, app, key_id, copy_ref, attempt_ref,
+         provider, operation, model, status, outcome, duration_ms,
+         input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
+         units, usage_unknown, cost_micro_usd, price_list_version)
+       SELECT ?, app, key_id, copy_ref, attempt_ref, provider, operation,
+         model, status, 'interrupted', duration_ms, input_tokens,
+         cached_input_tokens, cache_write_tokens, output_tokens, units,
+         usage_unknown, cost_micro_usd, price_list_version
+       FROM usage_records WHERE outcome = 'started' ORDER BY id`,
+    ).run(at);
+    db.run("DELETE FROM usage_records WHERE outcome = 'started'");
+    return {
+      calls: found?.calls ?? 0,
+      oldestStartedAt: found?.oldest_started_at ?? null,
+    };
+  });
 
   const limitsOf = db.query<AppKeyLimitsRow, [number]>(
     "SELECT * FROM app_key_limits WHERE key_id = ?",
@@ -913,28 +1034,23 @@ export function openStore(path: string): Store {
     claimSignatureNonce(nonce, expiresAt, now) {
       return claimNonce.immediate(nonce, expiresAt, now);
     },
-    recordUsage(record) {
-      insertUsage.run({
-        at: record.at,
-        app: record.app,
-        key_id: record.keyId,
-        copy_ref: record.copyRef,
-        attempt_ref: record.attemptRef,
-        provider: record.provider,
-        operation: record.operation,
-        model: record.model,
-        status: record.status,
-        outcome: record.outcome,
-        duration_ms: record.durationMs,
-        input_tokens: record.usage.inputTokens,
-        cached_input_tokens: record.usage.cachedInputTokens,
-        cache_write_tokens: record.usage.cacheWriteTokens,
-        output_tokens: record.usage.outputTokens,
-        units: record.usage.units,
-        usage_unknown: record.usageUnknown ? 1 : 0,
-        cost_micro_usd: record.costMicroUsd,
-        price_list_version: record.priceListVersion,
+    recordCallStart(start) {
+      return writeUsage({
+        ...start,
+        status: 0,
+        outcome: "started",
+        durationMs: 0,
+        usage: NO_USAGE,
+        usageUnknown: true,
+        costMicroUsd: null,
       });
+    },
+    recordUsage(record, startedId) {
+      if (startedId === undefined || startedId === null) writeUsage(record);
+      else replaceStarted.immediate(record, startedId);
+    },
+    endInterruptedCalls(at) {
+      return interruptStarted.immediate(at);
     },
     usageRecords() {
       return db

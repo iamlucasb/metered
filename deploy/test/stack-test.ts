@@ -139,6 +139,7 @@ const PLACEHOLDER_ENV: Record<string, string> = {
   GATEWAY_ENV_FILE: "/dev/null",
   GATEWAY_SECRETS_DIR: "/dev/null",
   ADMIN_ENV_FILE: "/dev/null",
+  ADMIN_SECRETS_DIR: "/dev/null",
   PRICE_LIST_FILE: "/dev/null",
   APP_NETWORK,
   FAKE_OPENAI_KEY: "-",
@@ -440,6 +441,16 @@ async function writeFiles(dir: string): Promise<Files> {
       ]),
   );
   const adminSigningKey = must(ADMIN_SIGNING_KEY, "the admin's key pair");
+  // The admin's secrets, in a directory of their own (ADR 0025).
+  const adminSecrets = join(dir, "admin-secrets");
+  mkdirSync(adminSecrets, { mode: 0o755 });
+  writeFileSync(
+    join(adminSecrets, "admin-signing-key"),
+    `${adminSigningKey}\n`,
+    {
+      mode: 0o444,
+    },
+  );
 
   writeFileSync(
     join(dir, "gateway.env"),
@@ -465,7 +476,7 @@ async function writeFiles(dir: string): Promise<Files> {
     join(dir, "admin.env"),
     [
       `ADMIN_ORIGIN=http://localhost:${adminPort}`,
-      `ADMIN_SIGNING_KEY=${adminSigningKey}`,
+      "ADMIN_SIGNING_KEY_FILE=/run/secrets/metered/admin-signing-key",
       "SMTP_HOST=127.0.0.1",
       "SMTP_PORT=2525",
       "SMTP_SECURITY=none",
@@ -505,6 +516,7 @@ async function writeFiles(dir: string): Promise<Files> {
     GATEWAY_ENV_FILE: join(dir, "gateway.env"),
     GATEWAY_SECRETS_DIR: secrets,
     ADMIN_ENV_FILE: join(dir, "admin.env"),
+    ADMIN_SECRETS_DIR: adminSecrets,
     PRICE_LIST_FILE: join(dir, "price-list.json"),
     APP_NETWORK,
     ADMIN_PORT: String(adminPort),
@@ -870,6 +882,13 @@ function hardening(files: Files) {
   check(
     "gateway: no provider secret in the container's environment",
     files.secretValues.every((secret) => !env.includes(secret)),
+  );
+  const adminEnv = inspect<string[]>(CONTAINERS.admin, ".Config.Env").join(
+    "\n",
+  );
+  check(
+    "admin: no signing key in the container's environment",
+    !adminEnv.includes(files.adminSigningKey),
   );
   const internalNetwork = inspect<boolean>(`${PROJECT}_admin`, ".Internal");
   check("the admin network is internal", internalNetwork);

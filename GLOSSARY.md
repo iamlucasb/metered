@@ -131,6 +131,7 @@ _Avoid_: Gateway error (one type of it), provider error
 **Usage record**:
 What the gateway keeps about one call: time, app, refs, provider, model,
 counters, cost, price list version and status, and never any content.
+Written as started before the call is sent, and replaced when it ends.
 _Avoid_: Log, trace, event
 
 **Unknown usage**:
@@ -138,6 +139,17 @@ A call the provider may have billed whose usage the gateway could not read
 in full: a success without usage, or a call cut before its end. Its cost is
 unknown, never zero.
 _Avoid_: Free call, missing usage
+
+**Interrupted call**:
+A call the gateway stopped before it ended, by a crash or a kill: its
+usage record, written as started when it was sent, stays as unknown usage,
+counted at the reserved cost.
+_Avoid_: Lost call, orphan call
+
+**Bytes in flight**:
+The request bodies and JSON responses that every call in flight holds in
+the gateway's memory together, capped by `MAX_BYTES_IN_FLIGHT`.
+_Avoid_: Buffer, memory budget
 
 **Price list**:
 The versioned prices per token and per unit for each provider model, used to

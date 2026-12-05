@@ -9,6 +9,40 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Gateway
+
+- Lower defaults: `MAX_BODY_BYTES` 16 MiB (was 64 MiB) and
+  `MAX_CONCURRENT_CALLS_PER_KEY` 8 (was 32), and a new
+  `MAX_BYTES_IN_FLIGHT` (256 MiB) on the request bodies and JSON responses
+  of every call in flight together: a body without room gets
+  `429 too_many_concurrent_calls`; a response without room is relayed, its
+  usage unknown (ADR 0034). Upgrading: if an app sends bodies over 16 MiB,
+  raise `MAX_BODY_BYTES`, `MAX_BYTES_IN_FLIGHT` and `GATEWAY_MEM_LIMIT`
+  together.
+- Writes each call's usage record as `started` before sending it, replaced
+  when it ends; as it starts, it marks the records a stopped gateway left
+  as `interrupted`, dated then, unknown usage at the key's reserved cost in
+  the live balance and the safety caps, and logs `calls interrupted` with
+  the oldest start (ADR 0034).
+- Reads the usage of a server-sent event stream one event at a time,
+  within `MAX_BODY_BYTES` and the bytes in flight: an event past either
+  stops the reading, and the call's usage is unknown (ADR 0034).
+
+### Admin
+
+- Reads `ADMIN_SIGNING_KEY` and `SMTP_PASSWORD` from the files that
+  `ADMIN_SIGNING_KEY_FILE` and `SMTP_PASSWORD_FILE` name, as the gateway
+  reads its secrets (ADR 0025). The compose mounts the admin's own secrets
+  directory, `ADMIN_SECRETS_DIR` (required): see the runbook, "Upgrading".
+- `/client-states/restart` needs a session and its CSRF token, as every
+  other change: it no longer answers 500 without a session.
+
+### Docs
+
+- ADR 0035: the gateway reached over a private WireGuard-based network,
+  its assumptions and the compensations it requires; the runbook's "The
+  gateway on another host" and "Alerts", with a sample log watcher.
+
 ## [0.2.0] - 2026-12-04
 
 The gateway becomes the authority on credits: it refuses a client's calls

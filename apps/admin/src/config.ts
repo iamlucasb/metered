@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readRequestSigner } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
 import type { MailSettings } from "./billing/mailer";
@@ -90,6 +91,13 @@ const envSchema = z.object({
   ).transform((value) => value ?? "Europe/Paris"),
 });
 
+/**
+ * The secrets, each of which may be read from a file instead, named by the
+ * same variable with `_FILE` (ADR 0025): the value then stays out of the
+ * container's environment.
+ */
+const SECRET_VARIABLES = ["ADMIN_SIGNING_KEY", "SMTP_PASSWORD"] as const;
+
 export type Config = {
   readonly port: number;
   readonly host: string;
@@ -120,9 +128,44 @@ class ConfigError extends Error {
   }
 }
 
-/** The admin's settings, from the environment, checked at start. */
-export function loadConfig(env: Record<string, string | undefined>): Config {
-  const parsed = envSchema.safeParse(env);
+/**
+ * The environment with each secret set by its `_FILE` variable read from
+ * that file, its final newline removed, as the gateway does. Errors name the
+ * variable, never the path or the content.
+ */
+function withSecretFiles(
+  env: Record<string, string | undefined>,
+  readFile: (path: string) => string,
+): Record<string, string | undefined> {
+  const resolved = { ...env };
+  for (const name of SECRET_VARIABLES) {
+    const fileVariable = `${name}_FILE`;
+    const path = env[fileVariable];
+    if (path === undefined || path === "") continue;
+    if (env[name] !== undefined && env[name] !== "") {
+      throw new ConfigError([`${name} and ${fileVariable}: set one, not both`]);
+    }
+    let value: string;
+    try {
+      value = readFile(path).replace(/\r?\n$/, "");
+    } catch {
+      throw new ConfigError([`${fileVariable}: not readable`]);
+    }
+    if (value.trim() === "") throw new ConfigError([`${fileVariable}: empty`]);
+    resolved[name] = value;
+  }
+  return resolved;
+}
+
+/**
+ * The admin's settings, from the environment and the secret files it
+ * names, checked at start.
+ */
+export function loadConfig(
+  env: Record<string, string | undefined>,
+  readFile: (path: string) => string = (path) => readFileSync(path, "utf8"),
+): Config {
+  const parsed = envSchema.safeParse(withSecretFiles(env, readFile));
   if (!parsed.success) {
     throw new ConfigError(
       parsed.error.issues.map(

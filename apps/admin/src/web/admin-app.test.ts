@@ -347,6 +347,40 @@ describe("admin: security of every response", () => {
     expect(gateway.keys).toHaveLength(1);
   });
 
+  it("needs a session and its CSRF token on every change but setting up and signing in", async () => {
+    const browser = await signedInBrowser();
+    const changes = [
+      ...new Set(
+        app.routes
+          .filter((route) => route.method === "POST")
+          .map((route) =>
+            route.path.replaceAll(/:[A-Za-z]+/g, "1").replaceAll("*", "x"),
+          )
+          .filter(
+            (path) =>
+              !path.startsWith("/setup/") && !path.startsWith("/sign-in/"),
+          ),
+      ),
+    ];
+    expect(changes).toContain("/client-states/restart");
+    for (const path of changes) {
+      const signedOut = await new Browser().request(path, {
+        form: { csrf: browser.csrf ?? "" },
+      });
+      expect([path, signedOut.status]).toEqual([path, 303]);
+      expect(signedOut.headers.get("location")).toBe("/sign-in");
+      const withoutToken = await browser.request(path, {
+        form: { csrf: "not-the-token" },
+      });
+      expect([path, withoutToken.status]).toEqual([path, 403]);
+    }
+    const json = await new Browser().request("/client-states/restart", {
+      json: {},
+    });
+    expect(json.status).toBe(401);
+    expect(gateway.keys).toHaveLength(1);
+  });
+
   it("limits the sign-in requests per minute, and logs it once", async () => {
     await signedInBrowser();
     const browser = new Browser();

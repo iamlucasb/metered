@@ -57,8 +57,15 @@ afterEach(() => {
   gateway.stop();
 });
 
-async function recordsOnceWritten() {
-  await eventually(() => gateway.store.usageRecords().length > 0);
+/** The usage records, once `count` are written and no call is in flight. */
+async function recordsOnceWritten(count = 1) {
+  await eventually(() => {
+    const records = gateway.store.usageRecords();
+    return (
+      records.length >= count &&
+      records.every((record) => record.outcome !== "started")
+    );
+  });
   return gateway.store.usageRecords();
 }
 
@@ -648,6 +655,152 @@ describe("limits", () => {
     release();
     expect((await first).status).toBe(200);
   });
+
+  /** A request of about `size` bytes naming a priced model. */
+  const requestOf = (size: number) =>
+    JSON.stringify({
+      model: "example-openai-text-model",
+      store: false,
+      input: "x".repeat(size - 70),
+    });
+
+  it("refuses a call whose body would pass the bytes in flight of the whole gateway with 429, forwarding nothing, and frees them when the calls end", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "4096", MAX_BYTES_IN_FLIGHT: "6000" },
+    });
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const first = gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3000),
+    });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3500),
+    });
+    expect(
+      await expectMeteredError(
+        second,
+        gateway.logs,
+        429,
+        "too_many_concurrent_calls",
+      ),
+    ).toEqual({
+      error: {
+        type: "too_many_concurrent_calls",
+        message: "Too many bytes in flight on the gateway.",
+      },
+    });
+    expect(gateway.provider.received).toHaveLength(1);
+    release();
+    await (await first).text();
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const third = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3500),
+    });
+    expect(third.status).toBe(200);
+  });
+
+  /** The recorded stream, after one event of about `size` bytes. */
+  const streamWithEventOf = (size: number) =>
+    Buffer.concat([
+      Buffer.from(
+        `event: response.output_text.delta\ndata: ${JSON.stringify({
+          type: "response.output_text.delta",
+          delta: "x".repeat(size - 100),
+        })}\n\n`,
+      ),
+      fixture("openai-responses-stream.sse"),
+    ]);
+
+  it.each([
+    ["in small chunks", 64],
+    ["in one chunk", 8192],
+  ])(
+    "stops reading the usage of a stream at an event larger than MAX_BODY_BYTES, sent %s: relayed unchanged, at an unknown cost, never 0",
+    async (_case, size) => {
+      gateway.stop();
+      gateway = startGateway({ env: { MAX_BODY_BYTES: "2048" } });
+      const stream = streamWithEventOf(3000);
+      gateway.provider.respond = () =>
+        chunkedResponse(stream, {
+          size,
+          headers: { "content-type": "text/event-stream" },
+        });
+      const response = await gateway.post("/openai/responses", {
+        headers: REFS,
+      });
+      expect(await bytesOf(response)).toEqual(stream);
+      const [record] = await recordsOnceWritten();
+      expect(record).toMatchObject({
+        outcome: "completed",
+        usageUnknown: true,
+        costMicroUsd: null,
+      });
+    },
+  );
+
+  it("stops reading the usage of a stream whose event in progress has no room in the bytes in flight, at an unknown cost", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "4096", MAX_BYTES_IN_FLIGHT: "4096" },
+    });
+    const stream = streamWithEventOf(1500);
+    gateway.provider.respond = () =>
+      chunkedResponse(stream, {
+        size: 64,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(3000),
+    });
+    expect(await bytesOf(response)).toEqual(stream);
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ usageUnknown: true, costMicroUsd: null });
+  });
+
+  it("reads the usage of a stream whose events fit, the bytes in flight given back as each event is read", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "2048", MAX_BYTES_IN_FLIGHT: "2048" },
+    });
+    // 2 151 bytes in all, 630 at most in one event.
+    gateway.provider.respond = () =>
+      chunkedResponse(fixture("openai-responses-stream.sse"), {
+        size: 64,
+        headers: { "content-type": "text/event-stream" },
+      });
+    await (await gateway.post("/openai/responses", { headers: REFS })).text();
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({ usageUnknown: false });
+    expect(record?.costMicroUsd).not.toBeNull();
+  });
+
+  it("records a JSON response it has no room to keep at an unknown cost, never 0", async () => {
+    gateway.stop();
+    gateway = startGateway({
+      env: { MAX_BODY_BYTES: "2048", MAX_BYTES_IN_FLIGHT: "2048" },
+    });
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: requestOf(1000),
+    });
+    expect(await bytesOf(response)).toEqual(fixture("openai-responses.json"));
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      outcome: "completed",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+  });
 });
 
 describe("app key limits", () => {
@@ -880,6 +1033,27 @@ describe("app key limits", () => {
     expect(third.status).toBe(200);
   });
 
+  it("counts a call in flight once at the reserved cost, before and after its started record", async () => {
+    limit({
+      safetyCapPerDayMicroUsd: 2_500_000,
+      reservedCostPerCallMicroUsd: 1_000_000,
+    });
+    const releases: (() => void)[] = [];
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        releases.push(() => resolve(jsonResponse("openai-responses.json")));
+      });
+    const first = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    const second = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 2);
+    const third = await gateway.post("/openai/responses", { headers: REFS });
+    expect(third.status).toBe(429);
+    for (const release of releases) release();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+  });
+
   it("gives a key without limits of its own the default caps, every operation and every priced model", async () => {
     gateway.provider.respond = () => jsonResponse("openai-responses.json");
     pastCall(new Date(Date.now() - 60 * 60 * 1000), 19_000_000);
@@ -1004,8 +1178,7 @@ describe("credits: the client's live balance", () => {
     await expectMeteredError(next, gateway.logs, 402, "credits_exhausted");
     expect(await bytesOf(inFlight)).toEqual(stream);
     // The call that ended meanwhile, then the one in flight, metered.
-    await eventually(() => gateway.store.usageRecords().length === 2);
-    expect(gateway.store.usageRecords()[1]).toMatchObject({
+    expect((await recordsOnceWritten(2))[1]).toMatchObject({
       costMicroUsd: 3526,
       status: 200,
       outcome: "completed",
@@ -1601,6 +1774,85 @@ describe("resources", () => {
   });
 });
 
+describe("calls in flight on record", () => {
+  it("writes a started record before sending a call, at an unknown cost, and replaces it when the call ends", async () => {
+    let release = () => {};
+    gateway.provider.respond = () =>
+      new Promise((resolve) => {
+        release = () => resolve(jsonResponse("openai-responses.json"));
+      });
+    const response = gateway.post("/openai/responses", { headers: REFS });
+    await eventually(() => gateway.provider.received.length === 1);
+    expect(gateway.store.usageRecords()).toEqual([
+      expect.objectContaining({
+        app: "sample-app",
+        copyRef: REFS["X-Copy-Ref"],
+        attemptRef: REFS["X-Attempt-Ref"],
+        provider: "openai",
+        operation: "responses",
+        model: "example-openai-text-model",
+        status: 0,
+        outcome: "started",
+        usageUnknown: true,
+        costMicroUsd: null,
+      }),
+    ]);
+    release();
+    await (await response).text();
+    const records = await recordsOnceWritten();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      outcome: "completed",
+      usageUnknown: false,
+      costMicroUsd: 9470,
+    });
+  });
+
+  it("writes no record of a call refused before it is sent", async () => {
+    const response = await gateway.post("/openai/responses", {
+      headers: REFS,
+      body: '{"model":"example-openai-text-model","background":true}',
+    });
+    expect(response.status).toBe(400);
+    expect(gateway.store.usageRecords()).toEqual([]);
+  });
+
+  it("ends, as it starts, the calls a stopped gateway left in flight: interrupted, dated now, at an unknown cost, and logged with the oldest start", () => {
+    const startedAt = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    gateway.stop();
+    const before = Date.now();
+    gateway = startGateway({
+      store: (store) => {
+        store.recordCallStart({
+          at: startedAt.toISOString(),
+          app: "sample-app",
+          keyId: store.listAppKeys()[0]?.id ?? 0,
+          copyRef: REFS["X-Copy-Ref"],
+          attemptRef: REFS["X-Attempt-Ref"],
+          provider: "openai",
+          operation: "responses",
+          model: "example-openai-text-model",
+          priceListVersion: "test-2030-01-01",
+        });
+        return store;
+      },
+    });
+    const [record] = gateway.store.usageRecords();
+    expect(record).toMatchObject({
+      outcome: "interrupted",
+      usageUnknown: true,
+      costMicroUsd: null,
+    });
+    expect(Date.parse(record?.at ?? "")).toBeGreaterThanOrEqual(before);
+    expect(gateway.logs).toContainEqual({
+      level: "warn",
+      msg: "calls interrupted",
+      calls: 1,
+      oldestStartedAt: startedAt.toISOString(),
+    });
+  });
+});
+
 describe("usage records and logs", () => {
   it("records a model missing from the price list without a cost, and says so", async () => {
     gateway.provider.respond = () =>
@@ -1666,7 +1918,7 @@ describe("usage records and logs", () => {
     ).text();
     gateway.provider.respond = () => jsonResponse("mistral-ocr.json");
     await (await gateway.post("/v1/ocr", { headers: REFS })).text();
-    await eventually(() => gateway.store.usageRecords().length === 2);
+    await recordsOnceWritten(2);
 
     const logs = JSON.stringify(gateway.logs);
     const stored = ["gateway.sqlite", "gateway.sqlite-wal"]
