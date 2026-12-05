@@ -39,7 +39,11 @@ const tokenPricesSchema = z.strictObject({
 });
 export type TokenPrices = z.infer<typeof tokenPricesSchema>;
 
-/** A region or location of a provider, such as `eu` or `global`. */
+/**
+ * A lowercase label: a region a call asks for as its path prefix, such as
+ * `eu` (ADR 0037), or a provider's location prices hold for, such as
+ * `global`.
+ */
 export const regionSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 
 /** A full git commit hash, 40 hexadecimal digits. */

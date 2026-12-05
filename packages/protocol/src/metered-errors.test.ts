@@ -29,6 +29,10 @@ describe("METERED_ERROR_STATUS", () => {
     expect(METERED_ERROR_STATUS.app_not_attached).toBe(403);
   });
 
+  it("refuses a region the gateway does not serve with a 400, which a retry does not change", () => {
+    expect(METERED_ERROR_STATUS.region_not_served).toBe(400);
+  });
+
   it("gives the status of the refusals the gateway already answers", () => {
     expect(METERED_ERROR_STATUS).toMatchObject({
       invalid_app_key: 401,

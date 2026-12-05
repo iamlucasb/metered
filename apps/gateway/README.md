@@ -26,6 +26,28 @@ the family's route set to the gateway, plus the gateway's URL and app key.
 See [ADR 0013](../../docs/adr/0013-gemini-api-shape-to-vertex-ai.md) for
 the Gemini mapping.
 
+### Regions
+
+Each path above may start with a region, `/<region>/`, such as
+`/eu/genai/v1beta/models/{model}:generateContent`, `/eu/openai/responses`
+or `/eu/v1/ocr`: the call then goes to the provider's upstream in that
+region, or nowhere
+([ADR 0037](../../docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).
+A region is a lowercase label (`a-z 0-9 -`, 2 to 31 characters); only `eu`
+is defined today. Without a prefix, a call goes to the default upstream,
+as before.
+
+| Provider | Regions served                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Gemini   | Those of `VERTEX_REGION_LOCATIONS`; without it, `eu` at `VERTEX_LOCATION` when that location is `eu` or `europe-*`, none otherwise. |
+| OpenAI   | None yet.                                                                                                                           |
+| Mistral  | None yet.                                                                                                                           |
+
+A region the gateway does not serve for the path's provider, or an unknown
+label, is refused with `400 region_not_served` before anything is sent:
+the gateway never relays the call to another region. A prefix before a
+path that is not a route answers `404`.
+
 Each call may carry `X-Copy-Ref` and `X-Attempt-Ref`: both or neither, 16
 to 64 characters of `A-Z a-z 0-9 _ -`
 ([ADR 0012](../../docs/adr/0012-usage-ref-format.md)). Without them, the
@@ -57,7 +79,8 @@ Every relayed response carries the live balance in `X-Metered-Balance`,
 `X-Metered-Threshold`, `X-Metered-Version` and `X-Metered-As-Of`, its body
 unchanged.
 
-Errors the gateway answers itself (`400` bad refs or a refused call, `401`
+Errors the gateway answers itself (`400` bad refs, a refused call or a
+region not served, `401`
 bad key, `402` credits exhausted, `403` an operation or model the key may
 not use, a model without a price, or an app attached to no client, `404`,
 `408` body not received in time, `413` body too large, `429` too many calls
@@ -125,7 +148,8 @@ one form, not both.
 | `VERTEX_PROJECT`               | the key's project           |                                                                                                       |
 | `VERTEX_LOCATION`              | `eu`                        | `eu`, `us`, `global` or a region.                                                                     |
 | `VERTEX_API_VERSION`           | `v1beta1`                   | `v1` or `v1beta1`.                                                                                    |
-| `VERTEX_BASE_URL`              | from the location           |                                                                                                       |
+| `VERTEX_REGION_LOCATIONS`      | see [Regions](#regions)     | The Vertex AI location of each region, `eu=europe-west1,us=us-central1`; `eu` in the EU.              |
+| `VERTEX_BASE_URL`              | from the location           | Replaces the address of every location (fake providers).                                              |
 | `UPSTREAM_TIMEOUT_MS`          | `360000`                    | End to end, streaming included.                                                                       |
 | `MAX_BODY_BYTES`               | `16777216`                  | Larger requests get `413`; a larger JSON response has no usage read (unknown usage).                  |
 | `MAX_CONCURRENT_CALLS_PER_KEY` | `8`                         | More calls in flight on one key get `429`.                                                            |
@@ -290,7 +314,8 @@ both, the gateway sits on a network shared with the consuming apps, with no
 published port.
 
 Logs are JSON lines on stdout: one `call` line per relayed call (the fields
-of its usage record), `call refused` lines (status and reason), and
+of its usage record, and the `region` it asked for, null without one), `call refused` lines (status and reason; the provider and region of a
+`region_not_served`), and
 `price missing`, `usage unknown`, `provider unreachable`,
 `provider stream cut`, `usage record not written`, `request failed` (an
 unexpected error, by its kind only), `app key added`, `app key revoked`,

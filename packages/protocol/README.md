@@ -60,6 +60,18 @@ if (error?.type === "credits_exhausted") {
 const live = readBalanceHeaders(response.headers);
 ```
 
+Ask for a region per call with a path prefix, `/<region>/` before the
+relayed path (`/eu/openai/responses`, `/eu/genai/v1beta/models/…`): the
+gateway relays the call there or answers `region_not_served`, never
+relaying it elsewhere. Only `eu` is defined today; `regionSchema` checks
+a label.
+
+```ts
+if (error?.type === "region_not_served") {
+  // Not sent anywhere; a retry gets the same answer.
+}
+```
+
 Amounts are integer hundredths of a credit. The whole contract is in
 [`docs/consuming-apps.md`](https://github.com/iamlucasb/metered/blob/main/docs/consuming-apps.md).
 

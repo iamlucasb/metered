@@ -121,6 +121,9 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   ([ADR 0005](docs/adr/0005-no-content-kept.md)).
 - **Retention**: how long the gateway keeps usage records
   ([ADR 0007](docs/adr/0007-sqlite-usage-store.md)).
+- **The region in the usage records**: the `call` log line holds the
+  region a call asked for, its usage record does not
+  ([ADR 0037](docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).
 - **Admin sign-in**: an inactivity timeout, a list of sessions, passkey
   checks bound to the operation, longer recovery codes and a session opened
   by one limited to enrolling a passkey, recovery from the console, the

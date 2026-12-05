@@ -21,6 +21,11 @@ export const METERED_ERROR_STATUS = {
   invalid_consumption_report: 400,
   invalid_idempotency_key: 400,
   invalid_month: 400,
+  /**
+   * The call's region prefix names a region the gateway does not serve for
+   * its provider: it never sends the call elsewhere (ADR 0037).
+   */
+  region_not_served: 400,
   // Who calls.
   invalid_app_key: 401,
   unsigned_request: 401,

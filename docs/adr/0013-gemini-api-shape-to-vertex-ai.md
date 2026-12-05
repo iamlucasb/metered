@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0037
 
 # Gemini API shape in, Vertex AI out
 
