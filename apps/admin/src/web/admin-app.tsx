@@ -197,14 +197,15 @@ export function createAdminApp(
    */
   function sidebarClients(keys: GatewayKeys): SidebarClient[] {
     const at = new Date(now()).toISOString();
-    return dependencies.billing.clients.list().map((client) => ({
-      id: client.id,
-      name: client.name,
-      balanceHundredths: dependencies.billing.ledger.balance(client.id),
-      standing: clientStanding(
-        readinessInputOf(dependencies.billing, client, keys, at),
-      ),
-    }));
+    return dependencies.billing.clients.list().map((client) => {
+      const input = readinessInputOf(dependencies.billing, client, keys, at);
+      return {
+        id: client.id,
+        name: client.name,
+        balanceHundredths: input.balanceHundredths,
+        standing: clientStanding(input),
+      };
+    });
   }
 
   /** A page's session: the request's session and the gateway's keys. */
