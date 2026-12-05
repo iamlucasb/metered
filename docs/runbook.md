@@ -89,6 +89,11 @@ install -d -m 750 -o root -g 65532 /srv/metered/secrets
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/openai-api-key
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/mistral-api-key
 install -m 440 -o root -g 65532 /dev/null /srv/metered/secrets/google-service-account.json
+# The admin's secrets, in a directory of their own: the gateway never sees
+# them, nor the admin the gateway's.
+install -d -m 750 -o root -g 65532 /srv/metered/admin-secrets
+install -m 440 -o root -g 65532 /dev/null /srv/metered/admin-secrets/admin-signing-key
+install -m 440 -o root -g 65532 /dev/null /srv/metered/admin-secrets/smtp-password
 ```
 
 Create only the secret files of the providers you use. Write each secret
@@ -105,8 +110,10 @@ bun run admin:signing-key
 ```
 
 It prints `ADMIN_SIGNING_KEY=…` (secret) and `ADMIN_PUBLIC_KEY=…`
-(public). Copy each line straight into its file below, then clear the
-terminal; never paste the private key anywhere else.
+(public). Copy the private key, without `ADMIN_SIGNING_KEY=`, into
+`admin-secrets/admin-signing-key`, and the public line into `gateway.env`
+(below), then clear the terminal; never paste the private key anywhere
+else.
 
 - `secrets/`: each provider secret in its own file: the OpenAI key, the
   Mistral key, the whole JSON key of the service account. The compose
@@ -123,9 +130,14 @@ terminal; never paste the private key anywhere else.
   `PORT` out: the compose sets them, with `INTERNAL_PORT` and
   `INTERNAL_HOST`. Add the `ADMIN_PUBLIC_KEY=…` line: without it the
   gateway serves no internal API, and the admin cannot read it.
+- `admin-secrets/`: the admin's private key and, if you send mail, the
+  SMTP password, each in its own file. The compose mounts the directory
+  read-only at `/run/secrets/metered` in the admin's container only.
 - `admin.env`: the settings of
   [`apps/admin/.env.example`](../apps/admin/.env.example):
-  `ADMIN_SIGNING_KEY=…`, and `ADMIN_ORIGIN=<admin-origin>`, the address you
+  `ADMIN_SIGNING_KEY_FILE=/run/secrets/metered/admin-signing-key` (and
+  `SMTP_PASSWORD_FILE=/run/secrets/metered/smtp-password` with mail), and
+  `ADMIN_ORIGIN=<admin-origin>`, the address you
   will open (see [The admin](#the-admin)). Passkeys are bound to that
   address: changing it later means enrolling them again. Leave `DATA_DIR`,
   `PORT` and `GATEWAY_INTERNAL_URL` out: the compose sets them.
@@ -164,6 +176,7 @@ network: prefer a network that holds the app's services only.
    GATEWAY_ENV_FILE=/srv/metered/gateway.env
    GATEWAY_SECRETS_DIR=/srv/metered/secrets
    ADMIN_ENV_FILE=/srv/metered/admin.env
+   ADMIN_SECRETS_DIR=/srv/metered/admin-secrets
    PRICE_LIST_FILE=/srv/metered/price-list.json
    APP_NETWORK=<app-network>
    ADMIN_PORT=8090
@@ -543,6 +556,15 @@ current ones again at its next sync, unless its versions are now more than
 To go back, redeploy the previous digest. If the new version changed the
 store's schema, restore the backup of step 3 as well.
 
+From 0.2.0: the compose mounts the admin's own secrets directory, and
+needs `ADMIN_SECRETS_DIR`. Before upgrading, create it as in
+[Prepare the host files](#2-prepare-the-host-files), move the admin's
+private key from `admin.env` into `admin-secrets/admin-signing-key` (and
+the SMTP password into `admin-secrets/smtp-password`), replace their lines
+in `admin.env` with `ADMIN_SIGNING_KEY_FILE=…` (and `SMTP_PASSWORD_FILE=…`),
+and add `ADMIN_SECRETS_DIR` to the compose's environment. The plain
+variables still work, but `docker inspect` shows them.
+
 A version that changes the signed requests (ADR 0026) needs the gateway and
 the admin deployed together, and the consuming apps' signer updated before
 they report to the new gateway.
@@ -668,8 +690,10 @@ issued in the e-invoicing platform; the admin only records their
 references.
 
 1. **Mail.** Put the SMTP settings in `admin.env` (`SMTP_HOST`,
-   `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
-   `OPERATOR_EMAIL`; see `apps/admin/.env.example`) and redeploy. In
+   `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `MAIL_FROM`,
+   `OPERATOR_EMAIL`; see `apps/admin/.env.example`), the password in
+   `admin-secrets/smtp-password` named by `SMTP_PASSWORD_FILE`, and
+   redeploy. In
    « Réglages », set the name that signs the mails to clients, and send a
    test mail. Without them, reminders wait in the queue.
 2. **Rate.** In « Réglages », set the USD → EUR rate. It applies to the
@@ -769,14 +793,15 @@ older than the admin, or if a version was forged with the admin's key.
 
 ### Rotating the admin's key pair
 
-Every 90 days, and at once if `admin.env` may have leaked:
+Every 90 days, and at once if the private key may have leaked:
 
 1. Make a new pair (`admin:signing-key`).
 2. In `gateway.env`, set both public keys, the old one first:
    `ADMIN_PUBLIC_KEY=<old public key>,<new public key>`. Redeploy: the
    gateway accepts either.
-3. In `admin.env`, replace `ADMIN_SIGNING_KEY` with the new private key.
-   Redeploy, and check that the admin reads the gateway.
+3. Write the new private key over `admin-secrets/admin-signing-key` (with
+   an editor, never on a command line). Redeploy, and check that the
+   admin reads the gateway.
 4. In `gateway.env`, keep only the new public key. Redeploy.
 
 On a leak, skip the overlap: set the new public key alone at step 2.

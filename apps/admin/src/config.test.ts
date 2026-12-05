@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { generateRequestSigningKeys } from "@iamlucasb/metered-protocol";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "./config";
 
 const { privateKey } = generateRequestSigningKeys();
@@ -161,5 +164,68 @@ describe("loadConfig: mail", () => {
     }
     expect(message).toContain("SMTP_PORT");
     expect(message).not.toContain("do-not-echo-me");
+  });
+});
+
+describe("loadConfig: secrets from files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "metered-admin-config-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  function secretFile(name: string, content: string): string {
+    const path = join(dir, name);
+    writeFileSync(path, content);
+    return path;
+  }
+
+  const { ADMIN_SIGNING_KEY: _key, ...withoutKey } = minimal;
+  const smtp = {
+    SMTP_HOST: "smtp.example.test",
+    SMTP_USER: "metered",
+    MAIL_FROM: "Billing <billing@operator.example>",
+    OPERATOR_EMAIL: "operator@operator.example",
+  };
+
+  it("reads the signing key and the SMTP password from the files their _FILE variables name, without the final newline", () => {
+    const config = loadConfig({
+      ...withoutKey,
+      ...smtp,
+      ADMIN_SIGNING_KEY_FILE: secretFile("signing-key", `${privateKey}\n`),
+      SMTP_PASSWORD_FILE: secretFile("smtp-password", "test-smtp-from-file"),
+    });
+    expect(config.signingKey).toBe(privateKey);
+    expect(config.mail?.password).toBe("test-smtp-from-file");
+  });
+
+  it("refuses a secret set both ways", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ADMIN_SIGNING_KEY_FILE: secretFile("both", privateKey),
+      }),
+    ).toThrow("ADMIN_SIGNING_KEY and ADMIN_SIGNING_KEY_FILE");
+  });
+
+  it("names the variable of a file it cannot read, never the path or a value", () => {
+    let message = "";
+    try {
+      loadConfig({
+        ...withoutKey,
+        ADMIN_SIGNING_KEY_FILE: join(dir, "missing-do-not-echo"),
+      });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("ADMIN_SIGNING_KEY_FILE: not readable");
+    expect(message).not.toContain("do-not-echo");
+  });
+
+  it("refuses an empty secret file", () => {
+    expect(() =>
+      loadConfig({
+        ...minimal,
+        ...smtp,
+        SMTP_PASSWORD_FILE: secretFile("empty", "\n"),
+      }),
+    ).toThrow("SMTP_PASSWORD_FILE: empty");
   });
 });

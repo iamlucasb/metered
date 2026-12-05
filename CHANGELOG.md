@@ -9,6 +9,13 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Admin
+
+- Reads `ADMIN_SIGNING_KEY` and `SMTP_PASSWORD` from the files that
+  `ADMIN_SIGNING_KEY_FILE` and `SMTP_PASSWORD_FILE` name, as the gateway
+  reads its secrets (ADR 0025). The compose mounts the admin's own secrets
+  directory, `ADMIN_SECRETS_DIR` (required): see the runbook, "Upgrading".
+
 ## [0.2.0] - 2026-12-04
 
 The gateway becomes the authority on credits: it refuses a client's calls
