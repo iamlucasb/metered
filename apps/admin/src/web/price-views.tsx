@@ -274,13 +274,15 @@ function CheckPanel(props: {
           </button>
         </ActionForm>
       }
+      help={
+        <>
+          Chaque jour, l'admin compare la grille en service avec le dernier
+          commit de models.dev. Une alerte seulement : rien ne change sans votre
+          approbation, vos prix ne sont pas signalés, et la page officielle du
+          fournisseur puis sa facture tranchent.
+        </>
+      }
     >
-      <p class="panel-note hint">
-        Chaque jour, l'admin compare la grille en service avec le dernier commit
-        de models.dev. Une alerte seulement : rien ne change sans votre
-        approbation, vos prix ne sont pas signalés, et la page officielle du
-        fournisseur puis sa facture tranchent.
-      </p>
       {check === null ? (
         <p class="empty">Aucun contrôle encore.</p>
       ) : check.outcome === "failed" ? (
@@ -523,12 +525,15 @@ function OwnPricesPanel(props: {
           Fixer un prix
         </a>
       }
+      help={
+        <>
+          Un prix que vous fixez gagne toujours : il remplace celui de
+          models.dev à chaque import. Il entre dans la grille par un brouillon
+          créé après lui, une fois approuvé ; un brouillon déjà ouvert ne le
+          contient pas.
+        </>
+      }
     >
-      <p class="panel-note hint">
-        Un prix que vous fixez gagne toujours : il remplace celui de models.dev
-        à chaque import. Il entre dans la grille par un brouillon créé après
-        lui, une fois approuvé ; un brouillon déjà ouvert ne le contient pas.
-      </p>
       {props.ownPrices.length === 0 ? (
         <p class="empty">Aucun prix fixé par vous.</p>
       ) : (
@@ -966,14 +971,18 @@ export function OwnPriceView(props: {
         props.error === null ? null : { kind: "error", text: props.error }
       }
     >
-      <Panel title="Vos prix">
-        <p class="panel-note hint">
-          Relevés sur la page officielle du fournisseur, en USD par million de
-          tokens, ou par page. Remplissez les prix que vous fixez, laissez les
-          autres vides : chacun gagne sur models.dev à chaque import, et
-          remplace votre prix précédent du même champ. Ils n'entrent dans la
-          grille que par un brouillon créé après eux, une fois approuvé.
-        </p>
+      <Panel
+        title="Vos prix"
+        help={
+          <>
+            Relevés sur la page officielle du fournisseur, en USD par million de
+            tokens, ou par page. Remplissez les prix que vous fixez, laissez les
+            autres vides : chacun gagne sur models.dev à chaque import, et
+            remplace votre prix précédent du même champ. Ils n'entrent dans la
+            grille que par un brouillon créé après eux, une fois approuvé.
+          </>
+        }
+      >
         <ActionForm
           action="/prices/own"
           csrfToken={props.session.csrfToken}

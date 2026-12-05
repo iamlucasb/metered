@@ -430,14 +430,18 @@ export function KeyLimitsView(props: {
       }
     >
       <RecentCheckHint session={props.session} />
-      <Panel title={`Limites de ${listing.app}`}>
-        <p class="panel-note hint">
-          Des garde-fous contre une boucle qui s'emballe ou une clé volée,
-          jamais une limite de facturation : la passerelle refuse un appel (429)
-          quand le coût de la clé sur la fenêtre, plus le coût réservé de chaque
-          appel en cours et du nouveau, dépasserait le plafond. Un appel sans
-          coût connu compte au coût réservé.
-        </p>
+      <Panel
+        title={`Limites de ${listing.app}`}
+        help={
+          <>
+            Des garde-fous contre une boucle qui s'emballe ou une clé volée,
+            jamais une limite de facturation : la passerelle refuse un appel
+            (429) quand le coût de la clé sur la fenêtre, plus le coût réservé
+            de chaque appel en cours et du nouveau, dépasserait le plafond. Un
+            appel sans coût connu compte au coût réservé.
+          </>
+        }
+      >
         <ActionForm
           action={`/keys/${listing.id}/limits`}
           csrfToken={props.session.csrfToken}
@@ -687,13 +691,18 @@ export function AuditView(props: {
           modifié en dehors de l'admin.
         </p>
       )}
-      <Panel title="Entrées" meta={<span>les plus récentes d'abord</span>}>
-        <p class="panel-note hint">
-          Chaque action de l'admin est inscrite ici, liée à la précédente par
-          son empreinte SHA-256 ; aucune entrée ne se modifie ni ne s'efface.
-          Notez la tête de temps en temps hors du serveur : une fin de journal
-          tronquée ne se voit qu'ainsi.
-        </p>
+      <Panel
+        title="Entrées"
+        meta={<span>les plus récentes d'abord</span>}
+        help={
+          <>
+            Chaque action de l'admin est inscrite ici, liée à la précédente par
+            son empreinte SHA-256 ; aucune entrée ne se modifie ni ne s'efface.
+            Notez la tête de temps en temps hors du serveur : une fin de journal
+            tronquée ne se voit qu'ainsi.
+          </>
+        }
+      >
         <table>
           <thead>
             <tr>
@@ -761,11 +770,16 @@ export function SecurityView(props: {
       notice={props.notice}
     >
       <RecentCheckHint session={props.session} />
-      <Panel title="Passkeys" meta={<span>{props.passkeys.length}</span>}>
-        <p class="panel-note hint">
-          Gardez deux passkeys chez deux fournisseurs (par exemple Bitwarden et
-          le trousseau Apple) : la perte de l'un ne vous bloque pas.
-        </p>
+      <Panel
+        title="Passkeys"
+        meta={<span>{props.passkeys.length}</span>}
+        help={
+          <>
+            Gardez deux passkeys chez deux fournisseurs (par exemple Bitwarden
+            et le trousseau Apple) : la perte de l'un ne vous bloque pas.
+          </>
+        }
+      >
         <table>
           <thead>
             <tr>
