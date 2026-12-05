@@ -6,7 +6,7 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
-## [0.4.0] - 2026-12-05
+## [0.5.0] - 2026-12-05
 
 ### Needs gateway 0.4.0
 
@@ -20,6 +20,8 @@ minor version may change a contract.
 - `providerLocationSchema` checks the price list's `region` field, a
   provider's location, instead of `regionSchema`: the same syntax, so
   every price list stays valid.
+
+## [0.4.0] - 2026-12-04
 
 ### Needs a gateway after 0.1.0, not released yet
 
