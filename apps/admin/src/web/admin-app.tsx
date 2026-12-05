@@ -411,6 +411,7 @@ export function createAdminApp(
     "/usage/*",
     "/clients",
     "/clients/*",
+    "/client-states/*",
     "/settings",
     "/settings/*",
     "/keys",
