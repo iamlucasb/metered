@@ -471,8 +471,10 @@ function DraftsPanel(props: {
             />
           </label>
           <label class="wide">
-            Modèles en plus, un par ligne (
-            <code>fournisseur/modèle@région</code>)
+            <span>
+              Modèles en plus, un par ligne (
+              <code>fournisseur/modèle@région</code>)
+            </span>
             <textarea
               name="added"
               rows={2}
@@ -592,11 +594,7 @@ export function PricesView(props: {
       screen="prices"
       session={props.session}
       notice={props.notice}
-      actions={
-        <DialogButton dialog="import" class="small">
-          Importer
-        </DialogButton>
-      }
+      actions={<DialogButton dialog="import">Importer</DialogButton>}
     >
       <ActiveListPanel
         priceList={props.priceList}
@@ -731,7 +729,7 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
       })}
       {entry.upcoming.map((change) => (
         <tr class="field">
-          <td class="indent" colspan={7}>
+          <td class="indent wrap" colspan={7}>
             <span class="badge badge-info">
               annoncé à partir du {formatDay(change.effectiveOn)}
             </span>{" "}
@@ -752,7 +750,7 @@ function DraftEntryRows(props: { entry: DraftEntry; open: boolean }) {
       ))}
       {entry.notes.map((note) => (
         <tr class="field">
-          <td class="indent dim" colspan={7}>
+          <td class="indent dim wrap" colspan={7}>
             {note}
           </td>
         </tr>

@@ -1624,7 +1624,9 @@ export function ClientBillingView(props: {
                           `, ${formatCountOf(reminder.attempts, "échec", "échecs")}`}
                       </span>
                     ) : (
-                      formatDateTime(reminder.sentAt)
+                      <span class="mono">
+                        {formatDateTime(reminder.sentAt)}
+                      </span>
                     )}
                   </td>
                 </tr>

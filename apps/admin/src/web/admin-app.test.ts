@@ -486,6 +486,18 @@ describe("admin: signing in", () => {
     );
   });
 
+  it("keeps a « ? » and its help inside their paragraph: no block element in a <p>", async () => {
+    const page = await new Browser().page("/setup");
+    const paragraph = page.slice(
+      page.indexOf("<p>Collez le jeton"),
+      page.indexOf("</p>", page.indexOf("<p>Collez le jeton")),
+    );
+    // A <div> would close the <p> in the browser and leave an empty one.
+    expect(paragraph).toContain('class="help-button"');
+    expect(paragraph).toMatch(/<span id="help-setup-token" popover="auto"/);
+    expect(paragraph).not.toMatch(/<(div|section|ul|ol|table|form)\b/);
+  });
+
   it("refuses a wrong setup token with the same answer as any refusal", async () => {
     auth.issueSetupToken();
     const response = await new Browser().request("/setup/options", {

@@ -456,9 +456,10 @@ export function Help(props: { id: string; children?: Child }) {
       >
         ?
       </button>
-      <div id={id} popover="auto" class="help-tip" role="note">
+      {/* A span, so that a « ? » may sit inside a paragraph. */}
+      <span id={id} popover="auto" class="help-tip" role="note">
         {props.children}
-      </div>
+      </span>
     </>
   );
 }

@@ -29,9 +29,10 @@
   --backdrop: light-dark(rgb(30 38 50 / 0.32), rgb(3 5 8 / 0.66));
   --shadow: light-dark(rgb(15 21 28 / 0.25), rgb(0 0 0 / 0.6));
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --side-width: 236px;
-  font-family:
+  --sans:
     system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --side-width: 236px;
+  font-family: var(--sans);
   font-size: 13px;
   line-height: 1.4;
   color: var(--ink);
@@ -473,8 +474,8 @@ button,
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  font: 600 12.5px inherit;
-  font-family: inherit;
+  /* The sans face even in a monospaced header or meta. */
+  font: 600 12.5px var(--sans);
   color: var(--on-ok);
   background: var(--ok);
   border: 1px solid var(--ok);
@@ -526,8 +527,7 @@ button.small,
 button.link {
   height: auto;
   padding: 0;
-  font-weight: 400;
-  font-size: inherit;
+  font: inherit;
   color: var(--dim);
   background: none;
   border: none;
@@ -627,14 +627,28 @@ fieldset.wide {
   border-radius: 6px;
 }
 
-fieldset.wide legend {
+fieldset.wide legend,
+form.inline > fieldset legend {
   padding: 0 4px;
   font-size: 11.5px;
   color: var(--dim);
 }
 
+/* A choice among a few, in a row of fields: the console's frame, not the
+   browser's. */
+form.inline > fieldset:not(.wide) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 4px 10px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+/* Wide enough for the longest placeholder, « vide : aucun palier ». */
 fieldset.price-fields input {
-  width: 8.5rem;
+  width: 10.5rem;
   min-width: 0;
 }
 
@@ -875,6 +889,14 @@ td .badge:first-child {
   color: var(--dim);
 }
 
+/* Two links side by side in a header read as two, not as one phrase. */
+.panel-meta > a + a::before {
+  content: "·" / "";
+  display: inline-block;
+  margin-right: 8px;
+  color: var(--dim);
+}
+
 .panel > .empty,
 .panel > .notice,
 .panel-note,
@@ -1059,6 +1081,22 @@ tr.muted td {
 td.actions {
   text-align: right;
   width: 1%;
+}
+
+/* Two buttons of a row never touch; a dialog of the row keeps its place. */
+td.actions > :not([popover]) ~ :not([popover]) {
+  margin-left: 6px;
+}
+
+/* A table's first and last columns line up with its panel's title. */
+.panel th:first-child,
+.panel td:first-child {
+  padding-left: 12px;
+}
+
+.panel th:last-child,
+.panel td:last-child {
+  padding-right: 12px;
 }
 
 .detail {
@@ -1564,11 +1602,16 @@ body.bare {
   color: var(--bright);
 }
 
-.bare-box label {
+.bare-box > p {
+  margin: 0;
+}
+
+.bare-box .card > label {
+  align-self: stretch;
   margin-bottom: 10px;
 }
 
-.bare-box input {
+.bare-box .card input {
   width: 100%;
 }
 
@@ -1649,6 +1692,11 @@ details.card[open] {
 
   .props {
     position: static;
+  }
+
+  /* The card spans the page: its figures stay near their labels. */
+  .props dl {
+    max-width: 24rem;
   }
 
   th,
@@ -1745,6 +1793,11 @@ button.menu-toggle {
     min-width: 20rem;
   }
 
+  /* A key's date wraps, so that its buttons stay on screen. */
+  .key-group td.mono {
+    white-space: normal;
+  }
+
   .bar-right,
   .tabs {
     max-width: 100%;
@@ -1814,6 +1867,9 @@ button.menu-toggle {
 
 /* Help behind a « ? »: a small round button, the text in a popover. */
 .help-button {
+  /* Never squeezed by its row, the « ? » in the middle of its circle. */
+  flex: none;
+  justify-content: center;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -1821,6 +1877,7 @@ button.menu-toggle {
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
+  vertical-align: middle;
   color: var(--dim);
   background: transparent;
   border: 1px solid var(--line-2);
@@ -1835,12 +1892,21 @@ button.menu-toggle {
   margin-right: auto;
 }
 
+/* Beside a button at the end of a row of fields: centred on the button. */
+form.inline > .help-button {
+  align-self: center;
+}
+
+/* Its own look, whatever the cell, header or hint it sits in. */
 .help-tip {
   max-width: min(420px, calc(100vw - 40px));
   margin: auto;
   padding: 12px 14px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  font: 400 12.5px / 1.5 var(--sans);
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line-2);
@@ -1879,11 +1945,19 @@ button.menu-toggle {
   background: var(--panel-2);
 }
 
+/* Its own title, even when the dialog sits in a panel or a table cell. */
 .dialog h2 {
   margin: 0;
   font-size: 13px;
   font-weight: 700;
   color: var(--bright);
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+}
+
+.dialog form.stack {
+  display: flex;
 }
 
 .dialog > .hint,
@@ -2027,16 +2101,25 @@ td.actions form {
   letter-spacing: 0;
 }
 
-.key-group td.num,
-.key-group td.mono {
+/* A key's cells sit side by side from the left; the one before the
+   buttons takes the rest of the row. */
+.key-group td {
   width: 1%;
-  white-space: nowrap;
+}
+
+.key-group td.num {
+  text-align: left;
+}
+
+.key-group td:nth-last-child(2) {
+  width: auto;
 }
 
 /* Two short fields side by side, in a dialog. */
 form.stack .pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: end;
   gap: 10px;
 }
 
@@ -2062,4 +2145,22 @@ form.stack .pair {
 
 .menu button.link:hover {
   background: var(--hover);
+}
+
+/* Where the browser can, the help and the menu open under their button
+   rather than in the middle of the screen. */
+@supports (position-area: bottom) {
+  .help-tip,
+  .menu {
+    margin: 4px 0;
+    position-area: bottom span-right;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+  }
+
+  .help-tip::backdrop {
+    background: transparent;
+  }
 }

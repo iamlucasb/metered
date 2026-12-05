@@ -482,8 +482,10 @@ export function KeyLimitsPanel(props: {
           ))}
         </fieldset>
         <label class="wide">
-          Modèles autorisés, un par ligne : <code>fournisseur/modèle</code>{" "}
-          (vide : toute la grille)
+          <span>
+            Modèles autorisés, un par ligne : <code>fournisseur/modèle</code>{" "}
+            (vide : toute la grille)
+          </span>
           <textarea name="models" rows={4} spellcheck={false}>
             {fields.models}
           </textarea>
