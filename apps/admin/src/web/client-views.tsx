@@ -19,10 +19,11 @@ import type {
   WaitingReports,
 } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
-import type {
-  ClientStanding,
-  ReadinessItem,
-  ReadinessKey,
+import {
+  appReady,
+  type ClientStanding,
+  type ReadinessItem,
+  type ReadinessKey,
 } from "../billing/readiness";
 import type { ReminderKind, ReminderListing } from "../billing/reminders";
 import {
@@ -397,7 +398,7 @@ function ClientStateRefusal(props: {
   switch (status.kind) {
     case "under_floor":
       return (
-        <div class="notice notice-error" role="status">
+        <div class="notice notice-error" role="status" id="state-refusal">
           <strong>La passerelle refuse la version {status.version}</strong> : le
           seuil de blocage est sous son plancher.{" "}
           <a href={clientTabPath(props.clientId, "settings")}>
@@ -408,7 +409,7 @@ function ClientStateRefusal(props: {
       );
     case "needs_restart":
       return (
-        <div class="notice notice-error" role="status">
+        <div class="notice notice-error" role="status" id="state-refusal">
           <strong>
             La passerelle détient la version {status.gatewayVersion ?? "—"}
           </strong>
@@ -488,12 +489,12 @@ function readinessLine(
             }
           : stateStatus.kind === "unpriced"
             ? {
-                text: "Aucun état envoyé à la passerelle : il lui faut le tarif du client et le taux.",
+                text: "Aucun état envoyé à la passerelle : il lui faut le tarif du client et le taux (ci-dessus).",
                 fix: null,
               }
             : {
-                text: "La passerelle refuse l'état du client (voir ci-dessous).",
-                fix: null,
+                text: "La passerelle refuse l'état du client.",
+                fix: { href: "#state-refusal", label: "Pourquoi" },
               },
     balance: () =>
       item.status === "ok"
@@ -990,7 +991,7 @@ function ClientAppPanel(props: {
   const base = clientTabPath(props.clientId, "apps");
   const activeAppKeys = appKeys.filter((key) => key.revokedAt === null);
   const activeSigningKeys = signingKeys.filter((key) => key.revokedAt === null);
-  const ready = activeAppKeys.length > 0 && activeSigningKeys.length > 0;
+  const ready = appReady(app, props.keys);
   const signingDialog = appDialog("signing-key", app);
   return (
     <Panel

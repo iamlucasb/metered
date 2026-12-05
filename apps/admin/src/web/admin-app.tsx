@@ -650,14 +650,19 @@ export function createAdminApp(
     status: 200 | 400 = 200,
   ) {
     const month = monthOf(now());
-    const [keys, signingKeys, copies, usage] = await Promise.all([
-      gateway.appKeys(),
-      gateway.appSigningKeys(),
-      gateway.copyUsage({ month }),
-      gateway.monthUsage(month),
-    ]);
+    const [previousMonth = month] = monthsUpTo(month, 2);
+    const [keys, signingKeys, copies, previousCopies, usage] =
+      await Promise.all([
+        gateway.appKeys(),
+        gateway.appSigningKeys(),
+        gateway.copyUsage({ month }),
+        gateway.copyUsage({ month: previousMonth }),
+        gateway.monthUsage(month),
+      ]);
+    // The last call of each app among the copies listed of this month and
+    // the one before: the gateway lists the most recent copies of a month.
     const lastCalls = new Map<string, string>();
-    for (const copy of copies.copies) {
+    for (const copy of [...copies.copies, ...previousCopies.copies]) {
       const last = lastCalls.get(copy.app);
       if (last === undefined || copy.lastCallAt > last) {
         lastCalls.set(copy.app, copy.lastCallAt);

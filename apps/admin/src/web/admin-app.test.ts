@@ -1346,6 +1346,10 @@ describe("admin: clients", () => {
       amount: "50",
       credits: "100",
     });
+    // Until the gateway confirmed the new balance.
+    expect(await browser.page("/clients")).toContain(
+      '<span class="badge badge-info">en attente</span>',
+    );
     await clientStates.sync();
     const ready = await browser.page("/clients");
     expect(ready).toContain("100,00");
@@ -2179,6 +2183,17 @@ describe("admin: a client's apps, keys and readiness", () => {
 });
 
 describe("admin: apps overview", () => {
+  it("finds an app's last call in the month before, early in a month", async () => {
+    now = Date.UTC(2030, 1, 2, 8, 0, 0);
+    const browser = await signedInBrowser();
+    const page = await browser.page("/keys");
+    expect(
+      page
+        .slice(page.indexOf("<code>sample-app-preprod</code>"))
+        .split("</tr>")[0],
+    ).toContain("03/01/2030");
+  });
+
   it("lists every app with its client, active keys, last call and readiness", async () => {
     const browser = await signedInBrowser();
     clients.create({

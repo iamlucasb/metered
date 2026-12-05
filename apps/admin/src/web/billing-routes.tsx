@@ -304,6 +304,22 @@ const documentFormSchema = z.object({
 
 const noteSchema = text(500).pipe(z.string().min(1));
 
+/** The keys the gateway holds; null when it cannot be read. */
+export async function readGatewayKeys(
+  gateway: Pick<GatewayClient, "appKeys" | "appSigningKeys">,
+): Promise<GatewayKeys> {
+  try {
+    const [appKeys, signingKeys] = await Promise.all([
+      gateway.appKeys(),
+      gateway.appSigningKeys(),
+    ]);
+    return { appKeys, signingKeys };
+  } catch (error) {
+    if (error instanceof GatewayUnavailableError) return null;
+    throw error;
+  }
+}
+
 export function addBillingRoutes(
   routes: Hono<AdminEnv>,
   dependencies: {
@@ -444,20 +460,6 @@ export function addBillingRoutes(
     };
   }
 
-  /** The keys the gateway holds; null when it cannot be read. */
-  async function gatewayKeys(): Promise<GatewayKeys> {
-    try {
-      const [appKeys, signingKeys] = await Promise.all([
-        gateway.appKeys(),
-        gateway.appSigningKeys(),
-      ]);
-      return { appKeys, signingKeys };
-    } catch (error) {
-      if (error instanceof GatewayUnavailableError) return null;
-      throw error;
-    }
-  }
-
   /** What the client's readiness is read from, now. */
   function readinessInput(
     client: ClientRecord,
@@ -475,7 +477,7 @@ export function addBillingRoutes(
   }
 
   routes.get("/clients", async (c) => {
-    const keys = await gatewayKeys();
+    const keys = await readGatewayKeys(gateway);
     const rows = clients.list().map((client) => ({
       id: client.id,
       name: client.name,
@@ -521,7 +523,7 @@ export function addBillingRoutes(
     const client = clientOf(c);
     if (client === null) return notFound(c);
     const month = monthOf(tools.now());
-    const input = readinessInput(client, await gatewayKeys());
+    const input = readinessInput(client, await readGatewayKeys(gateway));
     const history = ledger.dailyBalances(client.id);
     const today = dayIn(tools.now());
     return tools.render(

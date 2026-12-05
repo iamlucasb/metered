@@ -4,10 +4,9 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
 import type { ClientRecord, Clients } from "../billing/clients";
-import type { GatewayKeys } from "../billing/readiness";
-import { type GatewayClient, GatewayUnavailableError } from "../gateway-client";
+import type { GatewayClient } from "../gateway-client";
 import type { AdminEnv } from "./admin-env";
-import type { BillingRouteTools } from "./billing-routes";
+import { type BillingRouteTools, readGatewayKeys } from "./billing-routes";
 import { ClientAppsView, clientTabPath } from "./client-views";
 import type { Notice } from "./layout";
 import { NewKeyView } from "./operation-views";
@@ -119,17 +118,7 @@ export function addClientAppRoutes(
   routes.get("/clients/:id/apps", async (c) => {
     const client = clientOf(c);
     if (client === null) return notFound(c);
-    let keys: GatewayKeys;
-    try {
-      const [appKeys, signingKeys] = await Promise.all([
-        gateway.appKeys(),
-        gateway.appSigningKeys(),
-      ]);
-      keys = { appKeys, signingKeys };
-    } catch (error) {
-      if (!(error instanceof GatewayUnavailableError)) throw error;
-      keys = null;
-    }
+    const keys = await readGatewayKeys(gateway);
     const code = c.req.query("ok") ?? c.req.query("error");
     return tools.render(
       c,

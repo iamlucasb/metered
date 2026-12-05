@@ -292,6 +292,13 @@ not under its blocking threshold. An app is ready when it is attached to a
 client and has both keys active.
 _Avoid_: Configured, set up, complete
 
+**Standing**:
+How the admin names a client in its list: active (ready), pending (ready
+but for a change the gateway has not confirmed yet), not ready (something
+but the balance missing), blocked (under its blocking threshold), or
+inactive.
+_Avoid_: Status, health
+
 **Invoice reference**:
 What the admin keeps of an invoice issued in the e-invoicing platform: its
 number, date, amount, the credits it grants, when it was paid, and the

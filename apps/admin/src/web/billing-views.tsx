@@ -102,6 +102,7 @@ export function Euros(props: { microEur: number | null }) {
 
 const STANDING_BADGES: Record<ClientStanding, [string, string]> = {
   active: ["badge-ok", "actif"],
+  pending: ["badge-info", "en attente"],
   blocked: ["badge-error", "bloqué"],
   not_ready: ["badge-warn", "pas prêt"],
   inactive: ["badge-muted", "inactif"],
@@ -193,9 +194,10 @@ export function ClientsView(props: {
         }
         help={
           <>
-            Actif : le client peut appeler. Pas prêt : il lui manque un réglage
-            (sa page dit lequel). Bloqué : son solde est sous son seuil de
-            blocage, la passerelle refuse ses appels.
+            Actif : le client peut appeler. En attente : la passerelle n'a pas
+            encore confirmé sa dernière modification. Pas prêt : il lui manque
+            un réglage (sa page dit lequel). Bloqué : son solde est sous son
+            seuil de blocage, la passerelle refuse ses appels.
           </>
         }
       >

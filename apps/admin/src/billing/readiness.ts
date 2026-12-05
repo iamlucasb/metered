@@ -47,8 +47,13 @@ export type ClientReadinessInput = {
   readonly keys: GatewayKeys;
 };
 
-/** How a client stands, as the clients list names it. */
-export type ClientStanding = "active" | "blocked" | "not_ready" | "inactive";
+/** How a client stands, as the clients list names it (GLOSSARY: Standing). */
+export type ClientStanding =
+  | "active"
+  | "pending"
+  | "blocked"
+  | "not_ready"
+  | "inactive";
 
 /** The active keys of an app. */
 function activeKeys(
@@ -59,7 +64,7 @@ function activeKeys(
 }
 
 /** An app can call and report: an active app key and an active signing key. */
-function appReady(app: string, keys: NonNullable<GatewayKeys>): boolean {
+export function appReady(app: string, keys: NonNullable<GatewayKeys>): boolean {
   return (
     activeKeys(app, keys.appKeys) > 0 && activeKeys(app, keys.signingKeys) > 0
   );
@@ -98,16 +103,18 @@ export function clientReadiness(input: ClientReadinessInput): ReadinessItem[] {
 }
 
 /**
- * Inactive, not ready while something but the balance is missing, blocked
- * under its threshold, active otherwise.
+ * Inactive; not ready while something but the balance is missing; blocked
+ * under its threshold; pending while the gateway has not confirmed its
+ * state; active otherwise. Keys the gateway could not tell are not counted
+ * missing.
  */
 export function clientStanding(input: ClientReadinessInput): ClientStanding {
   if (!input.client.active) return "inactive";
-  const missing = clientReadiness(input).filter(
-    (item) => item.status === "missing",
-  );
+  const items = clientReadiness(input);
+  const missing = items.filter((item) => item.status === "missing");
   if (missing.some((item) => item.key !== "balance")) return "not_ready";
-  return missing.length > 0 ? "blocked" : "active";
+  if (missing.length > 0) return "blocked";
+  return items.some((item) => item.status === "pending") ? "pending" : "active";
 }
 
 /** An app as the apps overview lists it. */

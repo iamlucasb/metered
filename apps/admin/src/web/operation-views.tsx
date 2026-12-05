@@ -46,8 +46,8 @@ function AppsPanel(props: {
         <>
           Une app est prête quand elle est rattachée à un client et a une clé
           d'app et une clé de signature actives. Ses clés se gèrent dans
-          l'onglet « Apps » de son client. Dernier appel : parmi les copies du
-          mois en cours.
+          l'onglet « Apps » de son client. Dernier appel : parmi les copies de
+          ce mois et du précédent.
         </>
       }
     >

@@ -131,13 +131,15 @@ describe("clientReadiness", () => {
     expect(clientStanding(unread)).toBe("active");
   });
 
-  it("waits for the gateway to confirm a new state without calling the client not ready", () => {
+  it("calls a client whose new state the gateway has not confirmed yet pending, not ready nor active", () => {
     const pending: ClientReadinessInput = {
       ...ready,
       stateStatus: { kind: "pending", version: 4 },
     };
     expect(statusOf(pending).gateway_state).toBe("pending");
-    expect(clientStanding(pending)).toBe("active");
+    expect(clientStanding(pending)).toBe("pending");
+    // Something else missing wins: the client is not ready.
+    expect(clientStanding({ ...pending, tariffSet: false })).toBe("not_ready");
     for (const stateStatus of [
       { kind: "under_floor", version: 4 },
       { kind: "needs_restart", version: 4, gatewayVersion: 9 },
