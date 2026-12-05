@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readRequestSigner } from "@iamlucasb/metered-protocol";
 import { z } from "zod";
+import { ECB_DAILY_RATES_URL } from "./billing/ecb";
 import type { MailSettings } from "./billing/mailer";
 
 /** An empty variable counts as absent. */
@@ -68,6 +69,26 @@ const envSchema = z.object({
       )
       .transform((value) => value.replace(/\/+$/, "")),
   ),
+  /**
+   * A local copy of the ECB's daily reference rates file, for development
+   * and the stack test: on this machine only (ADR 0036).
+   */
+  ECB_RATES_URL: optional(
+    z
+      .url({ protocol: /^https?$/ })
+      .refine(
+        (value) => LOCAL_HOSTS.has(new URL(value).hostname),
+        "on this machine only",
+      ),
+  ),
+  /** The largest move of the ECB's rate from the one in force taken, in %. */
+  EXCHANGE_RATE_MAX_CHANGE_PERCENT: optional(
+    z.coerce.number().int().min(1).max(100),
+  ).transform((value) => value ?? 10),
+  /** Days without an accepted ECB read before « À traiter » says so. */
+  EXCHANGE_RATE_STALE_DAYS: optional(
+    z.coerce.number().int().min(1).max(365),
+  ).transform((value) => value ?? 3),
   MAX_MOVEMENT_CREDITS: optional(
     z.coerce.number().int().positive().max(1_000_000_000),
   ).transform((value) => value ?? 10_000),
@@ -115,6 +136,15 @@ export type Config = {
   readonly modelsDev: {
     readonly rawBaseUrl: string;
     readonly apiBaseUrl: string;
+  };
+  /** The daily ECB rate (ADR 0036). */
+  readonly exchangeRate: {
+    /** The ECB's file, or a local copy. */
+    readonly ecbUrl: string;
+    /** The largest move from the rate in force taken, in percent. */
+    readonly maxChangePercent: number;
+    /** Days without an accepted read before the rate is shown stale. */
+    readonly staleAfterDays: number;
   };
   /** The time zone times are shown in. */
   readonly timeZone: string;
@@ -225,6 +255,11 @@ export function loadConfig(
             rawBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/raw`,
             apiBaseUrl: `${e.MODELS_DEV_MIRROR_URL}/api`,
           },
+    exchangeRate: {
+      ecbUrl: e.ECB_RATES_URL ?? ECB_DAILY_RATES_URL,
+      maxChangePercent: e.EXCHANGE_RATE_MAX_CHANGE_PERCENT,
+      staleAfterDays: e.EXCHANGE_RATE_STALE_DAYS,
+    },
     timeZone: e.OPERATOR_TIME_ZONE,
   };
 }

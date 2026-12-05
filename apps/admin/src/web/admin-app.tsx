@@ -557,6 +557,12 @@ export function createAdminApp(
               ).length
           }
           today={dayIn(now())}
+          exchangeRate={{
+            feed: dependencies.billing.exchangeRates.status(),
+            inForceMicroEurPerUsd: clients.exchangeRateAt(
+              new Date(now()).toISOString(),
+            ),
+          }}
         />,
       ),
     );

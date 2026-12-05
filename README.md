@@ -76,8 +76,8 @@ delete the folder to start over.
 
 `bun run test:stack` builds both images from the checkout and runs them
 with [`deploy/compose.yaml`](deploy/compose.yaml), as in production, next to
-fake providers, a local models.dev and SMTP server and a consuming app
-([`deploy/test/`](deploy/test/)). It walks the operator's and the app's
+fake providers, a local models.dev, ECB rates file and SMTP server, and a
+consuming app ([`deploy/test/`](deploy/test/)). It walks the operator's and the app's
 journey (a passkey in headless Chrome, calls, reports and debits, the price
 list, backups and restores), checks the containers' hardening, and removes
 everything it made. It needs Docker and Chrome or Chromium (`CHROME_PATH`);
@@ -155,9 +155,11 @@ gateway's signed internal API
 in with passkeys, without an auth framework
 ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)); its audit log
 is hash-chained ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)); a
-fixed USD → EUR rate and a cost multiple and credit price per client, all
+USD → EUR rate and a cost multiple and credit price per client, all
 versioned, with one rounding per copy
-([ADR 0018](docs/adr/0018-credits-priced-from-real-cost.md)); consumption
+([ADR 0018](docs/adr/0018-credits-priced-from-real-cost.md)), the rate
+read daily from the ECB unless the operator sets it by hand
+([ADR 0036](docs/adr/0036-daily-usd-rate-from-the-ecb-with-a-manual-mode.md)); consumption
 reported to the gateway and pulled by the admin, a copy debited once for
 its last attempt
 ([ADR 0019](docs/adr/0019-consumption-reported-to-the-gateway.md)); the

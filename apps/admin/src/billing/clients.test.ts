@@ -133,8 +133,20 @@ describe("pricing versions", () => {
     now = START + DAY;
     clients.setExchangeRate(850_000);
     expect(clients.exchangeRates()).toEqual([
-      { id: 2, fromAt: "2030-01-02T09:00:00.000Z", microEurPerUsd: 850_000 },
-      { id: 1, fromAt: "2030-01-01T09:00:00.000Z", microEurPerUsd: 800_000 },
+      {
+        id: 2,
+        fromAt: "2030-01-02T09:00:00.000Z",
+        microEurPerUsd: 850_000,
+        source: "manual",
+        rateDate: null,
+      },
+      {
+        id: 1,
+        fromAt: "2030-01-01T09:00:00.000Z",
+        microEurPerUsd: 800_000,
+        source: "manual",
+        rateDate: null,
+      },
     ]);
     clients.setPrice(1, {
       costMultipleThousandths: 2_500,
@@ -157,6 +169,29 @@ describe("pricing versions", () => {
       "exchange_rate.set",
       "client.created",
     ]);
+  });
+
+  it("keeps an ECB rate with the ECB's day, in force from when it is recorded", () => {
+    clients.setExchangeRate(800_000);
+    now = START + DAY;
+    clients.setExchangeRate(925_840, { kind: "ecb", rateDate: "2029-12-31" });
+    expect(clients.exchangeRates()[0]).toEqual({
+      id: 2,
+      fromAt: "2030-01-02T09:00:00.000Z",
+      microEurPerUsd: 925_840,
+      source: "ecb",
+      rateDate: "2029-12-31",
+    });
+    // Not backdated to the ECB's day: copies reported before keep theirs.
+    expect(clients.exchangeRateAt("2030-01-02T08:59:59.999Z")).toBe(800_000);
+    expect(clients.exchangeRateAt("2030-01-02T09:00:00.000Z")).toBe(925_840);
+    const [entry] = auditLog.entries();
+    expect(entry?.actor).toBe("system");
+    expect(entry?.action).toBe("exchange_rate.set");
+    expect(entry?.details).toEqual({
+      microEurPerUsd: 925_840,
+      rateDate: "2029-12-31",
+    });
   });
 
   it("refuses a price for an unknown client", () => {

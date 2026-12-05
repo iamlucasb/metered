@@ -639,6 +639,7 @@ const ACTION_LABELS: Record<string, string> = {
   "client.app_detached": "App détachée d'un client",
   "client.price_set": "Nouveau tarif client",
   "exchange_rate.set": "Nouveau taux USD → EUR",
+  "exchange_rate.mode_set": "Mode du taux USD → EUR réglé",
   "client_states.restarted":
     "Versions des clients reprises au-dessus de la passerelle",
   "invoice.recorded": "Facture enregistrée (crédits accordés)",

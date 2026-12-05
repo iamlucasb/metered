@@ -34,11 +34,24 @@ export type ClientPrice = {
   readonly creditPriceMicroEur: number;
 };
 
+/** Where a USD → EUR rate comes from: the operator, or the ECB (ADR 0036). */
+export type ExchangeRateSource =
+  | { readonly kind: "manual" }
+  | {
+      readonly kind: "ecb";
+      /** The ECB's day the rate is the reference of, `YYYY-MM-DD`. */
+      readonly rateDate: string;
+    };
+
 /** The USD → EUR rate in force from `fromAt` until the next version. */
 export type ExchangeRate = {
   readonly id: number;
+  /** When the version was recorded, never backdated: it applies from then. */
   readonly fromAt: string;
   readonly microEurPerUsd: number;
+  readonly source: ExchangeRateSource["kind"];
+  /** The ECB's day of an ECB rate; null for a rate set by hand. */
+  readonly rateDate: string | null;
 };
 
 /**
@@ -70,7 +83,8 @@ export type Clients = {
   ): boolean;
   /** The rate versions, newest first. */
   exchangeRates(): ExchangeRate[];
-  setExchangeRate(microEurPerUsd: number): void;
+  /** A new version, in force from now; set by hand unless told otherwise. */
+  setExchangeRate(microEurPerUsd: number, source?: ExchangeRateSource): void;
   /** The rate in force at `at` (ISO), or null before the first one. */
   exchangeRateAt(at: string): number | null;
   /** How a copy of the client is priced at `at` (ISO); null if a version is missing. */
@@ -243,12 +257,23 @@ export function createClients(dependencies: {
     },
   );
 
-  const setExchangeRate = db.transaction((microEurPerUsd: number) => {
-    db.query(
-      "INSERT INTO exchange_rates (from_at, micro_eur_per_usd) VALUES (?, ?)",
-    ).run(isoNow(), microEurPerUsd);
-    auditLog.append("operator", "exchange_rate.set", { microEurPerUsd });
-  });
+  const setExchangeRate = db.transaction(
+    (microEurPerUsd: number, source: ExchangeRateSource) => {
+      const rateDate = source.kind === "ecb" ? source.rateDate : null;
+      db.query(
+        `INSERT INTO exchange_rates (from_at, micro_eur_per_usd, source,
+           rate_date) VALUES (?, ?, ?, ?)`,
+      ).run(isoNow(), microEurPerUsd, source.kind, rateDate);
+      if (source.kind === "manual") {
+        auditLog.append("operator", "exchange_rate.set", { microEurPerUsd });
+      } else {
+        auditLog.append("system", "exchange_rate.set", {
+          microEurPerUsd,
+          rateDate,
+        });
+      }
+    },
+  );
 
   return {
     list() {
@@ -299,18 +324,27 @@ export function createClients(dependencies: {
     setPrice: (clientId, price) => setPrice.immediate(clientId, price),
     exchangeRates() {
       return db
-        .query<{ id: number; from_at: string; micro_eur_per_usd: number }, []>(
-          "SELECT * FROM exchange_rates ORDER BY from_at DESC, id DESC",
-        )
+        .query<
+          {
+            id: number;
+            from_at: string;
+            micro_eur_per_usd: number;
+            source: ExchangeRateSource["kind"];
+            rate_date: string | null;
+          },
+          []
+        >("SELECT * FROM exchange_rates ORDER BY from_at DESC, id DESC")
         .all()
         .map((row) => ({
           id: row.id,
           fromAt: row.from_at,
           microEurPerUsd: row.micro_eur_per_usd,
+          source: row.source,
+          rateDate: row.rate_date,
         }));
     },
-    setExchangeRate: (microEurPerUsd) =>
-      setExchangeRate.immediate(microEurPerUsd),
+    setExchangeRate: (microEurPerUsd, source = { kind: "manual" }) =>
+      setExchangeRate.immediate(microEurPerUsd, source),
     exchangeRateAt(at) {
       return rateAt.get(at)?.micro_eur_per_usd ?? null;
     },

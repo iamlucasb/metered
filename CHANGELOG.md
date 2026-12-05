@@ -9,6 +9,17 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Admin
+
+- The USD → EUR rate comes from the ECB's daily reference rate, read at
+  start and once a day, in the automatic mode; a rate set by hand switches
+  to the manual mode, which the ECB no longer changes. « Réglages » shows
+  each rate's source and day; « À traiter » shows a refused ECB rate and a
+  rate not updated for `EXCHANGE_RATE_STALE_DAYS` (ADR 0036). New optional
+  settings: `EXCHANGE_RATE_MAX_CHANGE_PERCENT`, `EXCHANGE_RATE_STALE_DAYS`,
+  and `ECB_RATES_URL` for development. Upgrading: an instance with a rate
+  stays manual; choose « Automatique » in « Réglages ».
+
 ## [0.3.0] - 2026-12-04
 
 Simpler admin screens (a client page in tabs, dialogs instead of folded

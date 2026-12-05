@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0036
 
 # Credits priced from real cost: a fixed exchange rate, a multiple and a credit price per client
 
@@ -13,7 +13,9 @@ priced with.
 
 - **Exchange rate.** One USD → EUR rate for the instance, fixed by hand
   (« Réglages »), in integer micro-euros per dollar. No daily feed, no
-  provider invoice rate: the operator decides when it moves.
+  provider invoice rate: the operator decides when it moves. Since ADR
+  0036, the ECB's daily reference rate updates it, unless the operator
+  sets it by hand.
 - **Cost multiple, per client.** The real cost in euros is multiplied by
   it (×2.5 is stored as 2500 thousandths).
 - **Credit price, per client.** What one credit costs the client, in

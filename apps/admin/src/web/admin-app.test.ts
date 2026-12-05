@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   type AppKeyListing,
   DEFAULT_APP_KEY_LIMITS,
@@ -16,6 +17,11 @@ import {
   createClientStates,
 } from "../billing/client-states";
 import { type Clients, createClients } from "../billing/clients";
+import { createEcbSource } from "../billing/ecb";
+import {
+  createExchangeRateFeed,
+  type ExchangeRateFeed,
+} from "../billing/exchange-rate-feed";
 import { createLedger, type Ledger } from "../billing/ledger";
 import { createReminders, type Reminders } from "../billing/reminders";
 import { createGatewayClient } from "../gateway-client";
@@ -65,6 +71,18 @@ let syncs: number;
 let catalog: FakeModelsDev;
 let prices: PriceBook;
 let operatorSettings: OperatorSettings;
+let exchangeRates: ExchangeRateFeed;
+let ecbAnswer: () => Response;
+let rateUpdates: number;
+
+/** The recorded ECB file, at another day and dollar rate. */
+const ecbFile = (day: string, usdPerEur: string) =>
+  readFileSync(
+    new URL("../../test/fixtures/ecb/eurofxref-daily.xml", import.meta.url),
+    "utf8",
+  )
+    .replace("2026-12-04", day)
+    .replace("rate='1.0801'", `rate='${usdPerEur}'`);
 
 beforeEach(() => {
   logs = [];
@@ -113,6 +131,18 @@ beforeEach(() => {
     now: () => now,
   });
   operatorSettings = createOperatorSettings({ db, auditLog, now: () => now });
+  // 1 EUR = 1.25 USD: 1 USD = 0.80 EUR.
+  ecbAnswer = () => new Response(ecbFile("2030-01-14", "1.25"));
+  rateUpdates = 0;
+  exchangeRates = createExchangeRateFeed({
+    db,
+    clients,
+    auditLog,
+    source: createEcbSource({ fetch: async () => ecbAnswer(), now: () => now }),
+    maxChangePercent: 10,
+    staleAfterDays: 3,
+    now: () => now,
+  });
   app = createAdminApp({
     auth,
     operatorSettings,
@@ -124,6 +154,10 @@ beforeEach(() => {
       ledger,
       reminders,
       clientStates,
+      exchangeRates,
+      updateExchangeRateSoon: () => {
+        rateUpdates += 1;
+      },
       thresholdFloorHundredths: -5_000,
       syncSoon: () => {
         syncs += 1;
@@ -555,6 +589,30 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("Aucun taux USD → EUR");
     expect(page).toContain("3 appels sans prix");
     expect(page).toContain("1 prix à confirmer");
+  });
+
+  it("says in « À traiter » when the ECB rate is not updated for days, or refused", async () => {
+    await exchangeRates.updateIfDue();
+    ecbAnswer = () => new Response("", { status: 503 });
+    now += 3 * 24 * 60 * MINUTE - MINUTE;
+    await exchangeRates.updateIfDue();
+    const browser = await signedInBrowser();
+    let page = await browser.page("/?month=2030-01");
+    expect(page).not.toContain("non mis à jour");
+    now += MINUTE;
+    await exchangeRates.updateIfDue();
+    page = await browser.page("/?month=2030-01");
+    expect(page).toContain("Taux USD → EUR non mis à jour depuis 3 jours");
+    expect(page).toContain("la BCE n&#39;a pas pu être lue (status 503)");
+    // 1 EUR = 2 USD: 0.50 EUR a dollar, 37.5 % under 0.80.
+    ecbAnswer = () => new Response(ecbFile("2030-01-17", "2"));
+    now += 60 * MINUTE;
+    await exchangeRates.updateIfDue();
+    page = await browser.page("/?month=2030-01");
+    expect(page).toContain("Taux BCE refusé");
+    expect(page).toContain(
+      "1 USD = 0,50 € le 17/01/2030 : plus de 10 % d&#39;écart avec 0,80 €",
+    );
   });
 
   it("lists an app that calls the gateway without a client, until it is attached to one", async () => {
@@ -2485,6 +2543,70 @@ describe("admin: settings", () => {
     expect(invalid.headers.get("location")).toBe(
       "/settings?error=invalid-rate",
     );
+  });
+
+  it("shows the ECB rate in force, its source and the ECB's day, in the automatic mode", async () => {
+    await exchangeRates.updateIfDue();
+    const browser = await signedInBrowser();
+    const page = await browser.page("/settings");
+    expect(page).toContain("1 USD = 0,80 €");
+    expect(page).toContain("BCE, taux du 14/01/2030");
+    expect(page).toContain("Mode : <strong>automatique</strong>");
+    expect(page).toContain("Dernière lecture de la BCE le 15/01/2030 09:00");
+    expect(page).toMatch(/value="auto" checked/);
+  });
+
+  it("sets a rate by hand in the manual mode, and switching back reads the ECB at once", async () => {
+    await exchangeRates.updateIfDue();
+    const browser = await signedInBrowser();
+    await browser.page("/settings");
+    now += MINUTE;
+    const set = await browser.form("/settings/exchange-rates", {
+      rate: "0,85",
+    });
+    expect(set.headers.get("location")).toBe("/settings?ok=rate-set");
+    expect(exchangeRates.status().mode).toBe("manual");
+    expect(syncs).toBe(1);
+    let page = await browser.page("/settings");
+    expect(page).toContain("1 USD = 0,85 €");
+    expect(page).toContain("Mode : <strong>manuel</strong>");
+    expect(page).toMatch(/value="manual" checked/);
+    // The history names each version's source.
+    expect(page).toMatch(/<td>BCE, taux du 14\/01\/2030<\/td>/);
+    const back = await browser.form("/settings/exchange-rate-mode", {
+      mode: "auto",
+    });
+    expect(back.headers.get("location")).toBe("/settings?ok=rate-mode-set");
+    expect(exchangeRates.status().mode).toBe("auto");
+    expect(rateUpdates).toBe(1);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "exchange_rate.mode_set",
+      details: { mode: "auto" },
+    });
+    page = await browser.page("/settings");
+    expect(page).toContain("Mode : <strong>automatique</strong>");
+    const journal = await browser.page("/audit");
+    expect(journal).toContain("Mode du taux USD → EUR réglé");
+    expect(journal).toContain("automatique");
+    expect(journal).toContain("taux BCE du");
+    const invalid = await browser.form("/settings/exchange-rate-mode", {
+      mode: "weekly",
+    });
+    expect(invalid.headers.get("location")).toBe(
+      "/settings?error=invalid-rate-mode",
+    );
+  });
+
+  it("asks for a recent passkey check before switching the mode", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/settings");
+    now += 16 * MINUTE;
+    const response = await browser.form("/settings/exchange-rate-mode", {
+      mode: "manual",
+    });
+    expect(response.headers.get("location")).toContain("/reauth");
+    expect(exchangeRates.status().mode).toBe("auto");
   });
 
   it("sets the operator's name that signs the mails to clients, journaled", async () => {

@@ -5,6 +5,7 @@ import {
   DEV_CATALOG_COMMIT,
   DEV_CATALOG_FILES,
 } from "../apps/admin/src/testing/dev-catalog";
+import { createFakeEcb } from "../apps/admin/src/testing/fake-ecb";
 import { createFakeModelsDev } from "../apps/admin/src/testing/fake-models-dev";
 import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 
@@ -13,7 +14,8 @@ import { startFakeSmtp } from "../apps/admin/src/testing/fake-smtp";
 // fictitious seed (usage, consumption reports, two clients) and a fake SMTP
 // server that prints the subject of each mail. Data stays in `.dev/`
 // (ignored by git). Ports: DEV_GATEWAY_PORT (4310), DEV_ADMIN_PORT (4311),
-// DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314).
+// DEV_INTERNAL_PORT (4312), DEV_UPSTREAM_PORT (4313), DEV_SMTP_PORT (4314),
+// DEV_MODELS_DEV_PORT (4315), DEV_ECB_PORT (4317).
 
 const root = new URL("..", import.meta.url).pathname;
 const port = (name: string, fallback: number) =>
@@ -25,6 +27,7 @@ const ports = {
   upstream: port("DEV_UPSTREAM_PORT", 4313),
   smtp: port("DEV_SMTP_PORT", 4314),
   modelsDev: port("DEV_MODELS_DEV_PORT", 4315),
+  ecb: port("DEV_ECB_PORT", 4317),
 };
 const gatewayData = join(root, ".dev/gateway");
 const adminData = join(root, ".dev/admin");
@@ -92,6 +95,13 @@ const modelsDev = Bun.serve({
   fetch: createFakeModelsDev(DEV_CATALOG_FILES, DEV_CATALOG_COMMIT).fetch,
 });
 
+// The daily USD rate reads this, never the ECB (ADR 0036).
+const ecb = Bun.serve({
+  port: Number(ports.ecb),
+  hostname: "127.0.0.1",
+  fetch: createFakeEcb().fetch,
+});
+
 const adminEnv = {
   DATA_DIR: adminData,
   PORT: ports.admin,
@@ -105,6 +115,7 @@ const adminEnv = {
   MAIL_FROM: "metered (dev) <billing@operator.example>",
   OPERATOR_EMAIL: "operator@operator.example",
   MODELS_DEV_MIRROR_URL: `http://127.0.0.1:${ports.modelsDev}`,
+  ECB_RATES_URL: `http://127.0.0.1:${ports.ecb}/eurofxref-daily.xml`,
 };
 
 const services = [
@@ -163,6 +174,7 @@ function stop() {
   for (const child of children) child.kill("SIGTERM");
   smtp.stop();
   void modelsDev.stop();
+  void ecb.stop();
   setTimeout(() => process.exit(0), 500);
 }
 process.on("SIGINT", stop);

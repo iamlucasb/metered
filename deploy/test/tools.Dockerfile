@@ -1,5 +1,5 @@
 # The stack test's tools image (deploy/test/stack-test.ts), never deployed:
-# the fake providers, the fake models.dev and SMTP server beside the admin,
+# the fake providers, the fake models.dev, ECB and SMTP server beside the admin,
 # the consuming app's probe, and the backup tools (sqlite3, age) to run
 # deploy/backup.sh and deploy/restore.sh against the services' volumes.
 # Build from the repository root:
@@ -21,5 +21,5 @@ RUN bun install --frozen-lockfile --production --ignore-scripts
 COPY tsconfig.base.json tsconfig.json ./
 COPY apps/admin/tsconfig.json apps/admin/
 COPY packages/protocol/src packages/protocol/src
-COPY apps/admin/src/testing/dev-catalog.ts apps/admin/src/testing/fake-models-dev.ts apps/admin/src/testing/fake-smtp.ts apps/admin/src/testing/
+COPY apps/admin/src/testing/dev-catalog.ts apps/admin/src/testing/fake-ecb.ts apps/admin/src/testing/fake-models-dev.ts apps/admin/src/testing/fake-smtp.ts apps/admin/src/testing/
 COPY deploy deploy

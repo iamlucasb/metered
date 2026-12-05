@@ -19,6 +19,7 @@ import {
   eurosOfCredits,
   eurosOfUsd,
 } from "../billing/credit-math";
+import type { ExchangeRateFeed } from "../billing/exchange-rate-feed";
 import type { Ledger } from "../billing/ledger";
 import { monthMargin } from "../billing/margin";
 import {
@@ -69,6 +70,10 @@ export type Billing = {
   readonly reminders: Reminders;
   /** The clients' states on the gateway, and the restart above its versions. */
   readonly clientStates: Pick<ClientStates, "status" | "restartAboveGateway">;
+  /** The daily ECB rate and the operator's own (ADR 0036). */
+  readonly exchangeRates: ExchangeRateFeed;
+  /** Asks for a read of the ECB's rate soon, after switching to automatic. */
+  readonly updateExchangeRateSoon: () => void;
   /** The lowest blocking threshold a client may be given, in hundredths. */
   readonly thresholdFloorHundredths: number;
   /** Asks for a sync with the gateway soon, after a change of balances. */
@@ -188,7 +193,15 @@ const NOTICES: Record<string, Notice> = {
     kind: "error",
     text: "Un remboursement demande une note.",
   },
-  "rate-set": { kind: "success", text: "Nouveau taux en vigueur." },
+  "rate-set": {
+    kind: "success",
+    text: "Nouveau taux en vigueur, en mode manuel : la BCE ne le change plus.",
+  },
+  "rate-mode-set": { kind: "success", text: "Mode du taux enregistré." },
+  "invalid-rate-mode": {
+    kind: "error",
+    text: "Choisissez le mode automatique ou manuel.",
+  },
   "invalid-rate": {
     kind: "error",
     text: "Le taux doit être positif, six décimales au plus.",
@@ -1049,6 +1062,7 @@ export function addBillingRoutes(
       <SettingsView
         session={tools.pageSession(c)}
         rates={clients.exchangeRates()}
+        rateFeed={billing.exchangeRates.status()}
         mailer={mailer?.description ?? null}
         operatorEmail={mailer?.operatorEmail ?? null}
         operatorName={operatorSettings.operatorName()}
@@ -1066,9 +1080,23 @@ export function addBillingRoutes(
     if (!parsed.success) {
       return c.redirect("/settings?error=invalid-rate", 303);
     }
-    clients.setExchangeRate(parsed.data.rate);
+    billing.exchangeRates.setByHand(parsed.data.rate);
     billing.syncSoon();
     return c.redirect("/settings?ok=rate-set", 303);
+  });
+
+  routes.post("/settings/exchange-rate-mode", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({ mode: z.enum(["auto", "manual"]) })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/settings?error=invalid-rate-mode", 303);
+    }
+    billing.exchangeRates.setMode(parsed.data.mode);
+    if (parsed.data.mode === "auto") billing.updateExchangeRateSoon();
+    return c.redirect("/settings?ok=rate-mode-set", 303);
   });
 
   // After a restore of the admin from a backup (runbook): the operator has

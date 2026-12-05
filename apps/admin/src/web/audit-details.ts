@@ -55,6 +55,16 @@ const FIELDS: Readonly<Record<string, [string, Formatter]>> = {
   costMultipleThousandths: ["multiple", number(formatMultiple)],
   creditPriceMicroEur: ["prix du crédit", number(formatEuros)],
   microEurPerUsd: ["1 USD en €", number(formatRate)],
+  rateDate: ["taux BCE du", (value) => formatDay(String(value))],
+  mode: [
+    "mode",
+    (value) =>
+      value === "auto"
+        ? "automatique"
+        : value === "manual"
+          ? "manuel"
+          : String(value),
+  ],
   microUsd: ["prix", usd],
   safetyCapPerDayMicroUsd: ["plafond sur 24 h", usd],
   safetyCapPer30DaysMicroUsd: ["plafond sur 30 jours", usd],

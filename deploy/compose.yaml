@@ -154,7 +154,8 @@ networks:
     internal: true
   # The admin alone: Docker publishes no port from an internal network, so
   # the admin's loopback port needs this one. It is also the admin's way
-  # out: its SMTP server, and models.dev on GitHub (ADR 0028).
+  # out: its SMTP server, models.dev on GitHub (ADR 0028) and the ECB's
+  # daily rate (ADR 0036).
   admin-access: {}
   # The gateway's way out, to the providers. Nothing else is on it.
   egress: {}
