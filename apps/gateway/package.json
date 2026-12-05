@@ -1,6 +1,6 @@
 {
   "name": "@metered/gateway",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Thin AI gateway: relays calls to the providers unchanged and meters their cost.",
   "license": "AGPL-3.0-or-later",

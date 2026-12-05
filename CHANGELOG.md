@@ -9,6 +9,15 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
+Simpler admin screens (a client page in tabs, dialogs instead of folded
+forms, an apps overview) and security hardening (admin secrets from files,
+a memory bound on calls in flight, calls left in flight recorded). Upgrading
+from 0.2.0: read the runbook, "Upgrading" (move ADMIN_SIGNING_KEY and
+SMTP_PASSWORD to files in their own secrets directory; review the new
+limits' defaults).
+
 ### Gateway
 
 - Lower defaults: `MAX_BODY_BYTES` 16 MiB (was 64 MiB) and
@@ -165,6 +174,7 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/iamlucasb/metered/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iamlucasb/metered/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iamlucasb/metered/releases/tag/v0.1.0
