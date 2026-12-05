@@ -13,6 +13,12 @@ const ERROR_TEXTS = {
     "Ce jeton de mise en service n'est pas valable, ou il a expiré : relancez la commande pour en obtenir un nouveau.",
   already_registered:
     "Cette passkey est déjà enregistrée : choisissez-en une autre, d'un autre fournisseur.",
+  not_allowed:
+    "Le navigateur a refusé ou la demande a expiré : cliquez de nouveau.",
+  renewed: "La demande de passkey a été renouvelée : cliquez de nouveau.",
+  checked: "Identité confirmée : cliquez de nouveau pour ajouter la passkey.",
+  recent_check_required:
+    "Votre vérification par passkey a expiré : cliquez de nouveau pour la refaire.",
 };
 
 function bytesOf(base64url) {
@@ -105,34 +111,38 @@ async function postJSON(url, body) {
   return data;
 }
 
+/** Calls WebAuthn at once; the browser's answer comes as JSON. */
 async function createPasskey(options) {
   return registrationJSON(
     await navigator.credentials.create({ publicKey: creationOptions(options) }),
   );
 }
 
+/** Calls WebAuthn at once; the browser's answer comes as JSON. */
 async function usePasskey(options) {
   return assertionJSON(
     await navigator.credentials.get({ publicKey: requestOptions(options) }),
   );
 }
 
-/** A passkey check for sensitive operations; renews the session cookie. */
-async function recentCheck() {
-  const start = await postJSON("/reauth/options");
-  const response = await usePasskey(start.options);
-  await postJSON("/reauth/verify", { ceremonyId: start.ceremonyId, response });
-  document.body.dataset.recent = "yes";
-}
-
 function errorBox(container) {
   return container.querySelector('[data-role="error"]');
+}
+
+function errorText(error) {
+  if (error?.name === "NotAllowedError") return ERROR_TEXTS.not_allowed;
+  const text = error && ERROR_TEXTS[error.message];
+  if (text) return text;
+  // A browser's refusal keeps its name, for the one who reports it.
+  return error?.name && error.name !== "Error"
+    ? `${ERROR_TEXT} (${error.name})`
+    : ERROR_TEXT;
 }
 
 function showError(container, error) {
   const box = errorBox(container);
   if (!box) return;
-  box.textContent = (error && ERROR_TEXTS[error.message]) || ERROR_TEXT;
+  box.textContent = errorText(error);
   box.hidden = false;
 }
 
@@ -155,50 +165,236 @@ async function run(container, task) {
   }
 }
 
-const handlers = {
-  async setup(form) {
-    const data = new FormData(form);
-    // The first step only checks the token: its refusal is the token's.
-    const start = await postJSON("/setup/options", {
-      setupToken: String(data.get("setupToken") || "").trim(),
-    }).catch((error) => {
-      throw error.message === "refused" ? new Error("setup_token") : error;
+// Safari lets a page call WebAuthn only within the operator's click
+// (transient activation), which a network round trip after the click can
+// outlast on a slow link. So each ceremony's options are fetched before the
+// click (on page load, or when the operator heads for a form that needs a
+// passkey check), renewed before the server's 5 minutes run out, and the
+// click calls WebAuthn before anything else. Without fresh options, the click
+// fetches new ones and asks for another: never WebAuthn after a network wait.
+
+const CEREMONY_URLS = {
+  setup: "/setup/options",
+  "sign-in": "/sign-in/options",
+  reauth: "/reauth/options",
+  "add-passkey": "/security/passkeys/options",
+};
+
+/** The server keeps a ceremony 5 minutes: renewed after 4, for the margin. */
+const CEREMONY_FRESH_MS = 4 * 60_000;
+
+/**
+ * By purpose, the ceremony fetched ahead: `body`, what it is fetched with;
+ * `request`, the fetch under way; `ready`, the server's start and when it
+ * came; `renewal`, the timer that renews it.
+ */
+const ahead = {};
+
+function slot(purpose) {
+  if (!ahead[purpose]) ahead[purpose] = {};
+  return ahead[purpose];
+}
+
+function sameBody(a, b) {
+  return JSON.stringify(a || {}) === JSON.stringify(b || {});
+}
+
+function isFresh(ready) {
+  return Boolean(ready) && Date.now() - ready.at < CEREMONY_FRESH_MS;
+}
+
+/** Marks the page when a ceremony is ready, for the stack test to wait on. */
+function markReady(purpose, on) {
+  if (on) document.body.setAttribute(`data-ready-${purpose}`, "yes");
+  else document.body.removeAttribute(`data-ready-${purpose}`);
+}
+
+function drop(purpose) {
+  const ceremony = slot(purpose);
+  clearTimeout(ceremony.renewal);
+  ceremony.ready = undefined;
+  markReady(purpose, false);
+}
+
+/** Fetches a ceremony's options ahead of the click, a fetch under way kept. */
+function prepare(purpose, body) {
+  const ceremony = slot(purpose);
+  if (ceremony.request && sameBody(ceremony.body, body)) {
+    return ceremony.request;
+  }
+  drop(purpose);
+  ceremony.body = body;
+  const request = postJSON(CEREMONY_URLS[purpose], body)
+    .then(
+      (start) => {
+        if (ceremony.request !== request) return;
+        ceremony.ready = { start, at: Date.now() };
+        markReady(purpose, true);
+        ceremony.renewal = setTimeout(
+          () => prepareQuietly(purpose, body),
+          CEREMONY_FRESH_MS,
+        );
+      },
+      (error) => {
+        // The first step of the setup only checks the token.
+        if (purpose === "setup" && error.message === "refused") {
+          throw new Error("setup_token");
+        }
+        // The passkey check expired since the page came: it comes first.
+        if (error.message === "recent_check_required") {
+          document.body.dataset.recent = "no";
+          prepareQuietly("reauth");
+        }
+        throw error;
+      },
+    )
+    .finally(() => {
+      if (ceremony.request === request) ceremony.request = undefined;
     });
-    const response = await createPasskey(start.options);
-    const done = await postJSON("/setup/verify", {
-      ceremonyId: start.ceremonyId,
-      response,
-      passkeyName: String(data.get("passkeyName") || ""),
+  ceremony.request = request;
+  return request;
+}
+
+/** `prepare` in the background: a refusal shows on the click. */
+function prepareQuietly(purpose, body) {
+  prepare(purpose, body).catch(() => {});
+}
+
+/** Prepares a ceremony unless one is ready or on its way. */
+function want(purpose, body) {
+  const ceremony = slot(purpose);
+  if (ceremony.request && sameBody(ceremony.body, body)) return;
+  if (isFresh(ceremony.ready) && sameBody(ceremony.body, body)) return;
+  prepareQuietly(purpose, body);
+}
+
+/** The fresh options of a ceremony, used up; null when none is ready. */
+function take(purpose, body) {
+  const ceremony = slot(purpose);
+  const ready = ceremony.ready;
+  drop(purpose);
+  return isFresh(ready) && sameBody(ceremony.body, body) ? ready.start : null;
+}
+
+/**
+ * A ceremony on the operator's click: `begin` calls WebAuthn at once, within
+ * the click, with options fetched ahead; `end` gets its ceremony id and the
+ * browser's answer. Without fresh options, new ones come and the operator
+ * clicks again.
+ */
+function ceremony(container, purpose, body, begin, end) {
+  const start = take(purpose, body);
+  if (start === null) {
+    run(container, async () => {
+      await prepare(purpose, body);
+      throw new Error("renewed");
     });
-    const section = document.querySelector('[data-role="recovery-codes"]');
-    const list = section.querySelector('[data-role="codes"]');
-    for (const code of done.recoveryCodes) {
-      const item = document.createElement("li");
-      const text = document.createElement("code");
-      text.textContent = code;
-      item.append(text);
-      list.append(item);
+    return;
+  }
+  let answer;
+  try {
+    answer = begin(start.options);
+  } catch (error) {
+    answer = Promise.reject(error);
+  }
+  run(container, async () => {
+    try {
+      await end(start.ceremonyId, await answer);
+    } catch (error) {
+      // Used up either way: the next click gets a new one.
+      prepareQuietly(purpose, body);
+      throw error;
     }
-    form.hidden = true;
-    section.hidden = false;
+  });
+}
+
+/** A passkey check for sensitive operations; renews the session cookie. */
+function recentCheck(container, then) {
+  ceremony(
+    container,
+    "reauth",
+    undefined,
+    usePasskey,
+    async (ceremonyId, response) => {
+      await postJSON("/reauth/verify", { ceremonyId, response });
+      document.body.dataset.recent = "yes";
+      await then();
+    },
+  );
+}
+
+function setupBody(form) {
+  const data = new FormData(form);
+  return { setupToken: String(data.get("setupToken") || "").trim() };
+}
+
+const SETUP_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+/** The setup token, once typed in full, fetches the ceremony. */
+function wantSetup(form) {
+  const body = setupBody(form);
+  if (SETUP_TOKEN.test(body.setupToken)) want("setup", body);
+}
+
+const handlers = {
+  setup(form) {
+    const passkeyName = String(new FormData(form).get("passkeyName") || "");
+    ceremony(
+      form,
+      "setup",
+      setupBody(form),
+      createPasskey,
+      async (ceremonyId, response) => {
+        const done = await postJSON("/setup/verify", {
+          ceremonyId,
+          response,
+          passkeyName,
+        });
+        const section = document.querySelector('[data-role="recovery-codes"]');
+        const list = section.querySelector('[data-role="codes"]');
+        for (const code of done.recoveryCodes) {
+          const item = document.createElement("li");
+          const text = document.createElement("code");
+          text.textContent = code;
+          item.append(text);
+          list.append(item);
+        }
+        form.hidden = true;
+        section.hidden = false;
+      },
+    );
   },
 
-  async "add-passkey"(form) {
+  "add-passkey"(form) {
+    // Two ceremonies need two clicks: the check, then the new passkey.
+    if (document.body.dataset.recent !== "yes") {
+      recentCheck(form, async () => {
+        await prepare("add-passkey");
+        throw new Error("checked");
+      });
+      return;
+    }
     const name = String(new FormData(form).get("name") || "");
-    if (document.body.dataset.recent !== "yes") await recentCheck();
-    const start = await postJSON("/security/passkeys/options");
-    // The authenticator refuses a passkey it already holds for this admin.
-    const response = await createPasskey(start.options).catch((error) => {
-      throw error?.name === "InvalidStateError"
-        ? new Error("already_registered")
-        : error;
-    });
-    const done = await postJSON("/security/passkeys/verify", {
-      ceremonyId: start.ceremonyId,
-      response,
-      name,
-    });
-    window.location.assign(done.redirect);
+    ceremony(
+      form,
+      "add-passkey",
+      undefined,
+      // The authenticator refuses a passkey it already holds for this admin.
+      (options) =>
+        createPasskey(options).catch((error) => {
+          throw error?.name === "InvalidStateError"
+            ? new Error("already_registered")
+            : error;
+        }),
+      async (ceremonyId, response) => {
+        const done = await postJSON("/security/passkeys/verify", {
+          ceremonyId,
+          response,
+          name,
+        });
+        window.location.assign(done.redirect);
+      },
+    );
   },
 };
 
@@ -208,7 +404,7 @@ document.addEventListener("submit", (event) => {
   const action = form.dataset.action;
   if (action && handlers[action]) {
     event.preventDefault();
-    run(form, () => handlers[action](form));
+    handlers[action](form);
     return;
   }
   if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
@@ -220,8 +416,7 @@ document.addEventListener("submit", (event) => {
     document.body.dataset.recent !== "yes"
   ) {
     event.preventDefault();
-    run(form.closest("main") || form, async () => {
-      await recentCheck();
+    recentCheck(form.closest("main") || form, async () => {
       form.submit();
     });
   }
@@ -235,18 +430,21 @@ document.addEventListener("click", (event) => {
   if (!button) return;
   const container = button.closest(".card") || document.body;
   if (button.dataset.action === "sign-in") {
-    run(container, async () => {
-      const start = await postJSON("/sign-in/options");
-      const response = await usePasskey(start.options);
-      const done = await postJSON("/sign-in/verify", {
-        ceremonyId: start.ceremonyId,
-        response,
-      });
-      window.location.assign(done.redirect);
-    });
+    ceremony(
+      container,
+      "sign-in",
+      undefined,
+      usePasskey,
+      async (ceremonyId, response) => {
+        const done = await postJSON("/sign-in/verify", {
+          ceremonyId,
+          response,
+        });
+        window.location.assign(done.redirect);
+      },
+    );
   } else if (button.dataset.action === "reauth") {
-    run(container, async () => {
-      await recentCheck();
+    recentCheck(container, async () => {
       // A path of this origin only: `//host` would leave it.
       const next = button.dataset.next || "/";
       window.location.assign(/^\/(?![/\\])/.test(next) ? next : "/");
@@ -267,6 +465,42 @@ document.addEventListener("click", (event) => {
       setTimeout(() => {
         button.textContent = label;
       }, 4000);
+    }
+  }
+});
+
+// The ceremonies this page may need, fetched ahead.
+
+const setupForm = document.querySelector('form[data-action="setup"]');
+if (setupForm) {
+  setupForm.addEventListener("input", () => wantSetup(setupForm));
+  wantSetup(setupForm);
+}
+if (document.querySelector('button[data-action="sign-in"]')) want("sign-in");
+if (document.querySelector('button[data-action="reauth"]')) want("reauth");
+if (document.querySelector('form[data-action="add-passkey"]')) {
+  want(document.body.dataset.recent === "yes" ? "add-passkey" : "reauth");
+}
+
+/** A form that needs a passkey check: fetched when the operator heads for it. */
+function headingForCheck(event) {
+  if (
+    document.body.dataset.recent !== "yes" &&
+    event.target instanceof Element &&
+    event.target.closest('form[data-needs-recent="yes"]')
+  ) {
+    want("reauth");
+  }
+}
+document.addEventListener("pointerover", headingForCheck);
+document.addEventListener("focusin", headingForCheck);
+
+// A hidden tab's timers may sleep past the renewal: renewed on its return.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  for (const [purpose, ceremony] of Object.entries(ahead)) {
+    if (ceremony.ready && !isFresh(ceremony.ready)) {
+      prepareQuietly(purpose, ceremony.body);
     }
   }
 });

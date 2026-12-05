@@ -602,6 +602,9 @@ class Admin {
 
   async reauth(path: string) {
     await this.browser.navigate(`${this.origin}${path}`);
+    await this.browser.waitFor(
+      `document.body.hasAttribute("data-ready-reauth")`,
+    );
     await this.browser.evaluate(
       `document.querySelector('button[data-action="reauth"]').click()`,
     );
@@ -934,14 +937,22 @@ async function operatorSetup(files: Files, browser: Browser): Promise<Admin> {
     "the recovery codes are not shown before the passkey is enrolled",
     !(await shown('[data-role="recovery-codes"]')),
   );
-  const submitSetup = (setupToken: string) =>
+  // The token, typed in, fetches the ceremony before the submit (Safari
+  // calls WebAuthn only within the click): a valid one waits for it.
+  const typeSetupToken = (setupToken: string) =>
     browser.evaluate(`(() => {
     const form = document.querySelector('form[data-action="setup"]');
-    form.querySelector('[name="setupToken"]').value = ${JSON.stringify(setupToken)};
+    const field = form.querySelector('[name="setupToken"]');
+    field.value = ${JSON.stringify(setupToken)};
+    field.dispatchEvent(new Event("input", { bubbles: true }));
     form.querySelector('[name="passkeyName"]').value = "Virtual authenticator";
-    form.requestSubmit();
   })()`);
-  await submitSetup("A".repeat(43));
+  const submitSetup = () =>
+    browser.evaluate(
+      `document.querySelector('form[data-action="setup"]').requestSubmit()`,
+    );
+  await typeSetupToken("A".repeat(43));
+  await submitSetup();
   await browser.waitFor(
     `!document.querySelector('form[data-action="setup"] [data-role="error"]').hidden`,
   );
@@ -953,7 +964,9 @@ async function operatorSetup(files: Files, browser: Browser): Promise<Admin> {
       )
     ).includes("jeton"),
   );
-  await submitSetup(token);
+  await typeSetupToken(token);
+  await browser.waitFor(`document.body.hasAttribute("data-ready-setup")`);
+  await submitSetup();
   await browser.waitFor(
     `document.querySelectorAll('[data-role="codes"] li').length > 0`,
   );
@@ -983,6 +996,7 @@ async function operatorSetup(files: Files, browser: Browser): Promise<Admin> {
     "signed out, the admin asks for the passkey",
     (await browser.evaluate<string>("location.pathname")) === "/sign-in",
   );
+  await browser.waitFor(`document.body.hasAttribute("data-ready-sign-in")`);
   await browser.evaluate(
     `document.querySelector('button[data-action="sign-in"]').click()`,
   );
