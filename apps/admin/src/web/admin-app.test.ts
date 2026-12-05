@@ -1651,6 +1651,45 @@ describe("admin: clients", () => {
     ).toMatchObject({ actor: "operator", details: { invoiceId: 1 } });
   });
 
+  it("ties each menu and help bubble to the button right before it, so it opens under that button", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const page = await browser.page(`${base}/billing`);
+    const panels = [
+      ...page.matchAll(
+        /<(?:div|span) id="([^"]+)" popover="auto" class="(?:menu|help-tip)"/g,
+      ),
+    ];
+    expect(panels.map((m) => m[1])).toEqual(
+      expect.arrayContaining(["other-operation", "help-invoices"]),
+    );
+    for (const panel of panels) {
+      // The button that opens it is its previous sibling: CSS finds it there.
+      const before = page.slice(0, panel.index);
+      const button = before.slice(before.lastIndexOf("<button"));
+      expect(button, panel[1]).toMatch(
+        new RegExp(
+          `^<button [^>]*popovertarget="${panel[1]}"[^>]*>[^<]*</button>$`,
+        ),
+      );
+    }
+    const css = await (await browser.request("/static/admin.css")).text();
+    const anchored = css.slice(css.indexOf("@supports (anchor-name: --a)"));
+    // A named anchor, not the invoker's implicit one that some Safari lack.
+    const rule = (selector: string) =>
+      anchored.match(new RegExp(`${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+    expect(rule("button:has\\(\\+ \\.menu:popover-open\\)")).toContain(
+      "anchor-name: --menu-button",
+    );
+    expect(rule("\\n  \\.menu")).toContain("position-anchor: --menu-button");
+    expect(rule("button:has\\(\\+ \\.help-tip:popover-open\\)")).toContain(
+      "anchor-name: --help-button",
+    );
+    expect(rule("\\n  \\.help-tip")).toContain(
+      "position-anchor: --help-button",
+    );
+  });
+
   it("shows invoices first, the other panels only once they have rows, the other operations in one menu", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
