@@ -9,6 +9,27 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+Faster admin pages over a slow link (#41). Upgrading: nothing to do; the
+admin adds an index to its file at start.
+
+### Admin
+
+- The stylesheet and the script are served under names that change with
+  their content and kept a year by the browser: a page is one request once
+  they are held, instead of three. Pages, assets and the palette's answers
+  are compressed (brotli or gzip).
+- The CSRF token a page holds is masked anew in every page (compressed
+  pages, BREACH).
+- The sidebar's balances are summed from an index; `/favicon.ico` is
+  answered without rendering a page.
+- The runbook says how to tell the admin's time from the network's
+  ("Slow pages").
+
+### Gateway
+
+- A month's usage (the admin's overview, usage and apps pages) is read
+  through the time index instead of scanning every usage record.
+
 ## [0.3.2] - 2026-12-05
 
 Less text on every admin screen and visual fixes from an audit of every
