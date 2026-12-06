@@ -9,6 +9,24 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Deploy
+
+- Backups every hour, of both stores, kept by tiers: the newest of each
+  of the last 48 hours, 30 days and 12 months (`BACKUP_KEEP_HOURLY`,
+  `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_MONTHLY`), in the new
+  `deploy/backup-tiers.sh`, next to `deploy/backup.sh`. When
+  `OFFSITE_RCLONE_DEST` is set, each backup is copied off the host with
+  rclone to an S3-compatible bucket, pruned there by the same tiers but
+  never younger than `OFFSITE_LOCK_DAYS` (an object lock); when
+  `HEARTBEAT_URL` is set, it is called once every backup is made and
+  copied. Two runs never overlap. `restore.sh` prints the client states
+  and their highest version, for the monthly restore test
+  ([ADR 0038](docs/adr/0038-hourly-backups-kept-by-tiers-with-an-off-host-copy.md)).
+  Upgrading: copy `backup-tiers.sh` next to `backup.sh` (without it a
+  backup fails), make the cron hourly and add the off-host and heartbeat
+  settings (runbook, "Backups"). Without `BACKUP_KEEP`, the tiers replace
+  the newest 14; `BACKUP_KEEP` keeps the rule before.
+
 ## [0.4.0] - 2026-12-05
 
 A call may ask the gateway for a region, `/eu/…`, and is served there or
