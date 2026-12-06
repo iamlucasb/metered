@@ -44,6 +44,10 @@ lists those accepted for a single operator).
   app about its credits.
 - **The SMTP credentials** of the admin: whoever holds them sends mail as
   the operator.
+- **The off-host store's access key and the heartbeat URL**: whoever holds
+  the key reads the encrypted backups (useless without the age private key)
+  and, without an object lock, deletes them; whoever holds the URL calls the
+  heartbeat and hides a missed backup.
 - **The supply chain**: the code, dependencies, CI and images that build the
   services.
 
@@ -62,7 +66,8 @@ operator's price list file ──(read-only mount)──► gateway, at start
 price list versions (gateway's SQLite, data volume) ◄──(signed internal API, approved draft)── admin
 operator's secret files (host, read-only mount) ──► gateway's provider credentials, at start
 operator's env file (host, root only) ──► gateway's other settings, at start
-usage store ──(backup.sh on the host, age)──► encrypted backups ──► off-host copy
+usage store, admin store ──(backup.sh on the host, hourly, age)──► encrypted backups ──(rclone, a bucket of its own)──► off-host object store
+backup.sh ──(https GET, after each backup and copy)──► heartbeat service
 
 operator's browser ──(private network, passkey session)──► admin ──(admin-only network,
                                                              │      Ed25519-signed requests)──► gateway internal API
@@ -132,7 +137,9 @@ network instead of a shared Docker network:
 | **Repudiation**            | A record lost when a write fails.                                      | The call is still relayed and its metadata is logged as "usage record not written" (ADR 0007).                                                                                                                                                                          |
 | **Repudiation**            | Calls in flight lost when the gateway is killed (memory limit, crash). | Each call is recorded as started before it is sent; when the gateway starts again, those left become interrupted calls, dated when found, unknown usage counted at the key's reserved cost in the live balance and both caps, logged as `calls interrupted` (ADR 0034). |
 | **Information disclosure** | A backup leaks.                                                        | Backups encrypted with age to public keys whose private halves stay off the server; the plain snapshot only exists in a private temporary directory, removed on exit.                                                                                                   |
-| **Denial of service**      | The disk is lost with the store.                                       | Nightly consistent snapshot (`VACUUM INTO`), rotated and copied off the host; a restore tested every month (runbook).                                                                                                                                                   |
+| **Denial of service**      | The disk is lost with the store.                                       | Both stores backed up every hour, a consistent snapshot (`VACUUM INTO`), kept by tiers and copied to an object store off the host; a restore tested every month (runbook, ADR 0038).                                                                                    |
+| **Tampering**              | A compromised host deletes the off-host copies.                        | The bucket is the backups' own, its key limited to it; a lock, where the store has one, keeps each copy for its retention: refused deletes, or a delete marker over a version kept (S3 Object Lock); `backup.sh` deletes nothing younger than `OFFSITE_LOCK_DAYS`.      |
+| **Denial of service**      | Backups stop, and nobody notices.                                      | A heartbeat is called only once every backup is made and copied off the host; the heartbeat service alerts when it is missed. Its URL is kept in the root-only cron file, never logged, and given to curl on its standard input, never its command line (ADR 0038).     |
 
 ## Supply chain and CI
 

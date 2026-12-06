@@ -38,6 +38,16 @@ count_tables() {
 # Tables added in later releases: counted only when the backup has them.
 reports="$(count_tables "'consumption_reports'")"
 ledger="$(count_tables "'clients', 'ledger_movements'")"
+states="$(count_tables "'client_states'")"
+# The client states, their highest version and the sum of their versions,
+# for the monthly restore test: a gateway above an admin backup on either
+# proves a client changed since that backup; equal numbers do not prove none
+# did, versions being per client (runbook, "Restoring a backup").
+client_states() {
+  if [ "$states" = "1" ]; then
+    sqlite3 "$target" "SELECT 'client states: ' || count(*) || ', highest version: ' || coalesce(max(version), 'none') || ', sum of versions: ' || coalesce(sum(version), 0) FROM client_states"
+  fi
+}
 if [ "$(count_tables "'app_keys', 'usage_records'")" = "2" ]; then
   mv "$partial" "$target"
   # Counts only: never a row.
@@ -47,6 +57,7 @@ if [ "$(count_tables "'app_keys', 'usage_records'")" = "2" ]; then
   if [ "$reports" = "1" ]; then
     sqlite3 "$target" "SELECT 'consumption reports: ' || count(*) FROM consumption_reports"
   fi
+  client_states
 elif [ "$(count_tables "'operator', 'passkeys', 'audit_log'")" = "3" ]; then
   mv "$partial" "$target"
   # Counts only: never a key, a hash or a session. The audit chain is
@@ -58,6 +69,7 @@ elif [ "$(count_tables "'operator', 'passkeys', 'audit_log'")" = "3" ]; then
     sqlite3 "$target" "SELECT 'clients: ' || count(*) FROM clients" \
       "SELECT 'ledger movements: ' || count(*) FROM ledger_movements"
   fi
+  client_states
 else
   fail "the backup is neither a gateway store nor an admin store"
 fi

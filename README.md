@@ -121,6 +121,9 @@ Decisions not taken yet. Questions specific to one decision are in its ADR.
   ([ADR 0005](docs/adr/0005-no-content-kept.md)).
 - **Retention**: how long the gateway keeps usage records
   ([ADR 0007](docs/adr/0007-sqlite-usage-store.md)).
+- **Monthly backups beyond 12 months**, against the operator's accounting
+  duties
+  ([ADR 0038](docs/adr/0038-hourly-backups-kept-by-tiers-with-an-off-host-copy.md)).
 - **The region in the usage records**: the `call` log line holds the
   region a call asked for, its usage record does not
   ([ADR 0037](docs/adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md)).

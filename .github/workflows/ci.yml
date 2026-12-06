@@ -35,6 +35,24 @@ jobs:
       - run: bunx biome ci .
       - run: bun run test
 
+  # The backup and restore scripts on throwaway stores: the tiers, the
+  # off-host copy and the heartbeat with a fake rclone and curl, nothing
+  # leaves the runner.
+  backup-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # No dependency's lifecycle script runs in CI.
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age sqlite3 shellcheck
+      - run: shellcheck deploy/*.sh
+      - run: deploy/test-backup-restore.sh
+
   gitleaks:
     runs-on: ubuntu-latest
     env:
