@@ -668,11 +668,21 @@ Once:
    - **No expiry shorter than the monthly tier.** A lifecycle rule that
      deletes objects after, say, 90 days silently takes the monthly
      backups with it: remove it, or set it beyond 12 months.
-   - **An object lock** is welcome: a compromised host cannot then delete
-     the copies. Set `OFFSITE_LOCK_DAYS` to its retention, in days:
-     `backup.sh` deletes nothing younger there.
+   - **A lock** is welcome: a compromised host cannot then delete the
+     copies. What a delete does under it depends on the provider:
+     - A bucket lock that refuses deletes and overwrites of locked objects
+       (Cloudflare R2's bucket locks do): set `OFFSITE_LOCK_DAYS` to its
+       retention, in days. `backup.sh` then deletes nothing younger there;
+       a delete refused all the same is logged and tried again at the next
+       run.
+     - S3 Object Lock (AWS S3, and the stores that follow it) needs a
+       versioned bucket: a plain delete is accepted but only writes a
+       delete marker, and the locked version stays until its retention
+       ends. `OFFSITE_LOCK_DAYS` may stay 0; the rule below removes the
+       old versions.
    - **On a versioned bucket**, a delete leaves the old version behind: add
-     a rule that expires noncurrent versions after a few days.
+     a rule that expires noncurrent versions after a few days (a locked
+     version goes once its retention ends).
 
    As root, add the bucket as an rclone remote (`rclone config`: a remote
    named `offsite`, type `s3`, your provider, its endpoint and the access
@@ -680,7 +690,9 @@ Once:
    check it: `rclone lsf offsite:<bucket>`.
 5. The heartbeat: a check at a heartbeat service that takes a GET on a
    URL, expected every hour, with a grace of about 30 minutes, alerting
-   you when it is missed. Its URL may be a secret: it is never logged.
+   you when it is missed. Its URL may be a secret: it is never logged
+   (a failed call's error names its host at most), and curl reads it from
+   its standard input, never its command line.
 6. Run it every hour as root, in `/etc/cron.d/metered-backup` (root, mode
    600: the heartbeat URL is in it):
 
@@ -697,9 +709,18 @@ Once:
    17 * * * * root /srv/metered/backup.sh >>/var/log/metered-backup.log 2>&1
    ```
 
-   Run it once by hand with the same variables, then check
-   `/srv/metered/backups`, `rclone lsf offsite:<bucket>/metered` and the
-   heartbeat check. Each run writes `gateway-<time>.sqlite.age` and
+   Run it once by hand with the cron file's variables (each `NAME=value`
+   line exported as it is, never evaluated by a shell):
+
+   ```sh
+   sudo bash -c 'while IFS= read -r line; do
+       case "$line" in [A-Z]*=*) export "$line" ;; esac
+     done </etc/cron.d/metered-backup
+     /srv/metered/backup.sh'
+   ```
+
+   Then check `/srv/metered/backups`, `rclone lsf offsite:<bucket>/metered`
+   and the heartbeat check. Each run writes `gateway-<time>.sqlite.age` and
    `admin-<time>.sqlite.age`.
 
 The settings, from the environment:
@@ -725,9 +746,15 @@ What the log (`/var/log/metered-backup.log`) may say:
   the heartbeat service alerts you. The local backup stays; the copy is not
   retried, the next run copies its own. Check the remote
   (`rclone lsf offsite:<bucket>`) and its credentials.
+- `off-host: the backups there could not be listed; none pruned`: the
+  copies are made, but the run fails and sends no heartbeat, since the copy
+  there would otherwise never be pruned. Check that the access key may list
+  the bucket.
 - `off-host: … not deleted (an object lock?)`: the store refused a delete,
-  most likely a lock longer than `OFFSITE_LOCK_DAYS`; set it to the lock.
-  The run still succeeds, and the delete is tried again at the next one.
+  on a bucket lock that refuses them: most likely a lock longer than
+  `OFFSITE_LOCK_DAYS`; set it to the lock. The run still succeeds, and the
+  delete is tried again at the next one. Under S3 Object Lock this line
+  does not show: the delete writes a delete marker.
 - `another backup is still running`: the previous run took over an hour,
   or hangs; look at it.
 - `the heartbeat call failed`: the backups are made; the heartbeat service
@@ -746,10 +773,20 @@ file and checks it: integrity, the tables of a gateway or an admin store,
 and their counts. It never overwrites a file.
 
 **Test a restore every month**, without touching the running services,
-on the machine that holds the private key or on the host with the key
-typed in. Take the backups from the off-host copy, which a lost disk
-leaves (`rclone copyto offsite:<bucket>/metered/<file> <file>`, with a
-read-only access key where you have the private key):
+on the machine that holds the private key. Take the backups from the
+off-host copy, which a lost disk leaves. Once, on that machine:
+
+1. At the provider, create a second access key for the backups' bucket,
+   read-only (list and read): this machine never needs to write there.
+2. Install rclone and add that key as a remote: `rclone config`, a remote
+   named `offsite-ro`, type `s3`, your provider, its endpoint and the
+   read-only key (rclone keeps it in its config file, readable by you
+   only).
+3. Check it: `rclone lsf offsite-ro:<bucket>/metered`.
+
+Each month, fetch the newest gateway backup and an admin backup a few days
+old (`rclone copyto offsite-ro:<bucket>/metered/<file> <file>`), and
+restore them:
 
 ```sh
 AGE_IDENTITY_FILE=- ./restore.sh gateway-<time>.sqlite.age /tmp/restore-test.sqlite < gateway-backup.key
@@ -760,16 +797,18 @@ last record: compare them with the live gateway (`key-cli list`,
 `usage-cli`). For an admin backup it prints the passkeys, the audit log
 entries and the last one: compare with « Sécurité » and « Journal ».
 
-Both print `client states: <count>, highest version: <version>`. Restore
-an admin backup a few days old and the newest gateway backup, and rehearse
-what putting that admin backup back would need
+Both print `client states: <count>, highest version: <version>, sum of
+versions: <sum>`. With them, rehearse what putting that admin backup back
+would need
 ([Resynchronising the client states](#resynchronising-the-client-states)):
-when the gateway's highest version is above the admin backup's, a client
-changed since: put back, the admin would send it nothing until « Reprendre
-au-dessus de la passerelle », and the invoices, credit notes and
-adjustments recorded since the backup's time would have to be recorded
-again. Check that you can list them from the e-invoicing platform and your
-notes. Then delete the test files.
+when the gateway's highest version or sum of versions is above the admin
+backup's, a client changed since: put back, the admin would send it
+nothing until « Reprendre au-dessus de la passerelle », and the invoices,
+credit notes and adjustments recorded since the backup's time would have
+to be recorded again. Equal numbers do not prove that no client changed:
+versions are per client; after a real restore, the client pages decide.
+Check that you can list those records from the e-invoicing platform and
+your notes. Then delete the test files.
 
 **To put a backup back** under the gateway:
 
@@ -814,7 +853,9 @@ current ones again at its next sync, unless its versions are now more than
    and `apps/gateway/.env.example` for new settings.
 2. Read the new version's digest and verify its signature (first
    deployment, step 1).
-3. Take a backup (`backup.sh`) just before.
+3. Take a backup (`backup.sh`) just before, and copy it outside
+   `BACKUP_DIR`: the next hourly run keeps only the newest backup of each
+   hour, on the host and off it.
 4. In Dokploy, set `METERED_GATEWAY_IMAGE` and `METERED_ADMIN_IMAGE` to
    the new digests and redeploy,
    at a quiet time: the gateway lets calls in flight end before it stops

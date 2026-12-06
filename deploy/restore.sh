@@ -39,12 +39,13 @@ count_tables() {
 reports="$(count_tables "'consumption_reports'")"
 ledger="$(count_tables "'clients', 'ledger_movements'")"
 states="$(count_tables "'client_states'")"
-# The client states and their highest version: how far an admin put back from
-# this backup would be behind the gateway (runbook, "Resynchronising the
-# client states").
+# The client states, their highest version and the sum of their versions,
+# for the monthly restore test: a gateway above an admin backup on either
+# proves a client changed since that backup; equal numbers do not prove none
+# did, versions being per client (runbook, "Restoring a backup").
 client_states() {
   if [ "$states" = "1" ]; then
-    sqlite3 "$target" "SELECT 'client states: ' || count(*) || ', highest version: ' || coalesce(max(version), 'none') FROM client_states"
+    sqlite3 "$target" "SELECT 'client states: ' || count(*) || ', highest version: ' || coalesce(max(version), 'none') || ', sum of versions: ' || coalesce(sum(version), 0) FROM client_states"
   fi
 }
 if [ "$(count_tables "'app_keys', 'usage_records'")" = "2" ]; then

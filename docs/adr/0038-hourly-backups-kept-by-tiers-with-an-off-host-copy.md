@@ -32,19 +32,34 @@ A missed backup went unseen.
   bucket of its own, never shared with a consuming app; the
   copy there is pruned by the same tiers. The files are encrypted: the
   bucket needs no other protection than its credentials. A failed copy
-  fails the run; it is not retried, the next run copies its own backups.
-- **An object lock is respected, not fought.** Off the host, a backup is
-  deleted only once older than `OFFSITE_LOCK_DAYS`, the bucket's lock; a
-  delete the store refuses all the same is logged, never fails the run,
-  and is tried again at the next run. A bucket expiry rule shorter than the
-  monthly tier silently defeats it: such a rule is removed or set beyond
-  12 months.
+  fails the run; it is not retried, the next run copies its own backups. A
+  failed listing of the copy there fails the run too: it would otherwise
+  never be pruned, unnoticed.
+- **A lock is respected, not fought**, and what a delete does under it
+  depends on the provider:
+  - A bucket lock that refuses deletes and overwrites of locked objects
+    (Cloudflare R2's bucket locks do): a backup is deleted there only once
+    older than `OFFSITE_LOCK_DAYS`, the lock's retention; a delete the
+    store refuses all the same is logged, never fails the run, and is tried
+    again at the next run.
+  - S3 Object Lock (AWS S3, and the stores that follow it) needs a
+    versioned bucket: a plain delete, as rclone sends, is accepted but only
+    writes a delete marker; the locked version stays until its retention
+    ends, then a rule expiring noncurrent versions removes it.
+    `OFFSITE_LOCK_DAYS` may stay 0.
+
+  A bucket expiry rule shorter than the monthly tier silently defeats the
+  tiers: such a rule is removed or set beyond 12 months.
 - **A heartbeat** (`HEARTBEAT_URL`, a GET) after every backup is made and
   copied off the host, so a missed run is seen by the heartbeat service.
-  Its URL is never logged.
-- **A restore tested every month** (runbook), which also reads the client
-  state versions of the admin's backup, so the resynchronisation an admin
-  restore needs (ADR 0031) is known before it is needed.
+  Its URL is never logged, and reaches curl on its standard input, not on
+  its command line, which any user of the host can read.
+- **A restore tested every month** (runbook), from the off-host copy, which
+  also reads the client state versions of the admin's backup (their count,
+  highest and sum), so the resynchronisation an admin restore needs
+  (ADR 0031) is known before it is needed. Versions are per client: a
+  gateway above the backup proves a change since; equal numbers do not
+  prove none.
 
 ## Considered options
 
@@ -55,9 +70,9 @@ A missed backup went unseen.
 - **Retention left to the bucket** (a lifecycle rule) off the host. One rule
   cannot keep the newest of each hour, day and month; the tiers would hold
   on the host only.
-- **Deleting under the lock and logging every refusal.** Every hour would
-  log refusals for every backup past its tier and still locked: noise that
-  hides a real failure.
+- **Deleting under a lock that refuses deletes, and logging every
+  refusal.** Every hour would log refusals for every backup past its tier
+  and still locked: noise that hides a real failure.
 
 ## Open questions
 

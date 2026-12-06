@@ -17,15 +17,23 @@ contracts: read the upgrade notes of each version
   `deploy/backup-tiers.sh`, next to `deploy/backup.sh`. When
   `OFFSITE_RCLONE_DEST` is set, each backup is copied off the host with
   rclone to an S3-compatible bucket, pruned there by the same tiers but
-  never younger than `OFFSITE_LOCK_DAYS` (an object lock); when
+  never younger than `OFFSITE_LOCK_DAYS` (a bucket lock that refuses
+  deletes); a failed copy or listing there fails the run. When
   `HEARTBEAT_URL` is set, it is called once every backup is made and
-  copied. Two runs never overlap. `restore.sh` prints the client states
-  and their highest version, for the monthly restore test
+  copied, its URL on curl's standard input. Two runs never overlap.
+  `restore.sh` prints the client states, their highest version and their
+  sum, for the monthly restore test
   ([ADR 0038](docs/adr/0038-hourly-backups-kept-by-tiers-with-an-off-host-copy.md)).
   Upgrading: copy `backup-tiers.sh` next to `backup.sh` (without it a
   backup fails), make the cron hourly and add the off-host and heartbeat
   settings (runbook, "Backups"). Without `BACKUP_KEEP`, the tiers replace
-  the newest 14; `BACKUP_KEEP` keeps the rule before.
+  the newest 14; `BACKUP_KEEP` keeps the rule before. Before an upgrade,
+  copy the backup taken just before outside `BACKUP_DIR`.
+
+### CI
+
+- A job runs `deploy/test-backup-restore.sh` (the tiers included) and
+  shellcheck on the deploy scripts, on every pull request.
 
 ## [0.4.0] - 2026-12-05
 

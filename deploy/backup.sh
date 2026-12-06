@@ -26,9 +26,9 @@
 #   OFFSITE_RCLONE_DEST  optional: an rclone destination
 #                        (<remote>:<bucket>/<path>) each new backup is
 #                        copied to, pruned there by the same tiers
-#   OFFSITE_LOCK_DAYS    the object lock of that destination, in days
-#                        (default 0): a backup younger than that is never
-#                        deleted there
+#   OFFSITE_LOCK_DAYS    the retention of that destination's lock, in days,
+#                        where the lock refuses deletes (default 0): a
+#                        backup younger than that is never deleted there
 #   HEARTBEAT_URL        optional: called (GET) once every backup is made
 #                        and copied off the host
 #
@@ -201,19 +201,22 @@ if [ -n "$offsite" ]; then
   since=$((now - lock_days * 86400))
   locked_after="$(date -u -d "@$since" +%Y%m%dT%H%M%SZ 2>/dev/null ||
     date -u -r "$since" +%Y%m%dT%H%M%SZ)"
-  if listing="$(rclone lsf --files-only "$offsite")"; then
-    prune_offsite "$listing" gateway
-    if [ -n "${ADMIN_DB:-}" ]; then
-      prune_offsite "$listing" admin
-    fi
-  else
-    warn "off-host: the backups there could not be listed; none pruned"
+  # A listing that fails would leave the copy there never pruned: the run
+  # fails, so the missing heartbeat tells.
+  listing="$(rclone lsf --files-only "$offsite")" ||
+    fail "off-host: the backups there could not be listed; none pruned"
+  prune_offsite "$listing" gateway
+  if [ -n "${ADMIN_DB:-}" ]; then
+    prune_offsite "$listing" admin
   fi
 fi
 
 # Every backup made and copied off the host, if asked: the heartbeat. Its
-# URL may hold a secret: never printed.
+# URL may hold a secret: never printed, and given to curl on its standard
+# input, not its command line, which any user of the host can read.
 if [ -n "${HEARTBEAT_URL:-}" ]; then
-  curl -fsS -m 10 --retry 3 -o /dev/null "$HEARTBEAT_URL" ||
+  url="${HEARTBEAT_URL//\\/\\\\}"
+  url="${url//\"/\\\"}"
+  printf 'url = "%s"\n' "$url" | curl -fsS -m 10 --retry 3 -o /dev/null -K - ||
     warn "the heartbeat call failed (the backups are made)"
 fi

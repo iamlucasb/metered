@@ -179,7 +179,7 @@ AGE_IDENTITY_FILE=- "$here/restore.sh" "$newest" "$tmp/restored.sqlite" \
   <"$tmp/identity.txt" >"$tmp/restore.out"
 grep -qx "app keys: 2" "$tmp/restore.out" || fail "restored app keys"
 grep -qx "usage records: 50" "$tmp/restore.out" || fail "restored usage records"
-grep -qx "client states: 1, highest version: 3" "$tmp/restore.out" ||
+grep -qx "client states: 1, highest version: 3, sum of versions: 3" "$tmp/restore.out" ||
   fail "restored gateway client states"
 
 if AGE_IDENTITY_FILE=- "$here/restore.sh" "$newest" "$tmp/restored.sqlite" \
@@ -193,13 +193,13 @@ AGE_IDENTITY_FILE=- "$here/restore.sh" "$newest_admin" "$tmp/restored-admin.sqli
 grep -qx "passkeys: 0" "$tmp/restore-admin.out" || fail "restored passkeys"
 grep -qx "audit log entries: 20" "$tmp/restore-admin.out" ||
   fail "restored audit log entries"
-grep -qx "client states: 1, highest version: 4" "$tmp/restore-admin.out" ||
+grep -qx "client states: 1, highest version: 4, sum of versions: 4" "$tmp/restore-admin.out" ||
   fail "restored admin client states"
 
 # The tiers, an off-host copy and a heartbeat. A fake rclone keeps the
 # off-host copy in a local directory, and refuses to delete the names listed
-# in its .locked file, as under an object lock; a fake curl records the
-# heartbeats.
+# in its .locked file, as under a bucket lock that refuses deletes; a fake
+# curl records its arguments and the URL of its config on standard input.
 mkdir "$tmp/bin" "$tmp/remote"
 cat >"$tmp/bin/rclone" <<'EOF'
 #!/usr/bin/env bash
@@ -212,6 +212,7 @@ case "$1" in
     cp "$2" "$(local_path "$3")"
     ;;
   lsf)
+    [ -z "${FAKE_RCLONE_LIST_FAILS:-}" ] || exit 1
     [ "$2" = "--files-only" ] || exit 2
     dir="$(local_path "$3")"
     if [ -d "$dir" ]; then
@@ -230,8 +231,9 @@ esac
 EOF
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-for url in "$@"; do :; done
-echo "$url" >>"$FAKE_HEARTBEATS"
+echo "$*" >>"$FAKE_CURL_ARGS"
+[ -z "${FAKE_CURL_FAILS:-}" ] || exit 22
+sed -n 's/^url = "\(.*\)"$/\1/p' >>"$FAKE_HEARTBEATS"
 EOF
 chmod +x "$tmp/bin/rclone" "$tmp/bin/curl"
 remote="$tmp/remote/example-bucket/metered"
@@ -247,7 +249,7 @@ done
 rm "$tmp/backups/admin-20000101T000000Z.sqlite.age"
 unset BACKUP_KEEP
 export PATH="$tmp/bin:$PATH" FAKE_REMOTE="$tmp/remote" \
-  FAKE_HEARTBEATS="$tmp/heartbeats.txt" \
+  FAKE_HEARTBEATS="$tmp/heartbeats.txt" FAKE_CURL_ARGS="$tmp/curl-args.txt" \
   OFFSITE_RCLONE_DEST="offsite:example-bucket/metered/" \
   HEARTBEAT_URL="https://heartbeat.example.test/ping/example"
 : >"$tmp/heartbeats.txt"
@@ -283,6 +285,9 @@ done
 [ "$(heartbeats)" = "1" ] || fail "no heartbeat after a backup and its copy"
 grep -qx "https://heartbeat.example.test/ping/example" "$tmp/heartbeats.txt" ||
   fail "the heartbeat went elsewhere"
+if grep -q "heartbeat.example.test" "$tmp/curl-args.txt"; then
+  fail "the heartbeat URL on curl's command line"
+fi
 
 # Past the lock, the off-host copy is pruned by the same tiers; a delete the
 # store refuses is logged, and the backup still succeeds.
@@ -302,11 +307,54 @@ if grep -q "heartbeat.example.test" "$tmp/run.out"; then
   fail "the heartbeat URL logged"
 fi
 
+# A lock that holds some backups past their tier: the older backup of an
+# hour 10 days ago goes, the older one of an hour 2 days ago stays.
+hour_days_ago() {
+  local since=$(($(date -u +%s) - $1 * 86400))
+  date -u -d "@$since" +%Y%m%dT%H 2>/dev/null || date -u -r "$since" +%Y%m%dT%H
+}
+old_hour="$(hour_days_ago 10)"
+recent_hour="$(hour_days_ago 2)"
+for hour in "$old_hour" "$recent_hour"; do
+  : >"$remote/gateway-${hour}0000Z.sqlite.age"
+  : >"$remote/gateway-${hour}0100Z.sqlite.age"
+done
+sleep 1
+OFFSITE_LOCK_DAYS=5 "$here/backup.sh" >"$tmp/run.out" 2>&1 ||
+  fail "a backup with a 5-day lock: $(cat "$tmp/run.out")"
+[ ! -e "$remote/gateway-${old_hour}0000Z.sqlite.age" ] ||
+  fail "off-host: a backup past its tier and its lock kept"
+[ -e "$remote/gateway-${recent_hour}0000Z.sqlite.age" ] ||
+  fail "off-host: a backup under its lock deleted"
+for hour in "$old_hour" "$recent_hour"; do
+  [ -e "$remote/gateway-${hour}0100Z.sqlite.age" ] ||
+    fail "off-host: the newest backup of an hour deleted"
+done
+[ "$(heartbeats)" = "3" ] || fail "no heartbeat after a backup under a lock"
+
+# A failed heartbeat is logged, without its URL; the backups are made.
+FAKE_CURL_FAILS=1 "$here/backup.sh" >"$tmp/run.out" 2>&1 ||
+  fail "a failed heartbeat failed the backup: $(cat "$tmp/run.out")"
+grep -q "the heartbeat call failed" "$tmp/run.out" ||
+  fail "a failed heartbeat not logged"
+if grep -q "heartbeat.example.test" "$tmp/run.out"; then
+  fail "the heartbeat URL logged"
+fi
+
+# A failed off-host listing fails the backup, so the copy there is never
+# left unpruned unnoticed, and no heartbeat goes.
+if FAKE_RCLONE_LIST_FAILS=1 "$here/backup.sh" >"$tmp/run.out" 2>&1; then
+  fail "a failed off-host listing accepted"
+fi
+grep -q "could not be listed; none pruned" "$tmp/run.out" ||
+  fail "a failed off-host listing not logged"
+[ "$(heartbeats)" = "3" ] || fail "a heartbeat after a failed off-host listing"
+
 # A failed off-host copy fails the backup, and no heartbeat goes.
 if FAKE_RCLONE_COPY_FAILS=1 "$here/backup.sh" >/dev/null 2>&1; then
   fail "a failed off-host copy accepted"
 fi
-[ "$(heartbeats)" = "2" ] || fail "a heartbeat after a failed off-host copy"
+[ "$(heartbeats)" = "3" ] || fail "a heartbeat after a failed off-host copy"
 
 # Two runs never overlap: while one holds the lock, the next one stops.
 if command -v flock >/dev/null; then
@@ -320,7 +368,7 @@ else
   fi
   rmdir "$tmp/backups/.backup-lock.d"
 fi
-[ "$(heartbeats)" = "2" ] || fail "a heartbeat from a run that did not back up"
+[ "$(heartbeats)" = "3" ] || fail "a heartbeat from a run that did not back up"
 "$here/backup.sh" >/dev/null 2>&1 || fail "the lock outlived its run"
 
 echo "ok: tiers, backup, rotation, off-host copy, heartbeat and restore, gateway and admin"
