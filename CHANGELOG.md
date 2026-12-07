@@ -65,6 +65,8 @@ see the Admin entry.
   longer goes back up but by failed calls. GLOSSARY: « Debit », « Ledger
   sync » and the terms they touch. ADR 0039 amends ADR 0004, 0018, 0019,
   0020 and 0032.
+- The runbook's client settings: how to set a tariff so one credit is worth
+  a reference copy.
 
 ### Deploy
 
@@ -91,11 +93,6 @@ see the Admin entry.
 
 - A job runs `deploy/test-backup-restore.sh` (the tiers included) and
   shellcheck on the deploy scripts, on every pull request.
-
-### Docs
-
-- The runbook's client settings: how to set a tariff so one credit is worth
-  a reference copy.
 
 ## [0.4.0] - 2026-12-05
 
