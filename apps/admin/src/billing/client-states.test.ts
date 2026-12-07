@@ -117,6 +117,42 @@ describe("client states", () => {
     expect(states.status(1)).toEqual({ kind: "confirmed", version: 1 });
   });
 
+  it("names the last usage record the balance debited once calls are debited, a new version each time it moves, even for failed calls only", async () => {
+    ledger.startDebitingCalls(40);
+    await states.sync();
+    expect(gateway.clientStates).toEqual([
+      expected(1, { debitedThroughUsageId: 40 }),
+    ]);
+    // A sync that read only failed calls of the client: nothing debited,
+    // but the gateway must stop counting them.
+    ledger.recordEndedCalls({
+      after: 40,
+      throughUsageId: 50,
+      copies: [
+        {
+          app: "sample-app-prod",
+          copyRef: "internal",
+          completedCalls: 0,
+          costMicroUsd: 0,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 2,
+          lastEndedAt: "2030-01-15T11:59:00.000Z",
+        },
+      ],
+    });
+    expect(await states.sync()).toEqual({ sent: 1, confirmed: 1, refused: 0 });
+    expect(gateway.clientStates).toEqual([
+      expected(2, { debitedThroughUsageId: 50 }),
+    ]);
+    // Another client's calls: nothing to send.
+    ledger.recordEndedCalls({
+      after: 50,
+      throughUsageId: 60,
+      copies: [],
+    });
+    expect(await states.sync()).toEqual({ sent: 0, confirmed: 0, refused: 0 });
+  });
+
   it("lists the states the gateway confirmed, never one still pending", async () => {
     expect(states.confirmed()).toEqual([]);
     await states.sync();

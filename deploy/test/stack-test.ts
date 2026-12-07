@@ -1576,7 +1576,7 @@ async function providerBehaviourChecks(appKey: string) {
 }
 
 async function reportsAndDebits(j: Omit<Journey, "copies">) {
-  step("Consuming app: attempts, report, one debit for the last attempt");
+  step("Consuming app: attempts, report, every completed call debited");
   const { appKey, appSigner } = j;
   const copyRef = newRef("copy");
   const attempts: [string, string] = [newRef("try"), newRef("try")];
@@ -1686,10 +1686,12 @@ async function reportsAndDebits(j: Omit<Journey, "copies">) {
       s.lines?.find((l) => l.copyRef === copyRef)?.debitedHundredths != null,
   );
   const line = statement.lines?.find((l) => l.copyRef === copyRef);
-  // 361 500 µUSD × 0.9 EUR/USD × 2.5 / 0.50 EUR = 1.62675 credits.
+  // Both attempts' calls (ADR 0039): 720 000 µUSD × 0.9 EUR/USD × 2.5 /
+  // 0.50 EUR = 3.24 credits, rounded at each sync that read some of them.
   check(
-    "the admin debits the copy once, at its last attempt's cost",
-    line?.debitedHundredths === 163 || line?.debitedHundredths === 162,
+    "the admin debits the copy's completed calls, whichever attempt",
+    (line?.debitedHundredths ?? 0) >= 323 &&
+      (line?.debitedHundredths ?? 0) <= 325,
     line,
   );
   const exported = await j.admin.get(
@@ -1699,9 +1701,9 @@ async function reportsAndDebits(j: Omit<Journey, "copies">) {
   const row = exported.text.split("\r\n").find((l) => l.includes(copyRef));
   const cells = row?.split(";") ?? [];
   check(
-    "the client's statement: 3 calls, 0,361500 USD, at the rate and price in force",
-    cells[4] === "3" &&
-      cells[6] === "0,361500" &&
+    "the client's statement: the copy on one line, 5 calls, 0,720000 USD, at the rate and price in force",
+    cells[4] === "5" &&
+      cells[6] === "0,720000" &&
       cells[7] === "0,900000" &&
       cells[9] === "2,500" &&
       cells[10] === "0,500000",
@@ -1728,7 +1730,7 @@ async function balanceOf(j: Omit<Journey, "copies">) {
 }
 
 /**
- * The live balance once every report is debited and the client state that
+ * The live balance once every call is debited and the client state that
  * holds the debits reached the gateway: the same twice, a tick apart.
  */
 async function settledBalance(j: Omit<Journey, "copies">) {
@@ -1825,27 +1827,33 @@ async function corrections(
 ) {
   step("Corrections: refund, credit note, reminders");
   const { copyRef } = copy;
-  // Every report debited and its client state sent back to the gateway;
+  // Every call debited and its client state sent back to the gateway;
   // no call since, so the live balance is the ledger's.
   const before = (await settledBalance(j)).balanceHundredths ?? 0;
   const expected = before + copy.debitedHundredths - 2_000;
-  const movement = await j.admin.browser.evaluate<string | null>(`(async () => {
+  // The copy's debits, one per sync that read its calls: each given back.
+  const movements = await j.admin.browser.evaluate<string[]>(`(async () => {
     const html = await (await fetch("/clients/${j.clientId}/ledger")).text();
     const doc = new DOMParser().parseFromString(html, "text/html");
-    const row = [...doc.querySelectorAll("tbody tr")].find((tr) => tr.textContent.includes(${JSON.stringify(copyRef)}) && tr.querySelector('[name="movementId"]'));
-    return row?.querySelector('[name="movementId"]').value ?? null;
+    return [...doc.querySelectorAll("tbody tr")].filter((tr) => tr.textContent.includes(${JSON.stringify(copyRef)}) && tr.querySelector('[name="movementId"]')).map((tr) => tr.querySelector('[name="movementId"]').value);
   })()`);
-  const refund = await j.admin.post(`/clients/${j.clientId}/refunds`, {
-    movementId: must(movement, "the copy's debit in the ledger"),
-    note: "Copie refaite à la demande (fictif).",
-  });
+  const movement = must(movements[0], "the copy's debit in the ledger");
+  const refunds = [];
+  for (const movementId of movements) {
+    refunds.push(
+      await j.admin.post(`/clients/${j.clientId}/refunds`, {
+        movementId,
+        note: "Copie refaite à la demande (fictif).",
+      }),
+    );
+  }
   check(
-    "refund of the copy's debit",
-    refund.path.includes("ok=refunded"),
-    refund.path,
+    "refund of the copy's debits",
+    refunds.every((refund) => refund.path.includes("ok=refunded")),
+    refunds.map((refund) => refund.path),
   );
   const again = await j.admin.post(`/clients/${j.clientId}/refunds`, {
-    movementId: movement ?? "",
+    movementId: movement,
     note: "Deux fois.",
   });
   check(
@@ -1975,7 +1983,7 @@ async function corrections(
 /**
  * The balance alerts follow the live balance (ADR 0033): calls the app
  * never reports, as those of a copy the gateway stopped mid-way, take it
- * under the blocking threshold, and the mail goes though nothing is debited.
+ * under the blocking threshold, and the mail goes before any debit.
  */
 async function liveBalanceAlerts(j: Omit<Journey, "copies">) {
   step("Balance alerts on the live balance: threshold reached, restored");
@@ -2030,7 +2038,7 @@ async function liveBalanceAlerts(j: Omit<Journey, "copies">) {
     [spent?.status, refused?.status],
   );
   check(
-    "the client gets the threshold-reached mail, nothing debited",
+    "the client gets the threshold-reached mail, before any debit",
     (await mailTo("billing@client.example", "Seuil de crédits atteint")) !==
       null,
   );
@@ -2387,14 +2395,14 @@ async function restarts(j: Omit<Journey, "copies">) {
     await waitHealthy(CONTAINERS.gateway),
   );
   check("app keys kept", keyCli(["list"]).stdout === keys);
-  // Kept, less the call in flight that ended: its cost in credits, the
-  // live balance rounded up.
+  // Kept, less the call in flight that ended: its cost in credits, as its
+  // debit rounds it, debited meanwhile or not (ADR 0039).
   const kept = await balanceOf(j);
   const spent =
     (balance.balanceHundredths ?? 0) - (kept.balanceHundredths ?? 0);
   check(
     "the balance the app reads is kept, less the call in flight",
-    kept.version === balance.version &&
+    (kept.version ?? 0) >= (balance.version ?? 0) &&
       spent >= Math.floor(creditsOfCost(EXAMPLE_COSTS.ocr)) &&
       spent <= Math.ceil(creditsOfCost(EXAMPLE_COSTS.ocr)),
     { balance, kept },

@@ -15,6 +15,8 @@ import {
   clientStatesSchema,
   consumptionReportPageSchema,
   copyUsageListSchema,
+  type EndedCallsPage,
+  endedCallsPageSchema,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthUsageSchema,
@@ -62,7 +64,12 @@ export type GatewayClient = {
   activatePriceList(list: PriceList): Promise<"activated" | "conflict">;
   /** The consumption reports after the id `after`, oldest first. */
   consumptionReports(after: number): Promise<ConsumptionReportPage>;
-  /** `refused`: debits the gateway already held with another amount. */
+  /**
+   * The calls ended after the usage record `after`, per app and copy ref
+   * (ADR 0039); null: none, and the gateway's last record, to start from.
+   */
+  endedCalls(after: number | null): Promise<EndedCallsPage>;
+  /** `refused`: debits the gateway did not take; none since ADR 0039. */
   recordConsumptionDebits(debits: ConsumptionDebits["debits"]): Promise<{
     readonly recorded: number;
     readonly refused: number;
@@ -280,6 +287,17 @@ export function createGatewayClient(options: {
           `${INTERNAL_API_PATHS.consumptionReports}${query({ after: String(after) })}`,
         ),
         consumptionReportPageSchema,
+      );
+    },
+    async endedCalls(after) {
+      return read(
+        await call(
+          "GET",
+          `${INTERNAL_API_PATHS.endedCalls}${query({
+            after: after === null ? undefined : String(after),
+          })}`,
+        ),
+        endedCallsPageSchema,
       );
     },
     async recordConsumptionDebits(debits) {

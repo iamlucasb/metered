@@ -27,19 +27,22 @@ function roundSigned(numerator: bigint, denominator: bigint): bigint {
 }
 
 /**
- * The debit of a copy, in hundredths of a credit: its real cost in dollars
- * × the rate × the multiple ÷ the credit price, rounded once to the nearest
- * hundredth, half up. No minimum: a copy can cost 0.
+ * The debit of a copy's calls, in hundredths of a credit: their real cost
+ * in dollars × the rate × the multiple ÷ the credit price, rounded once to
+ * the nearest hundredth, half up. No minimum: a copy can cost 0. Priced at
+ * the client rate (six decimals of a hundredth a dollar), the one the
+ * gateway counts the live balance with, so that both round alike and the
+ * state that holds the debit leaves the live balance where it was
+ * (ADR 0039).
  */
 export function debitOf(costMicroUsd: number, pricing: DebitPricing): number {
-  // cost (µ$ / 10⁶) × rate (µ€ / 10⁶) × multiple (/ 10³) ÷ price (µ€ / 10⁶)
-  // × 100 hundredths = cost × rate × multiple / (10⁷ × price).
-  const numerator =
-    BigInt(costMicroUsd) *
-    BigInt(pricing.microEurPerUsd) *
-    BigInt(pricing.costMultipleThousandths);
-  const denominator = 10_000_000n * BigInt(pricing.creditPriceMicroEur);
-  return Number(roundHalfUp(numerator, denominator));
+  // cost (µ$) × rate (hundredths / 10⁶ $) ÷ 10¹² µ$ per 10⁶ $.
+  return Number(
+    roundHalfUp(
+      BigInt(costMicroUsd) * BigInt(clientRateOf(pricing)),
+      1_000_000_000_000n,
+    ),
+  );
 }
 
 /**

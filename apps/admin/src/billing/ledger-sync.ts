@@ -6,10 +6,16 @@ import type { Reminders } from "./reminders";
 export type SyncOutcome = {
   /** New consumption reports read from the gateway. */
   readonly pulled: number;
+  /**
+   * Copies whose calls ended since the last sync, read from the gateway,
+   * `internal` calls one per app (ADR 0039).
+   */
+  readonly pulledCopies: number;
+  /** Debits written: of the copies' calls, or of reports held before. */
   readonly debited: number;
   /** Debits sent to the gateway, new or changed by a refund. */
   readonly pushedDebits: number;
-  /** Debits the gateway refused: it holds another amount for the report. */
+  /** Debits the gateway did not take; none since ADR 0039. */
   readonly refusedDebits: number;
   /**
    * New reports that disagree with the ledger's under their id or copy (a
@@ -25,14 +31,17 @@ export type SyncOutcome = {
 };
 
 /**
- * The link between the gateway's consumption reports and the admin's ledger
- * (ADR 0019): the admin pulls the new reports through the gateway's internal
- * API, debits them, then sends back each debit and every app's balance, which
- * the gateway serves to the apps, and the clients' states (ADR 0031); the
- * live balances the gateway then counts on the states it confirmed raise
- * the balance alerts (ADR 0033). The
- * gateway never calls the admin. A run asked for during another one runs
- * once after it.
+ * The link between the gateway's calls and the admin's ledger (ADR 0039):
+ * the admin pulls, through the gateway's internal API, the new consumption
+ * reports (ADR 0019), then the calls ended since the last sync, and debits
+ * each copy's completed calls, `internal` ones one debit per app; it sends
+ * back each reported copy's debits and every app's balance, which the
+ * gateway serves to the apps, and the clients' states (ADR 0031), which
+ * hold those debits and name the last call read, so the live balance does
+ * not bounce back up; the live balances the gateway then counts on the
+ * states it confirmed raise the balance alerts (ADR 0033). The gateway
+ * never calls the admin. A run asked for during another one runs once
+ * after it.
  */
 export type LedgerSync = {
   run(): Promise<SyncOutcome>;
@@ -42,6 +51,7 @@ export function createLedgerSync(dependencies: {
   readonly gateway: Pick<
     GatewayClient,
     | "consumptionReports"
+    | "endedCalls"
     | "recordConsumptionDebits"
     | "replaceCreditBalances"
     | "clientLiveBalances"
@@ -51,6 +61,10 @@ export function createLedgerSync(dependencies: {
     | "reportCursor"
     | "recordReports"
     | "debitPendingReports"
+    | "callCursor"
+    | "startDebitingCalls"
+    | "recordEndedCalls"
+    | "debitPendingCalls"
     | "unpushedDebits"
     | "markDebitsPushed"
     | "appBalances"
@@ -79,7 +93,31 @@ export function createLedgerSync(dependencies: {
       after = page.reports.at(-1)?.id ?? after;
       if (!page.more || page.reports.length === 0) break;
     }
-    const { debited } = ledger.debitPendingReports();
+    // The reports first: a report's calls ended before it, so the calls
+    // read next hold them all.
+    let pulledCopies = 0;
+    let cursor = ledger.callCursor();
+    if (cursor === null) {
+      // The first sync of ADR 0039: calls are debited from the gateway's
+      // next record on; the reports held now, by report, once.
+      ledger.startDebitingCalls(
+        (await gateway.endedCalls(null)).throughUsageId,
+      );
+    } else {
+      for (;;) {
+        const page = await gateway.endedCalls(cursor);
+        pulledCopies += ledger.recordEndedCalls({
+          after: cursor,
+          throughUsageId: page.throughUsageId,
+          copies: page.copies,
+        }).recorded;
+        const next = ledger.callCursor();
+        if (!page.more || next === null || next === cursor) break;
+        cursor = next;
+      }
+    }
+    const debited =
+      ledger.debitPendingReports().debited + ledger.debitPendingCalls().debited;
     const debits = ledger.unpushedDebits();
     let refusedDebits = 0;
     for (let start = 0; start < debits.length; start += debitBatchSize) {
@@ -106,6 +144,7 @@ export function createLedgerSync(dependencies: {
       }));
     return {
       pulled,
+      pulledCopies,
       debited,
       pushedDebits: debits.length,
       refusedDebits,

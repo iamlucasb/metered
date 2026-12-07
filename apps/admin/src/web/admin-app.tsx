@@ -533,7 +533,7 @@ export function createAdminApp(
           priceList={priceList}
           trend={trend}
           unpaid={ledger.unpaidInvoices()}
-          waiting={ledger.waitingReports()}
+          waiting={ledger.waitingDebits()}
           reportConflicts={ledger.reportConflicts().length}
           keys={keys}
           attachedApps={

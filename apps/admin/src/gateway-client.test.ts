@@ -132,6 +132,46 @@ describe("gateway client: consumption and signing keys", () => {
     });
   });
 
+  it("reads the calls ended after a usage record per copy, or where to start", async () => {
+    gateway.calls.push(
+      {
+        id: 7,
+        app: "sample-app-prod",
+        copyRef: "internal",
+        costMicroUsd: 1_000,
+        endedAt: "2030-01-15T10:00:00.000Z",
+      },
+      {
+        id: 9,
+        app: "sample-app-prod",
+        copyRef: "internal",
+        costMicroUsd: null,
+        failed: true,
+        endedAt: "2030-01-15T10:01:00.000Z",
+      },
+    );
+    expect(await client.endedCalls(null)).toEqual({
+      throughUsageId: 9,
+      copies: [],
+      more: false,
+    });
+    expect(await client.endedCalls(7)).toEqual({
+      throughUsageId: 9,
+      copies: [
+        {
+          app: "sample-app-prod",
+          copyRef: "internal",
+          completedCalls: 0,
+          costMicroUsd: 0,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 1,
+          lastEndedAt: "2030-01-15T10:01:00.000Z",
+        },
+      ],
+      more: false,
+    });
+  });
+
   it("sends debits and balances", async () => {
     expect(
       await client.recordConsumptionDebits([

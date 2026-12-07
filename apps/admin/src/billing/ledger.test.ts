@@ -1,8 +1,12 @@
 import type { Database } from "bun:sqlite";
-import type { ConsumptionReportRecord } from "@iamlucasb/metered-protocol";
+import type {
+  ConsumptionReportRecord,
+  CopyCalls,
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { openAdminDatabase } from "../admin-database";
+import { migrate, openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";
+import { BILLING_MIGRATIONS } from "./billing-schema";
 import { type Clients, createClients } from "./clients";
 import { BALANCE_SQL, createLedger, type Ledger } from "./ledger";
 
@@ -66,6 +70,31 @@ function report(
     callsWithUnknownCost: 0,
     ...fields,
   };
+}
+
+const COPY_A = "copy-ref-0000000000000a";
+const COPY_B = "copy-ref-0000000000000b";
+
+function copyCalls(fields: Partial<CopyCalls> = {}): CopyCalls {
+  return {
+    app: "sample-app-prod",
+    copyRef: COPY_A,
+    completedCalls: 2,
+    costMicroUsd: 1_250_000,
+    completedCallsWithUnknownCost: 0,
+    failedCalls: 0,
+    lastEndedAt: iso(now),
+    ...fields,
+  };
+}
+
+/** A sync's read of the calls ended through `through`, after the last one. */
+function pull(through: number, copies: CopyCalls[]) {
+  return ledger.recordEndedCalls({
+    after: ledger.callCursor() ?? 0,
+    throughUsageId: through,
+    copies,
+  });
 }
 
 function grant(credits: number, number = "INV-2030-0001") {
@@ -415,12 +444,12 @@ describe("debits of consumption reports", () => {
       report({ reportedAt: iso(START - DAY) }),
     ]);
     expect(ledger.debitPendingReports()).toEqual({ debited: 0 });
-    expect(ledger.waitingReports()).toEqual([
-      { app: "other-app", clientId: null, reports: 1, reason: "no_client" },
+    expect(ledger.waitingDebits()).toEqual([
+      { app: "other-app", clientId: null, copies: 1, reason: "no_client" },
       {
         app: "sample-app-prod",
         clientId: 1,
-        reports: 1,
+        copies: 1,
         reason: "no_pricing",
       },
     ]);
@@ -435,11 +464,11 @@ describe("debits of consumption reports", () => {
       report(),
     ]);
     expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
-    expect(ledger.waitingReports()).toEqual([
+    expect(ledger.waitingDebits()).toEqual([
       {
         app: "sample-app-prod",
         clientId: 1,
-        reports: 2,
+        copies: 2,
         reason: "unknown_cost",
       },
     ]);
@@ -447,10 +476,10 @@ describe("debits of consumption reports", () => {
     expect(auditLog.entries()[0]).toMatchObject({
       actor: "operator",
       action: "ledger.known_cost_accepted",
-      details: { clientId: 1, reports: 2 },
+      details: { clientId: 1, copies: 2 },
     });
     expect(ledger.debitPendingReports()).toEqual({ debited: 2 });
-    expect(ledger.waitingReports()).toEqual([]);
+    expect(ledger.waitingDebits()).toEqual([]);
     expect(ledger.balance(1)).toBe(-1_000);
     expect(ledger.acceptKnownCost(1)).toBe(0);
   });
@@ -548,13 +577,303 @@ describe("debits of consumption reports", () => {
   });
 });
 
+describe("debits of the calls (ADR 0039)", () => {
+  it("starts at the gateway's last usage record: its earlier calls never debited, the reports held then debited once by report, the later ones never", () => {
+    grant(100);
+    ledger.recordReports([report()]);
+    expect(ledger.callCursor()).toBeNull();
+    ledger.startDebitingCalls(100);
+    expect(ledger.callCursor()).toBe(100);
+    expect(auditLog.entries()[0]).toMatchObject({
+      actor: "system",
+      action: "ledger.calls_debited_from",
+      details: { throughUsageId: 100, lastReportId: 1 },
+    });
+    // Once only.
+    ledger.startDebitingCalls(200);
+    expect(ledger.callCursor()).toBe(100);
+    ledger.recordReports([report()]);
+    expect(ledger.debitPendingReports()).toEqual({ debited: 1 });
+    expect(ledger.debitPendingReports()).toEqual({ debited: 0 });
+    expect(ledger.waitingDebits()).toEqual([]);
+    expect(ledger.balance(1)).toBe(10_000 - 500);
+  });
+
+  it("debits each copy's calls ended since the last sync once, whatever the attempt, and an app's internal calls as one debit, each rounded once", () => {
+    grant(100);
+    ledger.startDebitingCalls(100);
+    // 1.25 USD × 0.80 × 2.5 ÷ 0.50 = 5 credits; 0.0251 USD: 0.1004 → 0.10.
+    expect(
+      pull(200, [
+        copyCalls(),
+        copyCalls({ copyRef: "internal", costMicroUsd: 25_100 }),
+      ]),
+    ).toEqual({ recorded: 2 });
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 2 });
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 0 });
+    expect(ledger.balance(1)).toBe(10_000 - 500 - 10);
+    expect(auditLog.entries()[0]).toMatchObject({
+      actor: "system",
+      action: "ledger.debited",
+      details: {
+        clientId: 1,
+        app: "sample-app-prod",
+        copyRef: "internal",
+        throughUsageId: 200,
+        hundredths: -10,
+      },
+    });
+    // The same read again, or one that does not follow the last: nothing.
+    expect(
+      ledger.recordEndedCalls({
+        after: 100,
+        throughUsageId: 200,
+        copies: [copyCalls()],
+      }),
+    ).toEqual({ recorded: 0 });
+    expect(
+      ledger.recordEndedCalls({
+        after: 150,
+        throughUsageId: 300,
+        copies: [copyCalls()],
+      }),
+    ).toEqual({ recorded: 0 });
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 0 });
+    // The copy's later calls, at the next sync: a debit of their own.
+    pull(300, [copyCalls({ costMicroUsd: 250_000 })]);
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 1 });
+    expect(ledger.balance(1)).toBe(10_000 - 500 - 10 - 100);
+    expect(ledger.callCursor()).toBe(300);
+  });
+
+  it("never debits failed calls: a copy whose calls all failed has no debit and waits for none", () => {
+    ledger.startDebitingCalls(100);
+    pull(200, [
+      copyCalls({ completedCalls: 0, costMicroUsd: 0, failedCalls: 3 }),
+    ]);
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 0 });
+    expect(ledger.waitingDebits()).toEqual([]);
+    expect(ledger.movements(1)).toEqual([]);
+  });
+
+  it("keeps the calls of an app without a client, without a price at their time, or of unknown cost, until they can be debited", () => {
+    ledger.startDebitingCalls(100);
+    pull(200, [
+      copyCalls({ app: "other-app" }),
+      copyCalls({ lastEndedAt: iso(START - DAY) }),
+      copyCalls({ copyRef: COPY_B, completedCallsWithUnknownCost: 1 }),
+    ]);
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 0 });
+    expect(ledger.waitingDebits()).toEqual([
+      { app: "other-app", clientId: null, copies: 1, reason: "no_client" },
+      { app: "sample-app-prod", clientId: 1, copies: 1, reason: "no_pricing" },
+      {
+        app: "sample-app-prod",
+        clientId: 1,
+        copies: 1,
+        reason: "unknown_cost",
+      },
+    ]);
+    clients.attachApp(1, "other-app");
+    expect(ledger.acceptKnownCost(1)).toBe(1);
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 2 });
+    expect(ledger.waitingDebits()).toEqual([
+      { app: "sample-app-prod", clientId: 1, copies: 1, reason: "no_pricing" },
+    ]);
+  });
+
+  it("names, for each client, the last usage record its balance has debited: the cutover's, then the last read with calls of its apps", () => {
+    expect(ledger.debitedThroughUsageId(1)).toBeNull();
+    ledger.startDebitingCalls(100);
+    expect(ledger.debitedThroughUsageId(1)).toBe(100);
+    pull(200, [
+      copyCalls({ completedCalls: 0, costMicroUsd: 0, failedCalls: 1 }),
+    ]);
+    pull(300, [copyCalls({ app: "other-app" })]);
+    expect(ledger.debitedThroughUsageId(1)).toBe(200);
+  });
+
+  it("hands each reported copy's debits so far to the gateway, again as they grow or are given back, once none of its calls waits", () => {
+    grant(100);
+    ledger.recordReports([report({ copyRef: COPY_A })]);
+    ledger.startDebitingCalls(100);
+    // Reported before the cutover: debited by report.
+    ledger.debitPendingReports();
+    ledger.recordReports([
+      report({ copyRef: COPY_B }),
+      report({ copyRef: "copy-ref-00000000000000c" }),
+    ]);
+    pull(200, [
+      copyCalls({ copyRef: COPY_B }),
+      copyCalls({
+        copyRef: "copy-ref-00000000000000c",
+        completedCallsWithUnknownCost: 1,
+      }),
+    ]);
+    ledger.debitPendingCalls();
+    const debits = ledger.unpushedDebits();
+    expect(debits).toEqual([
+      { reportId: 1, debitedHundredths: 500, refunded: false },
+      { reportId: 2, debitedHundredths: 500, refunded: false },
+    ]);
+    ledger.markDebitsPushed(debits);
+    expect(ledger.unpushedDebits()).toEqual([]);
+    // Copy A redone after the cutover, copy B's later calls: their sums.
+    pull(300, [
+      copyCalls({ copyRef: COPY_A, costMicroUsd: 250_000 }),
+      copyCalls({ copyRef: COPY_B, costMicroUsd: 250_000 }),
+    ]);
+    ledger.debitPendingCalls();
+    expect(ledger.unpushedDebits()).toEqual([
+      { reportId: 1, debitedHundredths: 600, refunded: false },
+      { reportId: 2, debitedHundredths: 600, refunded: false },
+    ]);
+    ledger.markDebitsPushed(ledger.unpushedDebits());
+    // One of copy B's debits given back: the rest stays.
+    const [lastDebit] = ledger.movements(1).filter((m) => m.kind === "debit");
+    ledger.refund(1, lastDebit?.id ?? 0, "Processed twice");
+    expect(ledger.unpushedDebits()).toEqual([
+      { reportId: 2, debitedHundredths: 500, refunded: false },
+    ]);
+    // The waiting copy, once its known cost is accepted.
+    ledger.acceptKnownCost(1);
+    ledger.debitPendingCalls();
+    expect(ledger.unpushedDebits()).toEqual([
+      { reportId: 2, debitedHundredths: 500, refunded: false },
+      { reportId: 3, debitedHundredths: 500, refunded: false },
+    ]);
+  });
+
+  it("says a copy's debits all given back with their sum, as a refund by report did", () => {
+    grant(100);
+    ledger.startDebitingCalls(100);
+    ledger.recordReports([report({ copyRef: COPY_A })]);
+    pull(200, [copyCalls()]);
+    ledger.debitPendingCalls();
+    const [debit] = ledger.movements(1).filter((m) => m.kind === "debit");
+    expect(debit).toMatchObject({
+      app: "sample-app-prod",
+      copyRef: COPY_A,
+      attemptRef: null,
+      costMicroUsd: 1_250_000,
+    });
+    ledger.refund(1, debit?.id ?? 0, "Wrong copy");
+    expect(ledger.unpushedDebits()).toEqual([
+      { reportId: 1, debitedHundredths: 500, refunded: true },
+    ]);
+    expect(ledger.debitOfCopy("sample-app-prod", COPY_A)).toEqual({
+      clientId: 1,
+      movementId: debit?.id,
+      debitedHundredths: 500,
+      refunded: true,
+    });
+  });
+
+  it("opens a file written before it, once, its debits by report kept", () => {
+    const old = openAdminDatabase(":memory:");
+    migrate(old, "billing", BILLING_MIGRATIONS.slice(0, -1));
+    old.run(`INSERT INTO clients (id, name, billing_email, notes, active,
+      low_balance_threshold_hundredths, created_at)
+      VALUES (1, 'Atelier Exemple', 'billing@client.example', '', 1, 0,
+        '2030-01-01T09:00:00.000Z')`);
+    old.run(`INSERT INTO client_apps VALUES (
+      'sample-app-prod', 1, '2030-01-01T09:00:00.000Z')`);
+    old.run(`INSERT INTO consumption_reports (id, app, copy_ref, attempt_ref,
+      finished_at, reported_at, cost_micro_usd, calls,
+      calls_with_unknown_cost) VALUES (1, 'sample-app-prod', '${COPY_A}',
+      'attempt-ref-000000002', '2030-01-02T09:00:00.000Z',
+      '2030-01-02T09:00:01.000Z', 1250000, 2, 0)`);
+    old.run(`INSERT INTO ledger_movements (client_id, kind, hundredths, at,
+      recorded_at, idempotency_key, report_id, micro_eur_per_usd,
+      cost_multiple_thousandths, credit_price_micro_eur)
+      VALUES (1, 'debit', -500, '2030-01-02T09:00:01.000Z',
+        '2030-01-02T09:00:02.000Z', 'debit:sample-app-prod:${COPY_A}', 1,
+        800000, 2500, 500000)`);
+    const reopened = createLedger({
+      db: old,
+      auditLog: createAuditLog(old, () => now),
+      clients: createClients({ db: old, auditLog, now: () => now }),
+      now: () => now,
+    });
+    expect(migrate(old, "billing", BILLING_MIGRATIONS)).toBe(0);
+    expect(reopened.callCursor()).toBeNull();
+    expect(reopened.statement(1, "2030-01")).toMatchObject([
+      {
+        kind: "copy",
+        copyRef: COPY_A,
+        attemptRef: "attempt-ref-000000002",
+        debitedHundredths: 500,
+      },
+    ]);
+    expect(reopened.unpushedDebits()).toEqual([
+      { reportId: 1, debitedHundredths: 500, refunded: false },
+    ]);
+    old.close();
+  });
+});
+
 describe("statement", () => {
+  it("lists a copy debited over several syncs as one line, its refunded debits apart, and each sync's internal calls as their own line", () => {
+    grant(100);
+    ledger.recordReports([report({ copyRef: COPY_A })]);
+    ledger.startDebitingCalls(100);
+    pull(200, [
+      copyCalls({ copyRef: COPY_A, completedCalls: 1, costMicroUsd: 250_000 }),
+      copyCalls({ copyRef: COPY_B }),
+      copyCalls({ copyRef: "internal", costMicroUsd: 250_000 }),
+    ]);
+    pull(300, [
+      copyCalls({ copyRef: COPY_A, completedCalls: 3, costMicroUsd: 500_000 }),
+      copyCalls({ copyRef: "internal", costMicroUsd: 250_000 }),
+    ]);
+    ledger.debitPendingCalls();
+    const debitOfB = ledger
+      .movements(1)
+      .find((m) => m.kind === "debit" && m.copyRef === COPY_B);
+    ledger.refund(1, debitOfB?.id ?? 0, "Wrong copy");
+    const lines = ledger.statement(1, "2030-01");
+    expect(
+      lines.map((line) => [
+        line.kind,
+        line.copyRef,
+        line.attemptRef,
+        line.calls,
+        line.costMicroUsd,
+        line.debitedHundredths,
+        line.refunded,
+      ]),
+    ).toEqual([
+      ["copy", COPY_A, "attempt-ref-000000002", 4, 750_000, 300, false],
+      ["copy", COPY_B, null, 2, 1_250_000, 500, true],
+      ["internal", "internal", null, 2, 250_000, 100, false],
+      ["internal", "internal", null, 2, 250_000, 100, false],
+    ]);
+    expect(lines[0]).toMatchObject({
+      costMicroEur: 600_000,
+      valueMicroEur: 1_500_000,
+      finishedAt: iso(START),
+    });
+    expect(ledger.monthTotals("2030-01")).toEqual([
+      {
+        clientId: 1,
+        debitedHundredths: 500,
+        valueMicroEur: 2_500_000,
+        copies: 1,
+      },
+    ]);
+    expect(ledger.debitOfCopy("sample-app-prod", COPY_A)).toMatchObject({
+      debitedHundredths: 300,
+      refunded: false,
+    });
+  });
+
   it("lists the month's debits per copy, with the cost in euros and the credits", () => {
     ledger.recordReports([report({ calls: 4, callsWithUnknownCost: 1 })]);
     ledger.acceptKnownCost(1);
     ledger.debitPendingReports();
     expect(ledger.statement(1, "2030-01")).toEqual([
       {
+        kind: "copy",
         movementId: 1,
         at: iso(START),
         app: "sample-app-prod",

@@ -6,6 +6,7 @@ import {
   type ClientState,
   type ConsumptionDebits,
   type ConsumptionReportRecord,
+  type CopyCalls,
   type CopyUsage,
   type CreditBalances,
   clientStateSchema,
@@ -178,6 +179,18 @@ export const FAKE_COPIES: CopyUsage[] = [
 export const FAKE_SUMMARY =
   "Usage in 2030-01 (UTC). Costs in USD; calls without a price are left out of the cost.\nprovider\tmodel\tcalls\n";
 
+/** A call ended on the fake gateway, under its usage record's id. */
+export type FakeEndedCall = {
+  readonly id: number;
+  readonly app: string;
+  readonly copyRef: string;
+  /** Null: completed without a known cost. */
+  readonly costMicroUsd: number | null;
+  /** A status of 400 or above, a timeout or a cut: never debited. */
+  readonly failed?: boolean;
+  readonly endedAt: string;
+};
+
 export type FakeGateway = {
   readonly fetch: (request: Request) => Promise<Response>;
   readonly keys: AppKeyListing[];
@@ -199,6 +212,10 @@ export type FakeGateway = {
   readonly sentClientStates: ClientState[];
   /** The most reports a page holds. */
   reportPageSize: number;
+  /** The calls ended, by usage record id, oldest first. */
+  readonly calls: FakeEndedCall[];
+  /** The most usage records a page of ended calls covers. */
+  endedCallsPageSize: number;
   /** Answers every request with this status instead, while set. */
   failWith: number | null;
   /** Every price list received, the active one last. */
@@ -230,6 +247,8 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     clientSpentHundredths: new Map(),
     sentClientStates: [],
     reportPageSize: 500,
+    calls: [],
+    endedCallsPageSize: 5_000,
     failWith: null,
     priceLists: [FAKE_PRICE_LIST],
     monthUsageRows: FAKE_MONTH_USAGE.rows,
@@ -355,6 +374,52 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     return c.json({
       reports: next.slice(0, limit),
       more: next.length > limit,
+    });
+  });
+  app.get(INTERNAL_API_PATHS.endedCalls, (c) => {
+    const last = fake.calls.reduce((max, call) => Math.max(max, call.id), 0);
+    const query = c.req.query("after");
+    if (query === undefined) {
+      return c.json({ throughUsageId: last, copies: [], more: false });
+    }
+    const after = Number(query);
+    const next = fake.calls
+      .filter((call) => call.id > after)
+      .sort((a, b) => a.id - b.id);
+    const page = next.slice(0, fake.endedCallsPageSize);
+    const copies = new Map<string, CopyCalls>();
+    for (const call of page) {
+      const key = `${call.app}\n${call.copyRef}`;
+      const known = copies.get(key) ?? {
+        app: call.app,
+        copyRef: call.copyRef,
+        completedCalls: 0,
+        costMicroUsd: 0,
+        completedCallsWithUnknownCost: 0,
+        failedCalls: 0,
+        lastEndedAt: call.endedAt,
+      };
+      const completed = call.failed !== true;
+      copies.set(key, {
+        ...known,
+        completedCalls: known.completedCalls + (completed ? 1 : 0),
+        costMicroUsd:
+          known.costMicroUsd + (completed ? (call.costMicroUsd ?? 0) : 0),
+        completedCallsWithUnknownCost:
+          known.completedCallsWithUnknownCost +
+          (completed && call.costMicroUsd === null ? 1 : 0),
+        failedCalls: known.failedCalls + (completed ? 0 : 1),
+        // ISO times sort as text.
+        lastEndedAt:
+          [known.lastEndedAt, call.endedAt].sort()[1] ?? call.endedAt,
+      });
+    }
+    return c.json({
+      throughUsageId: page.at(-1)?.id ?? Math.max(after, last),
+      copies: [...copies.values()].sort((a, b) =>
+        `${a.app}\n${a.copyRef}` < `${b.app}\n${b.copyRef}` ? -1 : 1,
+      ),
+      more: next.length > page.length,
     });
   });
   app.post(INTERNAL_API_PATHS.consumptionDebits, async (c) => {
