@@ -6,6 +6,7 @@ import {
   clientStateSchema,
   DEFAULT_APP_KEY_LIMITS,
   endedCallsPageSchema,
+  gatewayAlertsSchema,
   INTERNAL_API_PATHS,
 } from "./internal-api.ts";
 
@@ -143,5 +144,54 @@ describe("client states", () => {
           .success,
       ).toBe(false);
     }
+  });
+});
+
+describe("gateway alerts", () => {
+  const alerts = {
+    runId: "Qm9vdC1ydW4taWQtMDAwMQ",
+    startedAt: "2030-01-15T08:00:00.000Z",
+    counts: [
+      {
+        kind: "safety_cap_reached",
+        app: "sample-app-prod",
+        keyId: 3,
+        window: "24h",
+        count: 4,
+      },
+      {
+        kind: "usage_unknown",
+        provider: "openai",
+        operation: "responses",
+        model: "example-model",
+        outcome: "aborted",
+        count: 1,
+      },
+      { kind: "price_missing", provider: "mistral", model: null, count: 2 },
+      {
+        kind: "calls_interrupted",
+        oldestStartedAt: "2030-01-15T07:59:00.000Z",
+        count: 3,
+      },
+      { kind: "call_refused", reason: "invalid_app_key", count: 60 },
+    ],
+  };
+
+  it("counts each kind of alert under its codes, refs and model, nothing else", () => {
+    expect(gatewayAlertsSchema.parse(alerts)).toEqual(alerts);
+    const withText = {
+      ...alerts,
+      counts: [{ ...alerts.counts[2], model: "a model with a sentence" }],
+    };
+    expect(gatewayAlertsSchema.safeParse(withText).success).toBe(false);
+    const withExtra = {
+      ...alerts,
+      counts: [{ ...alerts.counts[4], copyRef: "copy-ref-0001" }],
+    };
+    expect(gatewayAlertsSchema.safeParse(withExtra).success).toBe(false);
+  });
+
+  it("is read at its own path", () => {
+    expect(INTERNAL_API_PATHS.gatewayAlerts).toBe("/v1/alerts");
   });
 });

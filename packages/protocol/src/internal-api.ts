@@ -59,6 +59,11 @@ export const INTERNAL_API_PATHS = {
   appSigningKeys: "/v1/app-signing-keys",
   /** POST: revokes the signing key. */
   revokeAppSigningKey: (id: number) => `/v1/app-signing-keys/${id}/revoke`,
+  /**
+   * GET: the {@link GatewayAlerts} the gateway counted since it started,
+   * which the admin mails the operator about (ADR 0040).
+   */
+  gatewayAlerts: "/v1/alerts",
 } as const;
 
 /** A month, `YYYY-MM`, in UTC. */
@@ -426,3 +431,71 @@ export const newAppSigningKeyRequestSchema = z.strictObject({
   app: appNameSchema,
   publicKey: z.string().regex(/^[A-Za-z0-9_-]{40,120}$/),
 });
+
+/**
+ * A model as an alert names it: a provider's model id, never free text.
+ * The gateway counts a name outside it under a null model.
+ */
+export const alertModelSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+
+/** A code: an operation, an outcome or a metered error type. */
+const alertCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
+
+const alertCount = z.number().int().positive();
+
+/**
+ * How many times the gateway met one alert since it started, under its
+ * codes, app, key and model only (ADR 0005, ADR 0040): a safety cap reached,
+ * a call of unknown usage, a call without a price, the calls a stopped
+ * gateway left in flight, a call refused under its metered error type.
+ */
+export const gatewayAlertCountSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("safety_cap_reached"),
+    app: z.string().max(128),
+    keyId: z.number().int().positive(),
+    window: z.enum(["24h", "30d"]),
+    count: alertCount,
+  }),
+  z.strictObject({
+    kind: z.literal("usage_unknown"),
+    provider: z.enum(PROVIDERS),
+    operation: alertCodeSchema,
+    model: alertModelSchema.nullable(),
+    outcome: alertCodeSchema,
+    count: alertCount,
+  }),
+  z.strictObject({
+    kind: z.literal("price_missing"),
+    provider: z.enum(PROVIDERS),
+    model: alertModelSchema.nullable(),
+    count: alertCount,
+  }),
+  z.strictObject({
+    kind: z.literal("calls_interrupted"),
+    /** When the oldest of them started. */
+    oldestStartedAt: z.string().max(64),
+    count: alertCount,
+  }),
+  z.strictObject({
+    kind: z.literal("call_refused"),
+    reason: alertCodeSchema,
+    count: alertCount,
+  }),
+]);
+export type GatewayAlertCount = z.infer<typeof gatewayAlertCountSchema>;
+
+/**
+ * The alerts the gateway counted since it started, in its memory only: the
+ * counts only grow while `runId` stays, and start again under a new one
+ * when the gateway restarts (ADR 0040).
+ */
+export const gatewayAlertsSchema = z.strictObject({
+  /** A random id of the gateway's run: a new one at each start. */
+  runId: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
+  startedAt: z.iso.datetime(),
+  counts: z.array(gatewayAlertCountSchema).max(1000),
+});
+export type GatewayAlerts = z.infer<typeof gatewayAlertsSchema>;
