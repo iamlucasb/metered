@@ -835,7 +835,10 @@ Usage records written after the backup are lost; the `call` lines of the
 gateway's logs for that window still hold their metadata, so they can be
 re-entered by hand. Keys added after the backup must be added again.
 The gateway may go back alone: the reports it records afterwards never get
-the id of a report the admin already holds (ADR 0019), so they are debited.
+the id of a report the admin already holds (ADR 0019), nor its calls the
+id of a usage record the admin has read (ADR 0039), so they are debited.
+Calls that ended after the backup were debited already if the admin read
+them before the restore.
 Copies reported after the backup are lost from its store and from the
 apps' statements, not from the admin's ledger, which keeps their debits.
 If the overview lists « rapport(s) de la passerelle en conflit » (`gateway
@@ -1073,7 +1076,7 @@ references.
    ([ADR 0036](adr/0036-daily-usd-rate-from-the-ecb-with-a-manual-mode.md)).
    To fix your own, type it under « Nouveau taux »: the mode turns manual,
    and the ECB no longer changes it until you choose « Automatique » again.
-   A rate applies to the copies reported from then on; the history stays,
+   A rate applies to the calls ended from then on; the history stays,
    each version with its source (BCE and its day, or manuel). Under
    « À traiter »: « Taux BCE refusé » when the ECB's rate moved more than
    `EXCHANGE_RATE_MAX_CHANGE_PERCENT` (10 % by default) from the one in
@@ -1096,7 +1099,7 @@ references.
    the tariff and rate in force, in credits and euros. The blocking threshold may be negative, an
    overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50 credits by default;
    set the same value in `admin.env` and `gateway.env`). A new tariff
-   applies to the copies reported from then on; « Historique » lists the
+   applies to the calls ended from then on; « Historique » lists the
    earlier ones.
 5. **Apps and keys.** « Apps », « Ajouter une app »: the app's name (one per
    environment, such as `<consuming-app>-prod`), typed once; the app is
@@ -1108,9 +1111,12 @@ references.
    « Ajouter une clé de signature »: the consuming app makes an Ed25519
    key pair and keeps the private half; paste its public half. Then the
    app reports its copies and reads its balance
-   ([`consuming-apps.md`](consuming-apps.md)). A report of an app with no
-   client, or with no price or rate in force at its time, waits and is
-   shown at the top of « Vue d'ensemble ». An app's AI calls are refused
+   ([`consuming-apps.md`](consuming-apps.md)). Every call that completes
+   is debited at the next sync, `internal` ones included, a copy's calls
+   under its copy ref whichever attempt, and never a call that failed
+   ([ADR 0039](adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)).
+   The calls of an app with no client, or with no price or rate in force
+   when they ended, wait and are shown at the top of « Vue d'ensemble ». An app's AI calls are refused
    until its client's state, with its price, reaches the gateway.
    « Apps » in the sidebar lists every app with its client, its active
    keys, its last call and whether it is ready.
@@ -1118,17 +1124,19 @@ references.
    « Enregistrer une facture » with its number, date, amount and credits:
    the credits are granted at once. Mark it paid when the money arrives; unpaid, reminders go at
    30, 45 and 60 days, copied to `OPERATOR_EMAIL`.
-7. **Corrections.** A copy debited by mistake: « Registre », « Rembourser »,
-   with a note. Any other correction, credits offered included:
+7. **Corrections.** A debit by mistake: « Registre », « Rembourser », with
+   a note; a copy debited over several syncs has a debit per sync, each
+   given back on its own. Any other correction, credits offered included:
    « Autre opération », « Ajuster le solde », with a note. Credits paid
    back in money, or an invoice recorded by mistake or cancelled: issue the
    credit note in the platform, then « Autre opération », « Enregistrer un
    avoir » (or « Annuler par un avoir » on the invoice: the same dialog),
    naming the invoice it cancels, in full or in part: it is no longer due
    nor reminded, and its credits leave the balance (ADR 0029).
-8. **Each month.** « Relevé mensuel » of each client: the copies, their
-   real cost in euros and credits, exportable as CSV, and the margin of the
-   month.
+8. **Each month.** « Relevé mensuel » of each client: the copies, each on
+   one line however many syncs debited it, and each sync's « Appels hors
+   copie », their real cost in euros and credits, exportable as CSV, and the
+   margin of the month.
 
 **The client's state on the gateway**
 ([ADR 0031](adr/0031-versioned-client-states-sent-to-the-gateway.md)).
@@ -1168,9 +1176,10 @@ part stays your cost) or leave them waiting.
 
 `ledger sync failed` in the admin's logs: the admin could not read or
 write the gateway's internal API; debits wait and the apps keep the last
-balance. `debits refused by the gateway`: the gateway already holds other
-amounts for some reports (one side restored from a backup, most likely);
-nothing was overwritten, compare the two stores before going on. `mail not sent` with a code: the SMTP server refused or was out of
+balance. An admin of ADR 0039 needs a gateway of it: deployed first, the
+admin fails its syncs until the gateway follows, and nothing is debited
+meanwhile. `debits refused by the gateway`: a gateway before ADR 0039
+refused the new amounts of some reports; upgrade it. `mail not sent` with a code: the SMTP server refused or was out of
 reach; the reminder is retried every 30 seconds.
 
 ### Resynchronising the client states
@@ -1186,7 +1195,7 @@ older than the admin, or if a version was forged with the admin's key.
 2. Check the balances the admin will send: the restored ledger lacks the
    movements recorded after its backup. Record again the invoices, credit
    notes and adjustments made since (from the e-invoicing platform and
-   your notes); debits come back from the gateway's reports by themselves.
+   your notes); debits come back from the gateway's calls by themselves.
 3. On the client's page, « Reprendre au-dessus de la passerelle », after
    a passkey check: every client's version restarts one above the
    gateway's, the restart is journaled (« Versions des clients reprises au-

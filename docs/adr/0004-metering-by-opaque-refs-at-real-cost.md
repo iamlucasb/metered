@@ -1,12 +1,14 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0039
 
 # Metering by opaque refs, at real cost, in integers
 
 A consuming app bills its own client per copy, at the real AI cost of the
 copy's **last attempt**: earlier failed or retried attempts are the
-operator's cost, not the client's. So the gateway meters each call against
+operator's cost, not the client's. Since ADR 0039, every completed call is
+debited, whichever attempt made it; only the calls that failed stay the
+operator's cost. So the gateway meters each call against
 two opaque refs the app sends in headers, `X-Copy-Ref` and `X-Attempt-Ref`,
 and prices it with its own versioned price list (ADR 0011), which the
 consuming app can read too. A compromised app can then declare an attempt
@@ -34,11 +36,9 @@ Rules that follow:
   exists, the app keeps measuring cost locally, and both measures run side
   by side for a while before the gateway's becomes the source.
 
-## Open questions
-
-- **Resumed work.** When a retry reuses results of an earlier attempt (OCR
-  pages already read), do those count toward the copy or stay the
-  operator's cost?
+Settled since: resumed work, the results a retry reuses from an earlier
+attempt (OCR pages already read), counts toward the copy: every completed
+call is debited (ADR 0039).
 
 Settled in phase 1: the ref format, calls without a copy and missing or
 malformed refs (ADR 0012); the price list schema, now in

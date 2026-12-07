@@ -9,6 +9,63 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+Every AI call that completes is debited, `internal` calls included, at
+the admin's next sync, and the live balance no longer goes back up when
+the client state arrives (#53,
+[ADR 0039](docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)).
+Upgrading: deploy the gateway first, then the admin, in a quiet moment;
+see the Admin entry.
+
+### Gateway
+
+- `GET /v1/usage/ended-calls?after=` on the internal API: the calls ended
+  after a usage record, per app and copy ref, completed ones (status
+  under 400) apart from failed ones, counters, cost and a time only; what
+  the admin debits.
+- A client state may name the last usage record its balance debited: the
+  live balance deducts the calls after it, those ended between the
+  admin's read and the state included. It rounds each copy's completed
+  calls half up, as their debit, the rest up together: the state that
+  holds the debits leaves it where it was, but for the failed calls.
+- A usage record's id is never below its time in microseconds, as a
+  report's: a gateway put back from a backup gives no id the admin has
+  read through.
+- The admin's debits of a report replace the earlier ones: a copy's debit
+  grows as its later calls are debited, a refund included.
+- Upgrading: nothing to do; the store gains a column when it opens. An
+  admin before this version keeps working with it.
+
+### Admin
+
+- The ledger sync debits, after the reports, every completed call ended
+  since the last sync: one debit per copy ref of each app, whichever
+  attempt, an app's `internal` calls as one, each rounded once, at the
+  price in force when the last of them ended, at the client rate. Calls
+  that failed (status 400 or above, a timeout, a cut) are never debited;
+  a copy retried, abandoned, deleted or redone pays its completed calls.
+  The report no longer debits: the admin sends the gateway each reported
+  copy's debits so far for the apps' statements. Calls of unknown cost,
+  of an app without a client or without a price wait, as reports did.
+- The client's state names the last usage record its balance debited.
+- The statement shows a copy debited over several syncs on one line, and
+  each sync's `internal` calls as « Appels hors copie »; the CSV's first
+  column is « Date ». The ledger's debits read « Débit ».
+- Upgrading: the admin's store gains two tables and a column, once. At its
+  first sync, the admin starts after the gateway's last usage record: the
+  reports it holds then are debited by report one last time, the calls
+  before are never debited, so a copy in progress then pays only its
+  later calls. Deploy the gateway first: an admin of this version fails
+  its syncs (`ledger sync failed`) on an older gateway, debiting nothing.
+
+### Docs
+
+- `docs/consuming-apps.md`: every completed call is debited, `internal`
+  ones included; the report says a copy is finished and debits nothing; a
+  statement line's debit may grow after the report; the live balance no
+  longer goes back up but by failed calls. GLOSSARY: « Debit », « Ledger
+  sync » and the terms they touch. ADR 0039 amends ADR 0004, 0018, 0019,
+  0020 and 0032.
+
 ### Deploy
 
 - Backups every hour, of both stores, kept by tiers: the newest of each

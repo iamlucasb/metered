@@ -107,8 +107,8 @@ it processes.
 _Avoid_: Job, task, submission
 
 **Attempt**:
-One run of the processing of a copy; a retry is a new attempt, and only the
-last attempt is billed.
+One run of the processing of a copy; a retry is a new attempt, and the
+completed calls of every attempt are billed.
 _Avoid_: Try, run, retry
 
 **Copy ref**:
@@ -194,8 +194,9 @@ in integer micro-units of the price list currency.
 _Avoid_: Price, spend, charge
 
 **Consumption report**:
-What a consuming app sends when a copy is finished and billable: the copy
-ref, the last attempt ref and when it finished.
+What a consuming app sends when a copy is finished: the copy ref, the last
+attempt ref and when it finished. It gives the copy its receipt and its
+statement line; it does not debit.
 _Avoid_: Completion, consumption event, usage report
 
 **Report conflict**:
@@ -251,12 +252,20 @@ The credits an invoice gives the client, when its reference is recorded.
 _Avoid_: Top-up, recharge, purchase
 
 **Debit**:
-The credits a copy takes from the balance, once, when its app reports it
-finished.
+The credits taken from the balance, at a ledger sync, for the completed
+calls of one copy ref of an app ended since the previous sync, or for the
+app's `internal` calls: their cost at the client's price, rounded once. A
+copy is debited at as many syncs as its calls span.
 _Avoid_: Charge, consumption
 
+**Ledger sync**:
+The admin's run, every 30 seconds and after each change, that pulls the
+gateway's new consumption reports and the calls ended since the previous
+run, debits them, and sends back the client states and the apps' debits.
+_Avoid_: Billing run, import
+
 **Refund**:
-A copy's debit given back to the client in full.
+One debit given back to the client in full.
 _Avoid_: Reversal, credit (the unit)
 
 **Adjustment**:
@@ -267,7 +276,7 @@ _Avoid_: Correction, manual entry
 Credits taken out of the balance against a credit note of the e-invoicing
 platform: their price is paid back to the client, or the invoice that
 granted them is cancelled, in full or in part.
-_Avoid_: Refund (that is a copy's debit given back)
+_Avoid_: Refund (that is a debit given back)
 
 **Balance**:
 The sum of a client's movements, never stored.
@@ -294,14 +303,14 @@ _Avoid_: Conversion rate, FX rate (that is the exchange rate)
 
 **Client state**:
 What the admin tells the gateway about a client: its balance, blocking
-threshold, client rate and apps, under a version that goes up at each
-change.
+threshold, client rate and apps, and the last usage record its balance
+debited, under a version that goes up at each change.
 _Avoid_: Snapshot, balance update, delta
 
 **Live balance**:
 A client's balance as the gateway counts it before each call: its last
-client state less the cost of its apps' calls ended since, in credits at
-its client rate.
+client state less the cost of its apps' calls ended after the last one
+that state debited, in credits at its client rate.
 _Avoid_: Real-time balance, current balance, estimated balance
 
 **Balance headers**:
@@ -362,7 +371,9 @@ balance alert goes when it changes.
 _Avoid_: Balance state, status
 
 **Statement**:
-A client's debited copies of a month, each with its real cost and credits.
+A client's debits of a month, each with its real cost and credits: a line
+per copy, its debits summed, and a line per ledger sync for each app's
+`internal` calls.
 _Avoid_: Report, invoice
 
 **Margin**:

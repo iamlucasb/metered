@@ -11,7 +11,8 @@ sends. It keeps no content: no prompts, no documents, no outputs.
 The **admin** is the operator's interface, on a private network, signed in
 with passkeys: usage and cost per month, app, model and copy ref, app keys,
 the price list in force, the clients and their credit ledger (invoice
-references, debits per copy, refunds, adjustments, statements, margin),
+references, debits of every completed call, refunds, adjustments,
+statements, margin),
 reminders by mail, and a hash-chained audit log. Invoices themselves are
 issued in the operator's e-invoicing platform, never by metered.
 
@@ -31,9 +32,13 @@ drafts new versions from [models.dev](https://models.dev) at a pinned
 commit, the operator's own prices win, only the operator's approval
 activates a version, and a daily check alerts on a drift
 ([ADR 0028](docs/adr/0028-models-dev-as-an-aid-to-the-price-list.md)). It holds the clients and their credit ledger: a
-consuming app reports each finished copy to the gateway, the admin debits
-it at the client's price and sends the client's state back; the gateway
-refuses the client's calls once its live balance is under its threshold
+consuming app tags each call with its copy and reports each finished copy
+to the gateway; at each sync, the admin debits every completed call ended
+since the last one at the client's price, `internal` calls included, and
+sends the client's state back
+([ADR 0039](docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md));
+the gateway refuses the client's calls once its live balance is under its
+threshold
 ([ADR 0032](docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
 See [`apps/admin/README.md`](apps/admin/README.md), and
 [`docs/consuming-apps.md`](docs/consuming-apps.md) for what a consuming app
@@ -108,8 +113,6 @@ Report vulnerabilities privately: see [`SECURITY.md`](SECURITY.md).
 
 Decisions not taken yet. Questions specific to one decision are in its ADR.
 
-- **Resumed work**: whether results reused from an earlier attempt count
-  toward the copy ([ADR 0004](docs/adr/0004-metering-by-opaque-refs-at-real-cost.md)).
 - **An expensive copy alert**: a mail when a copy costs more than expected
   is not built.
 - **A mail when a cap is reached**: the admin shows each key's limits and
@@ -162,13 +165,15 @@ in with passkeys, without an auth framework
 ([ADR 0016](docs/adr/0016-admin-sign-in-with-passkeys.md)); its audit log
 is hash-chained ([ADR 0017](docs/adr/0017-hash-chained-audit-log.md)); a
 USD → EUR rate and a cost multiple and credit price per client, all
-versioned, with one rounding per copy
+versioned, with one rounding per copy and sync
 ([ADR 0018](docs/adr/0018-credits-priced-from-real-cost.md)), the rate
 read daily from the ECB unless the operator sets it by hand
 ([ADR 0036](docs/adr/0036-daily-usd-rate-from-the-ecb-with-a-manual-mode.md)); consumption
-reported to the gateway and pulled by the admin, a copy debited once for
-its last attempt
-([ADR 0019](docs/adr/0019-consumption-reported-to-the-gateway.md)); the
+reported to the gateway and pulled by the admin
+([ADR 0019](docs/adr/0019-consumption-reported-to-the-gateway.md)), every
+completed call debited at the next sync, whichever attempt, `internal`
+calls included
+([ADR 0039](docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)); the
 credit ledger in the admin, invoices as references only
 ([ADR 0020](docs/adr/0020-the-admin-holds-the-credit-ledger.md)); reminders
 of unpaid invoices and balance alerts by mail, never a cut-off

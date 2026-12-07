@@ -11,7 +11,8 @@ the AI calls themselves but their path prefix (see
 [ADR 0019](adr/0019-consumption-reported-to-the-gateway.md),
 [ADR 0020](adr/0020-the-admin-holds-the-credit-ledger.md),
 [ADR 0032](adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md),
-[ADR 0037](adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md).
+[ADR 0037](adr/0037-the-region-chosen-per-call-and-enforced-by-the-gateway.md),
+[ADR 0039](adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md).
 
 The schemas and the signer are in `packages/protocol` (Apache-2.0),
 published as `@iamlucasb/metered-protocol` on GitHub Packages
@@ -25,7 +26,15 @@ fictitious values.
 Each call of a copy carries `X-Copy-Ref` and `X-Attempt-Ref`: opaque random
 ids of 16 to 64 characters of `A-Z a-z 0-9 _ -`, both or neither. A retry of
 the copy is a new attempt ref. Calls tied to no copy carry neither: they go
-under `internal` and are never debited.
+under `internal`.
+
+**Every call that completes is debited**, `internal` ones included, at the
+admin's next sync (about every 30 seconds): a copy's calls of every attempt
+under their copy ref, an app's `internal` calls together, each rounded once.
+A call that fails (status 400 or above, a timeout, a cut) is never debited;
+a `200` the app then throws away (invalid JSON, an answer cut at its token
+limit) is. A copy retried, abandoned, deleted or redone pays the calls it
+completed, whether or not it is reported (section 4).
 
 ## 2. Keys
 
@@ -98,8 +107,10 @@ never does. `readMeteredError` of the package tells them apart.
 
 ## 4. Report each finished copy
 
-When a copy is finished and billable (in the same step as the app's own
-state change, through an outbox that retries):
+When a copy is finished (in the same step as the app's own state change,
+through an outbox that retries). The report does not debit: the copy's
+calls are debited as they end (section 1). It gives the copy its receipt
+and its statement line (section 6):
 
 ```
 POST /v1/consumptions
@@ -111,7 +122,7 @@ Idempotency-Key: <copyRef>
 - **Nothing else** in the body: no label, no cost, no learner, no file
   (`400 invalid_consumption_report`). `finishedAt` is UTC, with a `Z`.
 - **`Idempotency-Key` is the copy ref** (`400 invalid_idempotency_key`
-  otherwise). A copy is debited once.
+  otherwise). A copy is reported once.
 - **`201`** with the receipt `{ copyRef, attemptRef, finishedAt,
   reportedAt }`. Sending the same report again gets the same `201` and the
   same receipt: retry freely on a timeout or a `5xx`.
@@ -121,13 +132,11 @@ Idempotency-Key: <copyRef>
   (a wrong attempt ref, or calls sent on a direct route). Nothing is
   recorded; do not retry the same report.
 - A copy with calls of unknown cost (a model missing from the operator's
-  price list) is recorded but waits in the admin: its statement line stays
-  `null` until the operator decides.
-- The debit is the real cost of the **reported attempt's calls ended before
-  the report**, priced by the operator. Earlier attempts and copies never
-  reported (failed in the app) are not debited.
-- Report after the last call of the attempt has ended: a call still running
-  is not counted.
+  price list) waits in the admin: its statement line stays `null` until the
+  operator decides.
+- Report after the last call of the attempt has ended. A call that ends
+  later, a correction redone under the same copy ref included, is debited
+  too, at the next sync, and added to the copy's statement line.
 
 ## 5. Read the balance
 
@@ -135,6 +144,12 @@ The gateway is the authority on credits (ADR 0032): before each AI call it
 computes the client's **live balance**, the last state the admin sent it
 less the cost of the client's calls ended since, and refuses the call when
 that balance is **strictly under the client's blocking threshold**.
+
+The live balance counts **every** call as soon as it ends, `internal` ones
+included, as its debit will (ADR 0039): the next state, which holds that
+debit, leaves the balance where it was. It goes back up only by the calls
+that failed, counted until that state and never debited, and by a grant,
+an adjustment or a refund.
 
 ### On every AI call
 
@@ -214,7 +229,8 @@ blocked:
   `thresholdHundredths`: the app's AI calls get `402`.
 - `asOf` is when the gateway received the client state the balance starts
   from (normally under a minute after the admin's last change);
-  `pendingReports` counts the copies reported and not debited yet.
+  `pendingReports` counts the copies reported whose statement line the
+  admin has not filled yet.
 - `lowBalanceThresholdHundredths` is the alert threshold: low-balance and
   zero-balance mails go to the client from metered (ADR 0021); the app does
   not send its own.
@@ -250,10 +266,14 @@ oldest first:
 }
 ```
 
-`debitedHundredths` of a line is `null` until the admin has debited it;
-`refunded` is true when the operator gave the debit back. The month's
-total deducts refunded copies. The readable label of each copy is the
-app's: metered only knows the refs.
+`debitedHundredths` of a line is the copy's debits so far, over every
+sync, less those given back, `null` until the admin has filled it; it
+grows when later calls of the copy are debited. `refunded` is true when
+the operator gave every debit of the copy back (the line then holds their
+sum). The month's total deducts refunded copies. The `internal` calls and
+the copies never reported are debited, but are not in this statement: the
+balance holds them, and the operator's statement lists them. The readable
+label of each copy is the app's: metered only knows the refs.
 
 ## 7. Ask for a region
 

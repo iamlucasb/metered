@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0039
 
 # Consumption is reported to the gateway, and the admin pulls it
 
@@ -41,7 +41,8 @@ once). The gateway holds only the public keys, registered in the admin
 (« Clés d'app ») and pushed to the gateway through the internal API. A
 leaked app key alone cannot report copies or read balances.
 
-What a debit covers:
+What a debit covers (replaced by ADR 0039: every completed call is
+debited at the ledger sync that follows it, the report no longer debits):
 
 - **Once per copy**, when the app reports it finished. The idempotency key
   is the copy ref.

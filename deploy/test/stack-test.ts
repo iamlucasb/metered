@@ -1752,6 +1752,13 @@ const creditsOfCost = (costMicroUsd: number) => (costMicroUsd * 450) / 1e6;
 
 async function unknownCost(j: Omit<Journey, "copies">) {
   step("A copy of unknown cost: en attente, then « Débiter au coût connu »");
+  // The copies waiting for their known cost: those of earlier calls of
+  // unknown usage may wait already, since every completed call is debited.
+  const waitingCopies = async () =>
+    (await j.admin.texts(`/clients/${j.clientId}`, ".notice-warn"))
+      .map((t) => /(\d+) copies?, des appels n'ont pas de coût connu/.exec(t))
+      .reduce((sum, match) => sum + Number(match?.[1] ?? 0), 0);
+  const waitingBefore = await waitingCopies();
   const copyRef = newRef("copy");
   const attemptRef = newRef("try");
   probe(CONTAINERS.client, [
@@ -1778,10 +1785,9 @@ async function unknownCost(j: Omit<Journey, "copies">) {
     ),
   );
   check("the report is accepted", answer.status === 201);
-  const waiting = await eventually(
-    () => j.admin.texts(`/clients/${j.clientId}`, ".notice-warn"),
-    (texts) => texts.some((t) => t.includes("Débiter au coût connu")),
-  );
+  // Waiting once the admin has read this copy's calls.
+  await eventually(waitingCopies, (count) => count > waitingBefore);
+  const waiting = await j.admin.texts(`/clients/${j.clientId}`, ".notice-warn");
   check(
     "the client's page shows it waiting, with « Débiter au coût connu »",
     waiting.some((t) => t.includes("pas de coût connu") && t.includes(APP)),
@@ -2549,10 +2555,17 @@ async function gatewayRestoredAlone(j: Omit<Journey, "copies">) {
 
 async function backupAndRestore(j: Omit<Journey, "copies">) {
   step("Backup while running, restore into fresh volumes");
-  const ledgerBefore = await j.admin.texts(
-    `/clients/${j.clientId}/ledger`,
-    "tbody tr",
-  );
+  // The calls made last are debited at the next sync (ADR 0039): the
+  // ledger is read once a whole sync, 30 seconds, left it as it was.
+  const readLedger = () =>
+    j.admin.texts(`/clients/${j.clientId}/ledger`, "tbody tr");
+  let ledgerBefore = await readLedger();
+  for (let tries = 0; tries < 4; tries += 1) {
+    await Bun.sleep(35_000);
+    const again = await readLedger();
+    if (JSON.stringify(again) === JSON.stringify(ledgerBefore)) break;
+    ledgerBefore = again;
+  }
   const balanceBefore = (await balanceOf(j)).balanceHundredths;
   const usageBefore = sh([
     "docker",

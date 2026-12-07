@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0039
 
 # The admin holds the credit ledger; invoices stay in the e-invoicing platform
 
@@ -12,7 +12,10 @@ ADR 0019).
 - **Append-only movements**, in integer hundredths of a credit, positive
   when credits enter, negative when they leave:
   - **grant**: the credits of an invoice, when its reference is recorded;
-  - **debit**: a copy, when its app reports it finished (ADR 0019);
+  - **debit**: a copy, when its app reports it finished (ADR 0019); since
+    ADR 0039, the completed calls of a copy ref, or an app's `internal`
+    calls, ended since the last ledger sync, under the key
+    `debit:<app>:<copyRef>:<last usage record read>`;
   - **refund**: a copy's debit given back to the client, in full, at most
     once per copy, with a required note;
   - **adjustment**: a signed correction, with a required note;

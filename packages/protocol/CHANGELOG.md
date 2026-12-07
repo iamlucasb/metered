@@ -6,6 +6,25 @@ services' versions ([ADR 0030](../../docs/adr/0030-protocol-package-published-to
 each entry says which gateway version its contracts need. Before 1.0.0, a
 minor version may change a contract.
 
+## [Unreleased]
+
+### Needs a gateway after 0.4.0, not released yet
+
+- What the admin debits at each sync, on the gateway's internal API
+  (`endedCallsPageSchema`, `EndedCallsPage`, `copyCallsSchema`,
+  `CopyCalls`, `INTERNAL_API_PATHS.endedCalls`): the calls ended after a
+  usage record, per app and copy ref, completed ones apart from failed
+  ones; and a client state may name the last usage record its balance
+  debited (`debitedThroughUsageId`, optional), the live balance then
+  deducting the calls after it
+  ([ADR 0039](../../docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)).
+  For the admin; a consuming app has no use for them.
+- No change of the consumption API's shapes. What they mean: every
+  completed call is debited, `internal` ones included, and the report no
+  longer debits; a statement line's `debitedHundredths` is the copy's
+  debits so far, which may grow after its report, and `refunded` says all
+  of them were given back.
+
 ## [0.5.0] - 2026-12-05
 
 ### Needs gateway 0.4.0
