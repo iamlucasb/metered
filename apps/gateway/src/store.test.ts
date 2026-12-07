@@ -2,12 +2,17 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_APP_KEY_LIMITS } from "@iamlucasb/metered-protocol";
+import {
+  DEFAULT_APP_KEY_LIMITS,
+  INTERNAL_USAGE_REF,
+} from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NO_USAGE } from "./pricing";
 import {
+  type CallOutcome,
   CLIENT_SPEND_SQL,
   CLIENT_STATE_OF_APP_SQL,
+  ENDED_CALLS_SQL,
   MONTH_SQL,
   openStore,
 } from "./store";
@@ -175,6 +180,7 @@ describe("a store written before the live balance", () => {
       },
       receivedAt: "2030-01-15T10:00:00.000Z",
       spentMicroUsd: 2_000_000,
+      copiesMicroUsd: [2_000_000],
     });
     store.close();
   });
@@ -515,6 +521,283 @@ describe("consumption report ids", () => {
     const first = report(store, "copy_ref_example_00000001", T0);
     const second = report(store, "copy_ref_example_00000002", T0 - 3_600_000);
     expect(second).toBe(first + 1);
+    store.close();
+  });
+});
+
+describe("usage record ids", () => {
+  const microsOf = (at: string) => Date.parse(at) * 1000;
+  const ids = (store: ReturnType<typeof openStore>) =>
+    store.endedCalls({ after: 0, limit: 1000 }).throughUsageId;
+
+  it("are never below the time their record was written, in microseconds, nor given twice to a store restored from an earlier backup", () => {
+    const path = join(dir, "gateway.sqlite");
+    const live = openStore(path);
+    live.recordUsage(call("2030-01-15T10:00:00.000Z", 1, 1_000));
+    expect(ids(live)).toBe(microsOf("2030-01-15T10:00:00.000Z"));
+    const backup = join(dir, "backup.sqlite");
+    new Database(path).run(`VACUUM INTO '${backup}'`);
+    live.recordUsage(call("2030-01-15T10:01:00.000Z", 1, 1_000));
+    const lost = ids(live);
+    live.close();
+
+    // The admin has debited through `lost`; the restored store must not
+    // give that id, or one under it, to a new call.
+    const restored = openStore(backup);
+    restored.recordUsage(call("2030-01-15T10:02:00.000Z", 1, 1_000));
+    expect(ids(restored)).toBeGreaterThan(lost);
+    restored.close();
+  });
+
+  it("keep increasing when the clock goes back, and for the calls a stopped gateway left started", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.recordUsage(call("2030-01-15T10:00:00.000Z", 1, 1_000));
+    const first = ids(store);
+    store.recordUsage(call("2030-01-15T09:00:00.000Z", 1, 1_000));
+    expect(ids(store)).toBe(first + 1);
+    store.recordCallStart({
+      ...call("2030-01-15T08:00:00.000Z", 1, null),
+    });
+    store.endInterruptedCalls("2030-01-15T07:00:00.000Z");
+    expect(ids(store)).toBe(first + 3);
+    store.close();
+  });
+});
+
+describe("ended calls", () => {
+  const ended = (
+    copyRef: string,
+    costMicroUsd: number | null,
+    fields: { status?: number; outcome?: CallOutcome; app?: string } = {},
+  ) => ({
+    ...call("2030-01-15T10:00:00.000Z", 1, costMicroUsd),
+    copyRef,
+    attemptRef: copyRef,
+    ...fields,
+  });
+  const OTHER_REF = "d9e3c7f5b2fa5a1cab8e4d6f3a2b1cad";
+
+  it("totals the calls ended after a record per app and copy ref: completed under 400 apart, failed ones counted, started ones left for when they end", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.recordUsage(ended(COPY_REF, 1_000));
+    const after = store.endedCalls({ after: 0, limit: 1000 }).throughUsageId;
+    // Another attempt of the same copy: the same copy ref, counted together.
+    store.recordUsage({ ...ended(COPY_REF, 2_000), attemptRef: OTHER_REF });
+    store.recordUsage(ended(COPY_REF, 50, { status: 429 }));
+    store.recordUsage(ended(COPY_REF, null, { outcome: "timeout" }));
+    store.recordUsage(ended(COPY_REF, null, { outcome: "aborted" }));
+    store.recordUsage({
+      ...ended(INTERNAL_USAGE_REF, 300),
+      at: "2030-01-15T10:05:00.000Z",
+    });
+    store.recordUsage(ended(INTERNAL_USAGE_REF, null));
+    store.recordUsage(ended(OTHER_REF, 4_000, { app: "other-app" }));
+    const started = store.recordCallStart(ended(COPY_REF, null));
+    const page = store.endedCalls({ after, limit: 1000 });
+    expect(page).toEqual({
+      throughUsageId: started,
+      more: false,
+      copies: [
+        {
+          app: "other-app",
+          copyRef: OTHER_REF,
+          completedCalls: 1,
+          costMicroUsd: 4_000,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 0,
+          lastEndedAt: "2030-01-15T10:00:00.000Z",
+        },
+        {
+          app: "sample-app",
+          copyRef: COPY_REF,
+          completedCalls: 1,
+          costMicroUsd: 2_000,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 3,
+          lastEndedAt: "2030-01-15T10:00:00.000Z",
+        },
+        {
+          app: "sample-app",
+          copyRef: INTERNAL_USAGE_REF,
+          completedCalls: 2,
+          costMicroUsd: 300,
+          completedCallsWithUnknownCost: 1,
+          failedCalls: 0,
+          lastEndedAt: "2030-01-15T10:05:00.000Z",
+        },
+      ],
+    });
+    // The call in flight ends: under a new id, after the page.
+    store.recordUsage(ended(COPY_REF, 700), started);
+    expect(
+      store.endedCalls({ after: page.throughUsageId, limit: 1000 }).copies,
+    ).toEqual([
+      expect.objectContaining({ copyRef: COPY_REF, completedCalls: 1 }),
+    ]);
+    store.close();
+  });
+
+  it("pages by records, each page after the last record of the one before, no call in two pages", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    for (let i = 0; i < 5; i += 1) store.recordUsage(ended(COPY_REF, 100));
+    const first = store.endedCalls({ after: 0, limit: 2 });
+    expect(first).toMatchObject({
+      more: true,
+      copies: [{ completedCalls: 2, costMicroUsd: 200 }],
+    });
+    const second = store.endedCalls({ after: first.throughUsageId, limit: 2 });
+    const third = store.endedCalls({ after: second.throughUsageId, limit: 2 });
+    expect(second).toMatchObject({
+      more: true,
+      copies: [{ completedCalls: 2 }],
+    });
+    expect(third).toMatchObject({
+      more: false,
+      copies: [{ completedCalls: 1 }],
+    });
+    expect(store.endedCalls({ after: third.throughUsageId, limit: 2 })).toEqual(
+      { throughUsageId: third.throughUsageId, copies: [], more: false },
+    );
+    store.close();
+  });
+
+  it("starts a first reader at the last record, with no call", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    expect(store.lastUsageId()).toBe(0);
+    store.recordUsage(ended(COPY_REF, 100));
+    const last = store.endedCalls({ after: 0, limit: 10 }).throughUsageId;
+    expect(store.lastUsageId()).toBe(last);
+    store.close();
+  });
+
+  it("reads them through the primary key, scanning no table", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.close();
+    const db = new Database(join(dir, "gateway.sqlite"), { strict: true });
+    const plan = db
+      .query<{ detail: string }, [number, number]>(
+        `EXPLAIN QUERY PLAN ${ENDED_CALLS_SQL}`,
+      )
+      .all(0, 10)
+      .map((row) => row.detail);
+    expect(plan).toContain(
+      "SEARCH r USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)",
+    );
+    for (const detail of plan) expect(detail).not.toMatch(/^SCAN /);
+    db.close();
+  });
+});
+
+describe("a client state that names the calls its balance debited", () => {
+  const RULES = { thresholdFloorHundredths: -5_000, maxVersionStep: 1_000 };
+  const state = {
+    clientId: 1,
+    version: 1,
+    balanceHundredths: 10_000,
+    blockingThresholdHundredths: 0,
+    rateHundredthsPerMillionUsd: 2_300_000_000,
+    apps: ["sample-app"],
+  };
+
+  it("counts the calls after that record, those ended before the state came included, and splits off per copy the calls a debit will cover", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.recordUsage(call("2030-01-15T10:00:00.000Z", 1, 1_000));
+    const debited = store.lastUsageId();
+    // Ended after the admin read the calls, before its state came.
+    store.recordUsage(call("2030-01-15T10:01:00.000Z", 1, 2_000));
+    store.recordUsage({
+      ...call("2030-01-15T10:01:00.000Z", 1, 500),
+      copyRef: INTERNAL_USAGE_REF,
+      attemptRef: INTERNAL_USAGE_REF,
+    });
+    store.recordUsage({
+      ...call("2030-01-15T10:01:00.000Z", 1, 40),
+      status: 500,
+    });
+    store.acceptClientState(
+      { ...state, debitedThroughUsageId: debited },
+      RULES,
+      "2030-01-15T10:02:00.000Z",
+    );
+    expect(store.clientSpend("sample-app")).toMatchObject({
+      state: { debitedThroughUsageId: debited },
+      spentMicroUsd: 2_540,
+      copiesMicroUsd: [2_000, 500],
+    });
+    expect(store.clientStates()).toEqual([
+      { ...state, debitedThroughUsageId: debited },
+    ]);
+    store.close();
+  });
+
+  it("is served without it when the admin did not name one", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.acceptClientState(state, RULES, "2030-01-15T10:02:00.000Z");
+    expect(store.clientStates()).toEqual([state]);
+    store.close();
+  });
+
+  it("opens a store written before it, its states as they were, then keeps it", () => {
+    const path = join(dir, "gateway.sqlite");
+    const old = openStore(path);
+    old.acceptClientState(state, RULES, "2030-01-15T10:00:00.000Z");
+    old.close();
+    const db = new Database(path, { strict: true });
+    db.run("ALTER TABLE client_states DROP COLUMN debited_through_usage_id");
+    db.close();
+    const store = openStore(path);
+    expect(store.clientStates()).toEqual([state]);
+    store.acceptClientState(
+      { ...state, version: 2, debitedThroughUsageId: 7 },
+      RULES,
+      "2030-01-15T10:01:00.000Z",
+    );
+    expect(store.clientStates()).toEqual([
+      { ...state, version: 2, debitedThroughUsageId: 7 },
+    ]);
+    store.close();
+    // Opened again: nothing to add.
+    openStore(path).close();
+  });
+});
+
+describe("the admin's debits of the reports", () => {
+  it("takes the copy's debits so far, as they change, a refund included and undone by a later debit", () => {
+    const store = openStore(join(dir, "gateway.sqlite"));
+    store.recordUsage(call("2030-01-15T10:00:00.000Z", 1, 1_000));
+    store.recordConsumptionReport(
+      "sample-app",
+      {
+        copyRef: COPY_REF,
+        attemptRef: COPY_REF,
+        finishedAt: "2030-01-15T10:00:00.000Z",
+      },
+      "2030-01-15T10:00:01.000Z",
+    );
+    const [report] = store.consumptionReports({ after: 0, limit: 10 }).reports;
+    const reportId = report?.id ?? 0;
+    const lineOf = () => store.statement("sample-app", "2030-01").lines[0];
+    expect(
+      store.recordConsumptionDebits([
+        { reportId, debitedHundredths: 100, refunded: false },
+      ]),
+    ).toEqual({ recorded: 1, refused: 0 });
+    expect(
+      store.recordConsumptionDebits([
+        { reportId, debitedHundredths: 100, refunded: true },
+      ]),
+    ).toEqual({ recorded: 1, refused: 0 });
+    expect(lineOf()).toMatchObject({ debitedHundredths: 100, refunded: true });
+    // The copy redone: its new calls debited, the refund stays given.
+    store.recordConsumptionDebits([
+      { reportId, debitedHundredths: 40, refunded: false },
+    ]);
+    expect(lineOf()).toMatchObject({ debitedHundredths: 40, refunded: false });
+    expect(
+      store.recordConsumptionDebits([
+        { reportId: reportId + 1, debitedHundredths: 1, refunded: false },
+      ]),
+    ).toEqual({ recorded: 0, refused: 0 });
     store.close();
   });
 });

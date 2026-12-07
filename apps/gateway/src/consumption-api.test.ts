@@ -331,7 +331,7 @@ describe("balance", () => {
     return creditBalanceSchema.parse(await response.json());
   };
 
-  it("answers the live balance: the client state less its apps' calls since, at the client's rate, rounded up", async () => {
+  it("answers the live balance: the client state less its apps' calls since, at the client's rate, each copy's calls half up as their debit, the rest rounded up", async () => {
     gateway.store.replaceCreditBalances({
       asOf: "2030-01-15T10:30:00.000Z",
       balances: [
@@ -363,13 +363,17 @@ describe("balance", () => {
     gateway.store.recordUsage(
       call("2030-01-15T10:40:00.000Z", { costMicroUsd: 1_250_000 }),
     );
-    // An internal call counts too; 1 µ$ is 0.0023 hundredths, rounded up.
+    // An internal call counts too: 3 000 µ$ is 6.9 hundredths, debited as
+    // 7; a failed call, never debited, 1 µ$ rounded up to 1.
     gateway.store.recordUsage(
       call("2030-01-15T10:41:00.000Z", {
         copyRef: "internal",
         attemptRef: "internal",
-        costMicroUsd: 1,
+        costMicroUsd: 3_000,
       }),
+    );
+    gateway.store.recordUsage(
+      call("2030-01-15T10:41:00.000Z", { status: 500, costMicroUsd: 1 }),
     );
     // Another app's call is another client's.
     gateway.store.recordUsage(
@@ -379,7 +383,7 @@ describe("balance", () => {
       }),
     );
     expect(await readBalance()).toMatchObject({
-      balanceHundredths: 12_345 - 2_875 - 1,
+      balanceHundredths: 12_345 - 2_875 - 7 - 1,
       thresholdHundredths: -500,
       blocked: false,
     });
@@ -440,7 +444,7 @@ describe("balance", () => {
       blocked: false,
     });
     gateway.store.recordUsage(
-      call("2030-01-15T10:41:00.000Z", { costMicroUsd: 1 }),
+      call("2030-01-15T10:41:00.000Z", { status: 500, costMicroUsd: 1 }),
     );
     expect(await readBalance()).toMatchObject({
       balanceHundredths: -1,

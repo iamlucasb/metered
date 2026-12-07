@@ -12,6 +12,7 @@ import {
   consumptionDebitsSchema,
   createSignedRequestVerifier,
   creditBalancesSchema,
+  type EndedCallsPage,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthSchema,
@@ -47,6 +48,8 @@ export type InternalApiDependencies = {
     | "usageDays"
     | "monthUsageByApp"
     | "copyUsage"
+    | "lastUsageId"
+    | "endedCalls"
     | "addAppSigningKey"
     | "listAppSigningKeys"
     | "revokeAppSigningKey"
@@ -98,6 +101,9 @@ const COPY_LIST_LIMIT = 200;
 
 /** The most consumption reports one page holds. */
 const REPORT_PAGE_LIMIT = 500;
+
+/** The most usage records one page of ended calls covers. */
+const ENDED_CALLS_PAGE_RECORDS = 5_000;
 
 /** The signed body of a request, as JSON; undefined when it is not. */
 function jsonBody(c: Context<{ Variables: { body: Uint8Array } }>): unknown {
@@ -231,6 +237,24 @@ export function createInternalApi(
     return c.body(`${output}\n`, 200, {
       "content-type": "text/tab-separated-values; charset=utf-8",
     });
+  });
+
+  app.get(INTERNAL_API_PATHS.endedCalls, (c) => {
+    const query = c.req.query("after");
+    if (query === undefined) {
+      return c.json<EndedCallsPage>({
+        throughUsageId: store.lastUsageId(),
+        copies: [],
+        more: false,
+      });
+    }
+    const after = Number(query);
+    if (!/^\d+$/.test(query) || !Number.isSafeInteger(after)) {
+      return apiError(400, "invalid_cursor", "after is a whole number.");
+    }
+    return c.json<EndedCallsPage>(
+      store.endedCalls({ after, limit: ENDED_CALLS_PAGE_RECORDS }),
+    );
   });
 
   app.get(INTERNAL_API_PATHS.appKeys, (c) =>
