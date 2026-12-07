@@ -555,8 +555,23 @@ the direct-route windows. Once an invoice confirms a price, set its
 
 ## Alerts
 
-The gateway and the admin write JSON lines (metadata only, ADR 0005), and
-nothing else tells you when something goes wrong. Watch at least:
+The gateway and the admin write JSON lines (metadata only, ADR 0005).
+With mail set up (`SMTP_HOST`, `OPERATOR_EMAIL`), the admin also mails you
+([ADR 0040](adr/0040-operator-mails-from-a-durable-queue-and-the-gateways-alert-counts.md)):
+
+- **security mails**: each sign-in with a passkey, passkey added and
+  recovery code used, with its time and the passkey's name or the codes
+  left; the first at once, the others of the next 15 minutes together;
+- **the gateway's alerts**, read at each sync: a safety cap reached, calls
+  of unknown usage, calls without a price, calls interrupted, and refusals
+  in bulk (more than 50 calls refused within 5 minutes, per error type);
+  the first of a kind at once, the others of the next hour together,
+  counts summed.
+
+A mail that does not go out stays queued and is retried every 30 seconds
+(`mail not sent`). The mails do not cover a usage record not written, a
+container that dies, the admin's own failures or the internal API's
+refusals: watch at least:
 
 | Line or event                                                  | Service | Meaning                                                                                                     |
 | -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
@@ -569,7 +584,8 @@ nothing else tells you when something goes wrong. Watch at least:
 | `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state.                         |
 | `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
 | `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
-| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach.                                                                |
+| `mail not sent`                                                | admin   | The SMTP server refused or was out of reach: a reminder or an operator mail waits.                          |
+| `gateway alerts not read`                                      | admin   | The admin could not read the gateway's alerts (an older gateway, or out of reach): no alert mail meanwhile. |
 | `exchange rate refused`, `exchange rate check failed`          | admin   | The ECB's rate moved too far, or its file could not be read: the last rate stays (ADR 0036).                |
 | a container that dies or restarts (`die`, `oom` events)        | Docker  | A crash or the memory limit; for the gateway, its calls in flight are interrupted.                          |
 
@@ -606,7 +622,7 @@ if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
 for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
   "debits refused by the gateway" "gateway reports in conflict" \
   "client states refused by the gateway" "exchange rate refused" \
-  "admin not started"; do
+  "gateway alerts not read" "admin not started"; do
   n=$(count "$ADMIN" "$msg")
   if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
 done
@@ -633,8 +649,8 @@ waiting for the summary. Read the lines themselves on the host
 (`docker logs --since 10m <gateway-container> | grep '"msg":"usage unknown"'`).
 A redeploy recreates the containers: expect a `die` event then.
 
-Mails from the admin for these alerts, and a security mail on sign-in, a
-passkey added and a recovery code used, are not built yet.
+With the admin's mails, this watcher is a second channel: keep it for the
+container events and the admin's own lines, which no mail reports.
 
 ## Backups
 
