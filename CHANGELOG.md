@@ -92,6 +92,11 @@ see the Admin entry.
 - A job runs `deploy/test-backup-restore.sh` (the tiers included) and
   shellcheck on the deploy scripts, on every pull request.
 
+### Docs
+
+- The runbook's client settings: how to set a tariff so one credit is worth
+  a reference copy.
+
 ## [0.4.0] - 2026-12-05
 
 A call may ask the gateway for a region, `/eu/…`, and is served there or
