@@ -147,6 +147,10 @@ calls no debit will cover (earlier attempts, copies never reported,
 debits only: the balance an app reads may therefore go back up when the
 next state arrives, by the cost of the calls that were not debited.
 
+Decided, not built yet (#53): every call will be debited, `internal` calls
+included, so that the balance never goes back up. Until then, this section
+describes what the code does.
+
 ### On every AI call
 
 Every response the gateway relays from a provider, an error included,
