@@ -35,6 +35,13 @@ contracts: read the upgrade notes of each version
 - A job runs `deploy/test-backup-restore.sh` (the tiers included) and
   shellcheck on the deploy scripts, on every pull request.
 
+### Docs
+
+- `docs/consuming-apps.md`: `internal` calls are never debited, but lower
+  the live balance until the admin's next client state, which may then go
+  back up by the cost of the calls not debited. The runbook's client
+  settings: how to set a tariff so one credit is worth a reference copy.
+
 ## [0.4.0] - 2026-12-05
 
 A call may ask the gateway for a region, `/eu/…`, and is served there or

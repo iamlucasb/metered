@@ -25,7 +25,11 @@ fictitious values.
 Each call of a copy carries `X-Copy-Ref` and `X-Attempt-Ref`: opaque random
 ids of 16 to 64 characters of `A-Z a-z 0-9 _ -`, both or neither. A retry of
 the copy is a new attempt ref. Calls tied to no copy carry neither: they go
-under `internal` and are never debited.
+under `internal`. The ledger debits copies only (section 4), so an
+`internal` call is never debited; but, like every call, it lowers the live
+balance as soon as it ends (section 5), and counts against the blocking
+threshold, until the admin's next client state brings the balance back to
+the ledger's.
 
 ## 2. Keys
 
@@ -124,8 +128,8 @@ Idempotency-Key: <copyRef>
   price list) is recorded but waits in the admin: its statement line stays
   `null` until the operator decides.
 - The debit is the real cost of the **reported attempt's calls ended before
-  the report**, priced by the operator. Earlier attempts and copies never
-  reported (failed in the app) are not debited.
+  the report**, priced by the operator. Earlier attempts, copies never
+  reported (failed in the app) and `internal` calls are not debited.
 - Report after the last call of the attempt has ended: a call still running
   is not counted.
 
@@ -135,6 +139,13 @@ The gateway is the authority on credits (ADR 0032): before each AI call it
 computes the client's **live balance**, the last state the admin sent it
 less the cost of the client's calls ended since, and refuses the call when
 that balance is **strictly under the client's blocking threshold**.
+
+The live balance counts **every** call ended since that state, at its real
+cost in the client's credits: a copy's calls before its debit, and the
+calls no debit will cover (earlier attempts, copies never reported,
+`internal` calls). Each new state starts from the ledger, which holds the
+debits only: the balance an app reads may therefore go back up when the
+next state arrives, by the cost of the calls that were not debited.
 
 ### On every AI call
 

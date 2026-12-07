@@ -1093,7 +1093,15 @@ references.
 4. **Settings.** « Paramètres »: its tariff (credit price, multiple of real
    cost), its blocking and alert thresholds and its contact details, saved
    with one « Enregistrer »; an example works a copy of 0,10 USD through
-   the tariff and rate in force, in credits and euros. The blocking threshold may be negative, an
+   the tariff and rate in force, in credits and euros. To make one credit
+   worth a reference copy, a copy whose real cost is `C` USD at an exchange
+   rate of `R` euros a dollar, set the multiple to the credit price in
+   euros ÷ (`C` × `R`): with a credit at 1,00 EUR, a reference copy of
+   0,05 USD and 0,80 EUR a dollar (fictitious values), a multiple of 25. A
+   copy costs its share of a credit (half the real cost, 0,50 credit), and
+   the live balance counts `internal` calls at the same tariff. When the
+   price list or the rate moves the reference copy's cost, set the tariff
+   again. The blocking threshold may be negative, an
    overdraft, down to `THRESHOLD_FLOOR_CREDITS` (−50 credits by default;
    set the same value in `admin.env` and `gateway.env`). A new tariff
    applies to the copies reported from then on; « Historique » lists the

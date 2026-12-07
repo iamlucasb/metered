@@ -47,6 +47,22 @@ describe("debitOf", () => {
     expect(debitOf(10_000_000_000, PRICING)).toBe(4_000_000);
   });
 
+  it("makes one credit worth a reference copy, and a shorter copy its share, with multiple = credit price ÷ (its cost × rate)", () => {
+    // The runbook's example: a reference copy of 0.05 USD at 0.80 EUR a
+    // dollar, a credit at 1.00 EUR: multiple 1.00 ÷ (0.05 × 0.80) = 25.
+    const perReferenceCopy = {
+      microEurPerUsd: 800_000,
+      costMultipleThousandths: 25_000,
+      creditPriceMicroEur: 1_000_000,
+    };
+    expect(debitOf(50_000, perReferenceCopy)).toBe(100);
+    expect(debitOf(40_000, perReferenceCopy)).toBe(80);
+    expect(debitOf(25_000, perReferenceCopy)).toBe(50);
+    // The live balance counts every call at the same client rate: 20
+    // credits a dollar, so a call of no copy at 0.45 USD lowers it by 9.
+    expect(clientRateOf(perReferenceCopy)).toBe(2_000_000_000);
+  });
+
   it("takes a multiple with decimals", () => {
     // 1 USD × 0.80 × 1.125 ÷ 0.50 = 1.80 credits.
     expect(
