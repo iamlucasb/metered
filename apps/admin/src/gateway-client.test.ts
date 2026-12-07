@@ -216,6 +216,15 @@ describe("gateway client: consumption and signing keys", () => {
     ]);
   });
 
+  it("reads the alerts the gateway counted since it started, signed", async () => {
+    gateway.alerts = {
+      runId: "run-0000000000000001",
+      startedAt: "2030-01-15T08:00:00.000Z",
+      counts: [{ kind: "call_refused", reason: "invalid_app_key", count: 7 }],
+    };
+    expect(await client.gatewayAlerts()).toEqual(gateway.alerts);
+  });
+
   it("sends client states, and reads why the gateway refuses one", async () => {
     const state = {
       clientId: 1,
