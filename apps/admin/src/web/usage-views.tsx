@@ -356,7 +356,7 @@ function priceAttention(input: {
       level: "warn",
       title: "Contrôle de la grille impossible",
       detail: `models.dev illisible (${check.reason ?? "inconnu"})`,
-      href: "/prices#check",
+      href: "/prices/advanced#check",
     });
   }
   // Findings about another version than the active one are stale.
@@ -370,7 +370,7 @@ function priceAttention(input: {
         level: "warn",
         title: `${formatCount(differs.length)} prix diffèrent de models.dev`,
         detail: `${formatCountOf(new Set(differs.map((f) => f.model)).size, "modèle", "modèles")} de la grille en service`,
-        href: "/prices#check",
+        href: "/prices/advanced#check",
       });
     }
     const announced = new Map<string, { model: string; effectiveOn: string }>();
@@ -384,7 +384,7 @@ function priceAttention(input: {
         level: "info",
         title: `Prix annoncé au ${formatDay(effectiveOn)}`,
         detail: `${model}, d'après models.dev`,
-        href: "/prices#check",
+        href: "/prices/advanced#check",
       });
     }
   }
@@ -393,7 +393,7 @@ function priceAttention(input: {
       level: "info",
       title: `${formatCountOf(input.openDrafts, "brouillon", "brouillons")} de grille à approuver`,
       detail: "rien ne change sans vous",
-      href: "/prices#drafts",
+      href: "/prices/advanced#drafts",
     });
   }
   return items;

@@ -460,6 +460,7 @@ function DraftsPanel(props: {
           csrfToken={props.session.csrfToken}
           class="stack"
         >
+          <input type="hidden" name="from" value="advanced" />
           <label>
             Commit (40 caractères)
             <input
@@ -578,7 +579,58 @@ function OwnPricesPanel(props: {
   );
 }
 
+/**
+ * The price list in simple mode: the list in force, and its update from
+ * models.dev's latest commit, a draft to approve.
+ */
 export function PricesView(props: {
+  session: PageSession;
+  priceList: PriceList;
+  ownPrices: readonly OwnPrice[];
+  /** Open drafts against the list in force, to approve. */
+  openDrafts: readonly PriceDraft[];
+  notice: Notice | null;
+}) {
+  return (
+    <Page
+      title="Grille de prix"
+      screen="prices"
+      session={props.session}
+      notice={props.notice}
+      actions={
+        <>
+          <ActionForm
+            action="/prices/import"
+            csrfToken={props.session.csrfToken}
+            class="inline"
+          >
+            <button type="submit">Mettre à jour depuis models.dev</button>
+          </ActionForm>
+          <a href="/prices/advanced">Avancé</a>
+        </>
+      }
+    >
+      {props.openDrafts.length > 0 && (
+        <p class="notice notice-info">
+          {props.openDrafts.map((draft, index) => (
+            <>
+              {index > 0 && ", "}
+              <a href={`/prices/drafts/${draft.id}`}>brouillon n° {draft.id}</a>
+            </>
+          ))}{" "}
+          à approuver.
+        </p>
+      )}
+      <ActiveListPanel
+        priceList={props.priceList}
+        ownPrices={props.ownPrices}
+      />
+    </Page>
+  );
+}
+
+/** « Avancé »: drafts and their imports, own prices, the check's details. */
+export function PricesAdvancedView(props: {
   session: PageSession;
   priceList: PriceList;
   ownPrices: readonly OwnPrice[];
@@ -590,21 +642,13 @@ export function PricesView(props: {
 }) {
   return (
     <Page
-      title="Grille de prix"
+      title="Avancé"
       screen="prices"
+      crumbs={[{ href: "/prices", label: "Grille de prix" }]}
       session={props.session}
       notice={props.notice}
       actions={<DialogButton dialog="import">Importer</DialogButton>}
     >
-      <ActiveListPanel
-        priceList={props.priceList}
-        ownPrices={props.ownPrices}
-      />
-      <CheckPanel
-        check={props.check}
-        activeVersion={props.priceList.version}
-        session={props.session}
-      />
       <DraftsPanel
         drafts={props.drafts}
         activeVersion={props.priceList.version}
@@ -612,6 +656,11 @@ export function PricesView(props: {
         session={props.session}
       />
       <OwnPricesPanel ownPrices={props.ownPrices} session={props.session} />
+      <CheckPanel
+        check={props.check}
+        activeVersion={props.priceList.version}
+        session={props.session}
+      />
     </Page>
   );
 }

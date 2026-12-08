@@ -1303,7 +1303,7 @@ describe("admin: price list from models.dev", () => {
     gateway.priceLists.push(LIST_OF_RECORDED_MODELS);
   });
 
-  it("shows the version active on the gateway, its prices to confirm highlighted, and how to change it", async () => {
+  it("shows the version active on the gateway, its prices to confirm highlighted, and how to update it", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/prices");
     expect(page).toContain("operator-7");
@@ -1312,7 +1312,38 @@ describe("admin: price list from models.dev", () => {
       /<tr class="to-confirm">\s*<td[^>]*>[\s\S]*?mistral-ocr-4-1/,
     );
     expect(page).toContain("Fixer ce prix moi-même");
-    expect(page).toContain("Importer un brouillon");
+    expect(page).toMatch(
+      /<form method="post" action="\/prices\/import"[^>]*>[\s\S]*?Mettre à jour depuis models\.dev<\/button>/,
+    );
+    expect(page).toContain('<a href="/prices/advanced">Avancé</a>');
+  });
+
+  it("keeps drafts, own prices and the check under « Avancé », the list in force alone on the price list", async () => {
+    const browser = await signedInBrowser();
+    const content = (page: string) =>
+      page.split('<main class="content">')[1] ?? "";
+    const simple = content(await browser.page("/prices"));
+    for (const title of ["Brouillons", "Vos prix", "Contrôle models.dev"]) {
+      expect(simple, title).not.toContain(`<h2>${title}</h2>`);
+    }
+    expect(simple).toContain("<h2>Grille en service</h2>");
+    const advanced = content(await browser.page("/prices/advanced"));
+    for (const title of ["Brouillons", "Vos prix", "Contrôle models.dev"]) {
+      expect(advanced, title).toContain(`<h2>${title}</h2>`);
+    }
+    expect(advanced).toContain("Importer un brouillon");
+    expect(advanced).not.toContain("<h2>Grille en service</h2>");
+  });
+
+  it("updates from models.dev's latest commit in one click: a draft to approve", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/import");
+    expect(response.headers.get("location")).toBe("/prices/drafts/1");
+    expect(prices.draft(1)?.commit).toBe(RECORDED_COMMIT);
+    expect(await browser.page("/prices")).toContain(
+      '<a href="/prices/drafts/1">brouillon n° 1</a> à approuver',
+    );
   });
 
   it("imports a draft from the latest commit, and shows its differences field by field", async () => {
@@ -1341,8 +1372,11 @@ describe("admin: price list from models.dev", () => {
     const response = await browser.form("/prices/import", {
       commit: "fabb3f5",
       added: "",
+      from: "advanced",
     });
-    expect(response.headers.get("location")).toBe("/prices?error=commit");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?error=commit",
+    );
     expect(prices.drafts()).toEqual([]);
   });
 
@@ -1420,11 +1454,13 @@ describe("admin: price list from models.dev", () => {
     );
     expect(form).toContain('value="mistral-ocr-4-1"');
     const response = await browser.form("/prices/own", OWN_PRICE);
-    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=own-price",
+    );
     expect(prices.ownPrices()).toMatchObject([
       { model: "mistral-ocr-4-1", field: "page", microUsd: 5_000 },
     ]);
-    const page = await browser.page("/prices");
+    const page = await browser.page("/prices/advanced");
     expect(page).toContain("Read on the official page.");
     await browser.form("/prices/import", {
       commit: RECORDED_COMMIT,
@@ -1461,7 +1497,9 @@ describe("admin: price list from models.dev", () => {
       "price.cachedInput": "",
       "price.output": "10",
     });
-    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=own-price",
+    );
     expect(
       prices.ownPrices().map(({ field, microUsd }) => [field, microUsd]),
     ).toEqual([
@@ -1479,7 +1517,7 @@ describe("admin: price list from models.dev", () => {
     });
     await browser.page("/prices/own");
     await browser.form("/prices/own", OWN_PRICE);
-    const notice = await browser.page("/prices?ok=own-price");
+    const notice = await browser.page("/prices/advanced?ok=own-price");
     expect(notice).toContain("Absent du brouillon n° 1 : réimportez-le.");
     expect(notice).toContain('action="/prices/drafts/1/reimport"');
     expect(await browser.page("/prices/drafts/1")).toContain(
@@ -1528,12 +1566,18 @@ describe("admin: price list from models.dev", () => {
     const browser = await signedInBrowser();
     await browser.page("/prices");
     const response = await browser.form("/prices/check");
-    expect(response.headers.get("location")).toBe("/prices?ok=checked");
-    const page = await browser.page("/prices");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=checked",
+    );
+    const page = await browser.page("/prices/advanced");
     expect(page).toContain("Contrôle models.dev");
     expect(page).toContain("gemini-3.8-flash");
+    // The daily check surfaces in « À traiter » alone.
+    expect(await browser.page("/prices")).not.toContain("Écarts le");
     const overview = await browser.page("/");
-    expect(overview).toMatch(/\d+ prix diffèrent de models\.dev/);
+    expect(overview).toMatch(
+      /<a href="\/prices\/advanced#check">\d+ prix diffèrent de models\.dev/,
+    );
   });
 
   it("lists a check it could not make among what to look at, and changes nothing", async () => {
