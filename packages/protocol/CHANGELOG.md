@@ -8,7 +8,7 @@ minor version may change a contract.
 
 ## [Unreleased]
 
-### Needs a gateway after 0.4.0, not released yet
+### Needs gateway 0.5.0
 
 - What the admin debits at each sync, on the gateway's internal API
   (`endedCallsPageSchema`, `EndedCallsPage`, `copyCallsSchema`,
