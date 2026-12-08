@@ -80,3 +80,17 @@ export function eurosOfCredits(
     roundSigned(BigInt(hundredths) * BigInt(creditPriceMicroEur), 100n),
   );
 }
+
+/**
+ * The credits an invoice grants at a credit price: its amount before tax
+ * in cents ÷ the price in micro-euros, in hundredths, half up.
+ */
+export function creditsOfAmount(
+  amountCents: number,
+  creditPriceMicroEur: number,
+): number {
+  // cents × 10⁴ µ€ per cent × 100 hundredths ÷ µ€ a credit.
+  return Number(
+    roundHalfUp(BigInt(amountCents) * 1_000_000n, BigInt(creditPriceMicroEur)),
+  );
+}

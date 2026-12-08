@@ -4,13 +4,17 @@ import type { AuditLog } from "./audit-log";
 
 /**
  * The operator's settings of « Réglages » that are not billing versions:
- * the name that signs the mails to clients. Each change is journaled.
+ * the name that signs the mails to clients, and whether invoice reminders
+ * go out. Each change is journaled.
  */
 export type OperatorSettings = {
   /** The name that signs the mails to clients; null until it is set. */
   operatorName(): string | null;
   /** An empty name takes the signature off. */
   setOperatorName(name: string): void;
+  /** Whether unpaid invoices are reminded (ADR 0041); on until turned off. */
+  invoiceRemindersOn(): boolean;
+  setInvoiceReminders(on: boolean): void;
 };
 
 export function createOperatorSettings(dependencies: {
@@ -39,11 +43,23 @@ export function createOperatorSettings(dependencies: {
     write.run("operator_name", name, new Date(now()).toISOString());
     auditLog.append("operator", "settings.operator_name_set", { name });
   });
+  const setInvoiceReminders = db.transaction((on: boolean) => {
+    write.run(
+      "invoice_reminders",
+      on ? "on" : "off",
+      new Date(now()).toISOString(),
+    );
+    auditLog.append("operator", "settings.invoice_reminders_set", {
+      invoiceReminders: on,
+    });
+  });
   return {
     operatorName() {
       const value = read.get("operator_name")?.value ?? "";
       return value === "" ? null : value;
     },
     setOperatorName: (name) => setOperatorName.immediate(name.trim()),
+    invoiceRemindersOn: () => read.get("invoice_reminders")?.value !== "off",
+    setInvoiceReminders: (on) => setInvoiceReminders.immediate(on),
   };
 }

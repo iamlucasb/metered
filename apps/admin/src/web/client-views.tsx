@@ -1500,6 +1500,10 @@ export function ClientBillingView(props: {
   /** The latest adjustments, newest first. */
   adjustments: readonly Movement[];
   reminders: readonly ReminderListing[];
+  /** Whether unpaid invoices are reminded: said in the invoice dialog. */
+  invoiceReminders: boolean;
+  /** The client's credit price in force, the invoice dialog's default. */
+  creditPrice: number | null;
   /** The idempotency key of the adjustment form. */
   adjustmentKey: string;
   today: string;
@@ -1698,7 +1702,7 @@ export function ClientBillingView(props: {
                     {reminder.withdrawn ? (
                       <span
                         class="badge badge-muted"
-                        title="Facture payée ou annulée avant l'envoi"
+                        title="Non envoyée : facture payée ou annulée, ou relances désactivées"
                       >
                         retirée
                       </span>
@@ -1727,6 +1731,7 @@ export function ClientBillingView(props: {
           csrfToken={session.csrfToken}
           needsRecentCheck
           class="stack"
+          creditsFromAmount
         >
           <label>
             N° de facture
@@ -1742,7 +1747,7 @@ export function ClientBillingView(props: {
             <input name="issuedOn" type="date" required value={props.today} />
           </label>
           <label>
-            Montant (€)
+            Montant HT (€)
             <input
               name="amount"
               required
@@ -1751,14 +1756,31 @@ export function ClientBillingView(props: {
             />
           </label>
           <label>
+            Prix d'un crédit HT (€)
+            <input
+              name="creditPrice"
+              inputmode="decimal"
+              value={
+                props.creditPrice === null ? "" : formatRate(props.creditPrice)
+              }
+            />
+          </label>
+          <label>
             Crédits accordés
             <input
               name="credits"
-              required
               inputmode="decimal"
-              placeholder="200"
+              placeholder="montant ÷ prix d'un crédit"
             />
           </label>
+          <p class="hint">
+            {props.invoiceReminders ? (
+              <>Relances au client à 30, 45 et 60 jours sans paiement.</>
+            ) : (
+              <>Relances désactivées.</>
+            )}{" "}
+            <a href="/settings">Réglages</a>
+          </p>
           <button type="submit">Enregistrer la facture</button>
         </ActionForm>
       </Dialog>

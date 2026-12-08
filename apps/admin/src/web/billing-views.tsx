@@ -439,6 +439,8 @@ export function SettingsView(props: {
   operatorEmail: string | null;
   /** The name that signs the mails to clients; null when not set. */
   operatorName: string | null;
+  /** Whether unpaid invoices are reminded (ADR 0041). */
+  invoiceReminders: boolean;
   notice?: Notice | null;
 }) {
   const { session } = props;
@@ -515,6 +517,38 @@ export function SettingsView(props: {
               </ActionForm>
             </>
           )}
+          <ActionForm
+            action="/settings/invoice-reminders"
+            csrfToken={session.csrfToken}
+            needsRecentCheck
+            class="inline panel-body"
+          >
+            <fieldset>
+              <legend>Relances des factures impayées</legend>
+              <label class="checkbox">
+                <input
+                  type="radio"
+                  name="invoiceReminders"
+                  value="on"
+                  checked={props.invoiceReminders}
+                />
+                À 30, 45 et 60 jours
+              </label>
+              <label class="checkbox">
+                <input
+                  type="radio"
+                  name="invoiceReminders"
+                  value="off"
+                  checked={!props.invoiceReminders}
+                />
+                Désactivées
+              </label>
+            </fieldset>
+            <button type="submit" class="secondary">
+              Enregistrer
+            </button>
+          </ActionForm>
+          <p class="panel-note hint">Les alertes de solde partent toujours.</p>
         </Panel>
       </div>
     </Page>

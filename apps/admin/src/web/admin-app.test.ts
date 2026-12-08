@@ -1835,6 +1835,106 @@ describe("admin: clients", () => {
     expect(ledger.invoices(1)[0]?.paidOn).toBe("2030-01-12");
   });
 
+  it("records an invoice from its amount before tax: its credits at the client's credit price, editable", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    const page = await browser.page(`${base}/billing`);
+    const dialog = page.slice(
+      page.indexOf('id="new-invoice"'),
+      page.indexOf("</form>", page.indexOf('id="new-invoice"')),
+    );
+    expect(dialog).toContain("Montant HT (€)");
+    expect(dialog).toContain("data-credits-from-amount");
+    expect(dialog).toMatch(/name="creditPrice"[^>]*value="0,50"/);
+    expect(dialog).toContain(
+      "Relances au client à 30, 45 et 60 jours sans paiement.",
+    );
+    // Credits left empty: the amount ÷ the credit price.
+    const recorded = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "0,50",
+      credits: "",
+    });
+    expect(recorded.headers.get("location")).toBe(
+      `${base}/billing?ok=invoice-recorded`,
+    );
+    expect(ledger.invoices(1)[0]).toMatchObject({
+      amountCents: 5_000,
+      creditsHundredths: 10_000,
+    });
+    // Credits typed win.
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0002",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "0,50",
+      credits: "95",
+    });
+    expect(ledger.invoices(1).map((i) => i.creditsHundredths)).toContain(9_500);
+    // Neither credits nor a credit price: refused.
+    const refused = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0003",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "",
+      credits: "",
+    });
+    expect(refused.headers.get("location")).toBe(
+      `${base}/billing?error=invalid-invoice`,
+    );
+  });
+
+  it("lets the operator turn invoice reminders off, said before the first one goes, balance alerts kept", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const settings = await browser.page("/settings");
+    expect(settings).toContain("Relances des factures impayées");
+    expect(settings).toContain('action="/settings/invoice-reminders"');
+    now += 16 * MINUTE;
+    await browser.page("/settings");
+    expect(
+      (
+        await browser.form("/settings/invoice-reminders", {
+          invoiceReminders: "off",
+        })
+      ).headers.get("location"),
+    ).toBe("/reauth?next=%2Fsettings");
+    expect(operatorSettings.invoiceRemindersOn()).toBe(true);
+    now -= 16 * MINUTE;
+    await browser.page("/settings");
+    const off = await browser.form("/settings/invoice-reminders", {
+      invoiceReminders: "off",
+    });
+    expect(off.headers.get("location")).toBe(
+      "/settings?ok=invoice-reminders-set",
+    );
+    expect(operatorSettings.invoiceRemindersOn()).toBe(false);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "settings.invoice_reminders_set",
+      details: { invoiceReminders: false },
+    });
+    expect(await browser.page("/audit")).toContain(
+      "relances des factures : <strong>désactivées</strong>",
+    );
+    const billing = await browser.page(`${base}/billing`);
+    expect(billing).toContain("Relances désactivées");
+    expect(billing).toContain('<a href="/settings">Réglages</a>');
+    expect(await browser.page("/settings")).toContain(
+      "Les alertes de solde partent toujours.",
+    );
+    await browser.form("/settings/invoice-reminders", {
+      invoiceReminders: "on",
+    });
+    expect(operatorSettings.invoiceRemindersOn()).toBe(true);
+  });
+
   it("cancels an invoice by a credit note: no longer due nor listed to collect, its credits taken back", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
