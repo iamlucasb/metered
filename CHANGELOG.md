@@ -9,6 +9,12 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+Upgrading from 0.4.0: deploy the gateway first, then the admin in a quiet
+moment; invoice amounts are now read as before tax, so check the unpaid
+invoices recorded before. See the Gateway and Admin entries.
+
 Every AI call that completes is debited, `internal` calls included, at
 the admin's next sync, and the live balance no longer goes back up when
 the client state arrives (#53,
@@ -400,7 +406,8 @@ See the README's "Open questions": no mail on an expensive copy or a
 reached cap, no retention period for usage records yet, and no console
 recovery when every passkey and recovery code is lost.
 
-[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/iamlucasb/metered/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/iamlucasb/metered/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/iamlucasb/metered/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/iamlucasb/metered/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/iamlucasb/metered/compare/v0.3.2...v0.3.3
