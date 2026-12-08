@@ -13,9 +13,12 @@ export type Acknowledgements = {
   acknowledgedCalls(topic: string): number;
 };
 
-/** A topic: `unknown-usage:YYYY-MM` or `no-price:provider/model:YYYY-MM`. */
+/**
+ * A topic: `failed:YYYY-MM`, `unknown-usage:YYYY-MM` or
+ * `no-price:provider/model:YYYY-MM`.
+ */
 export const ACKNOWLEDGEMENT_TOPIC =
-  /^(?:unknown-usage|no-price:(?:openai|gemini|mistral)\/[A-Za-z0-9._:-]{1,128}):\d{4}-(?:0[1-9]|1[0-2])$/;
+  /^(?:failed|unknown-usage|no-price:(?:openai|gemini|mistral)\/[A-Za-z0-9._:-]{1,128}):\d{4}-(?:0[1-9]|1[0-2])$/;
 
 export function createAcknowledgements(dependencies: {
   readonly db: Database;

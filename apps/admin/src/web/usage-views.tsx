@@ -266,6 +266,17 @@ function attentionItems(input: {
       acknowledge: { topic, calls },
     });
   }
+  const failedTopic = `failed:${input.month}`;
+  const failedCalls = input.usageTotal.failedCalls;
+  if (failedCalls > input.acknowledgedCalls(failedTopic)) {
+    items.push({
+      level: "info",
+      title: `${formatCountOf(failedCalls, "appel", "appels")} en échec`,
+      detail: `${formatShare(failedCalls, input.usageTotal.calls)} des appels, non débités`,
+      href: `/usage?month=${input.month}`,
+      acknowledge: { topic: failedTopic, calls: failedCalls },
+    });
+  }
   const unknownTopic = `unknown-usage:${input.month}`;
   const unknownCalls = input.usageTotal.callsWithUnknownUsage;
   if (unknownCalls > input.acknowledgedCalls(unknownTopic)) {
@@ -455,15 +466,65 @@ export function OverviewView(props: {
         <MonthTabs action="/" month={props.month} months={props.months} />
       }
     >
+      <Panel
+        title="À traiter"
+        meta={
+          <span>
+            {attention.length === 0
+              ? "rien"
+              : `${formatCountOf(urgent, "urgent", "urgents")}, ${formatCountOf(attention.length - urgent, "autre", "autres")}`}
+          </span>
+        }
+      >
+        {attention.length === 0 ? (
+          <p class="empty">Rien à traiter.</p>
+        ) : (
+          <ul class="alerts">
+            {attention.map((item) => {
+              const [badge, label] = LEVEL_BADGES[item.level];
+              return (
+                <li>
+                  <span class={`badge ${badge}`}>{label}</span>
+                  <span class="alert-text">
+                    <a href={item.href}>{item.title}</a>
+                    <span class="dim">{item.detail}</span>
+                  </span>
+                  {item.acknowledge !== undefined && (
+                    <ActionForm
+                      action="/attention/acknowledge"
+                      csrfToken={props.session.csrfToken}
+                      class="alert-seen"
+                    >
+                      <input
+                        type="hidden"
+                        name="topic"
+                        value={item.acknowledge.topic}
+                      />
+                      <input
+                        type="hidden"
+                        name="calls"
+                        value={String(item.acknowledge.calls)}
+                      />
+                      <button
+                        type="submit"
+                        class="link small"
+                        title="Ne plus l'afficher, jusqu'à de nouveaux appels"
+                      >
+                        Vu
+                      </button>
+                    </ActionForm>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+
       <section
-        class="kpis"
+        class="kpis kpis-3"
         aria-label={`Chiffres de ${monthLabel(props.month)}`}
       >
-        <Kpi
-          label="Facturé"
-          value={formatEuros(margin.valueMicroEur)}
-          sub={`${formatCreditsOf(margin.debitedHundredths)} ${Math.abs(margin.debitedHundredths) < 200 ? "débité" : "débités"}`}
-        />
         <Kpi
           label="Coût fournisseurs"
           value={
@@ -472,6 +533,11 @@ export function OverviewView(props: {
               : formatEuros(margin.realCostMicroEur)
           }
           sub={`${formatUsd(total.costMicroUsd)} USD`}
+        />
+        <Kpi
+          label="Débité (€)"
+          value={formatEuros(margin.valueMicroEur)}
+          sub={`${formatCreditsOf(margin.debitedHundredths)} ${Math.abs(margin.debitedHundredths) < 200 ? "débité" : "débités"}`}
         />
         <Kpi
           label="Marge"
@@ -483,7 +549,7 @@ export function OverviewView(props: {
           sub={
             margin.marginMicroEur === null
               ? "sans taux en vigueur"
-              : `${formatShare(margin.marginMicroEur, margin.valueMicroEur)} du facturé`
+              : `${formatShare(margin.marginMicroEur, margin.valueMicroEur)} du débité`
           }
           tone={
             margin.marginMicroEur !== null && margin.marginMicroEur < 0
@@ -491,122 +557,47 @@ export function OverviewView(props: {
               : undefined
           }
         />
-        <Kpi label="Appels" value={formatCount(total.calls)} />
-        <Kpi
-          label="En échec"
-          value={formatCount(total.failedCalls)}
-          sub={formatShare(total.failedCalls, total.calls)}
-          tone={total.failedCalls > 0 ? "warn" : undefined}
-        />
-        <Kpi
-          label="Sans prix"
-          value={formatCount(total.callsWithoutPrice)}
-          sub="modèle hors grille"
-          tone={total.callsWithoutPrice > 0 ? "warn" : undefined}
-        />
-        <Kpi
-          label="Usage inconnu"
-          value={formatCount(total.callsWithUnknownUsage)}
-          sub="réponse illisible"
-          tone={total.callsWithUnknownUsage > 0 ? "warn" : undefined}
-        />
       </section>
 
-      <div class="cols uneven">
-        <Panel
-          title="Facturé, coût et marge"
-          meta={<span>6 mois, en €</span>}
-          help={
-            <>
-              Coût : tous les appels du mois, échecs et apps sans client
-              compris, au taux de fin de mois.
-            </>
-          }
-        >
-          <ColumnChart
-            id="margin-trend"
-            title="Facturé, coût fournisseurs et marge, par mois"
-            summary={`Les crédits débités aux clients, en euros, le coût de tous les appels au taux de fin de mois, et leur écart, de ${monthLabel(props.trend[0]?.month ?? props.month)} à ${monthLabel(props.month)}.`}
-            categories={props.trend.map((m) => monthLabel(m.month))}
-            axisLabels={props.trend.map((m) => shortMonthLabel(m.month))}
-            head="Mois"
-            series={[
-              {
-                name: "Facturé",
-                tone: "series-1",
-                values: props.trend.map((m) => m.margin.valueMicroEur),
-              },
-              {
-                name: "Coût fournisseurs",
-                tone: "series-2",
-                values: props.trend.map((m) => m.margin.realCostMicroEur ?? 0),
-              },
-              {
-                name: "Marge",
-                tone: "series-ok",
-                values: props.trend.map((m) => m.margin.marginMicroEur ?? 0),
-              },
-            ]}
-            format={formatEuros}
-            formatTick={tickEuros}
-            width={680}
-          />
-        </Panel>
-        <Panel
-          title="À traiter"
-          meta={
-            <span>
-              {attention.length === 0
-                ? "rien"
-                : `${formatCountOf(urgent, "urgent", "urgents")}, ${formatCountOf(attention.length - urgent, "autre", "autres")}`}
-            </span>
-          }
-        >
-          {attention.length === 0 ? (
-            <p class="empty">Rien à traiter.</p>
-          ) : (
-            <ul class="alerts">
-              {attention.map((item) => {
-                const [badge, label] = LEVEL_BADGES[item.level];
-                return (
-                  <li>
-                    <span class={`badge ${badge}`}>{label}</span>
-                    <span class="alert-text">
-                      <a href={item.href}>{item.title}</a>
-                      <span class="dim">{item.detail}</span>
-                    </span>
-                    {item.acknowledge !== undefined && (
-                      <ActionForm
-                        action="/attention/acknowledge"
-                        csrfToken={props.session.csrfToken}
-                        class="alert-seen"
-                      >
-                        <input
-                          type="hidden"
-                          name="topic"
-                          value={item.acknowledge.topic}
-                        />
-                        <input
-                          type="hidden"
-                          name="calls"
-                          value={String(item.acknowledge.calls)}
-                        />
-                        <button
-                          type="submit"
-                          class="link small"
-                          title="Ne plus l'afficher, jusqu'à de nouveaux appels"
-                        >
-                          Vu
-                        </button>
-                      </ActionForm>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Panel>
-      </div>
+      <Panel
+        title="Débité, coût et marge"
+        meta={<span>6 mois, en €</span>}
+        help={
+          <>
+            Coût : tous les appels du mois, échecs et apps sans client compris,
+            au taux de fin de mois.
+          </>
+        }
+      >
+        <ColumnChart
+          id="margin-trend"
+          title="Débité, coût fournisseurs et marge, par mois"
+          summary={`Les crédits débités aux clients, en euros, le coût de tous les appels au taux de fin de mois, et leur écart, de ${monthLabel(props.trend[0]?.month ?? props.month)} à ${monthLabel(props.month)}.`}
+          categories={props.trend.map((m) => monthLabel(m.month))}
+          axisLabels={props.trend.map((m) => shortMonthLabel(m.month))}
+          head="Mois"
+          series={[
+            {
+              name: "Débité",
+              tone: "series-1",
+              values: props.trend.map((m) => m.margin.valueMicroEur),
+            },
+            {
+              name: "Coût fournisseurs",
+              tone: "series-2",
+              values: props.trend.map((m) => m.margin.realCostMicroEur ?? 0),
+            },
+            {
+              name: "Marge",
+              tone: "series-ok",
+              values: props.trend.map((m) => m.margin.marginMicroEur ?? 0),
+            },
+          ]}
+          format={formatEuros}
+          formatTick={tickEuros}
+          width={680}
+        />
+      </Panel>
 
       <Panel
         title="Fournisseurs"
@@ -740,66 +731,54 @@ export function UsageView(props: {
         </>
       }
     >
-      <div class="cols">
-        <Panel
-          title="Coût par jour"
-          meta={<span>USD, {monthLabel(props.month)}</span>}
-        >
-          <ColumnChart
-            id="cost-per-day"
-            title={`Coût des appels par jour, ${monthLabel(props.month)}`}
-            summary={`Le coût en dollars des appels de chaque jour de ${monthLabel(props.month)}, toutes apps confondues ; ${formatUsd(total.costMicroUsd)} USD au total.`}
-            categories={dayNames}
-            axisLabels={dayAxis}
-            head="Jour"
-            series={[
-              {
-                name: "Coût (USD)",
-                tone: "series-1",
-                values: dayValues((day) => day.costMicroUsd),
-              },
-            ]}
-            format={formatUsd}
-            formatTick={tickUsd}
-            width={560}
-            height={150}
-          />
-        </Panel>
-        <Panel
-          title="Appels à surveiller"
-          meta={<span>par jour, {monthLabel(props.month)}</span>}
-        >
-          <ColumnChart
-            id="calls-to-watch"
-            title={`Appels en échec, sans prix et à usage inconnu par jour, ${monthLabel(props.month)}`}
-            summary={`${formatCountOf(total.failedCalls, "appel", "appels")} en échec, ${formatCount(total.callsWithoutPrice)} sans prix et ${formatCount(total.callsWithUnknownUsage)} à usage inconnu ce mois-ci, jour par jour. Un appel peut être en échec et à usage inconnu à la fois.`}
-            categories={dayNames}
-            axisLabels={dayAxis}
-            head="Jour"
-            series={[
-              {
-                name: "En échec",
-                tone: "series-error",
-                values: dayValues((day) => day.failedCalls),
-              },
-              {
-                name: "Sans prix",
-                tone: "series-warn",
-                values: dayValues((day) => day.callsWithoutPrice),
-              },
-              {
-                name: "Usage inconnu",
-                tone: "series-info",
-                values: dayValues((day) => day.callsWithUnknownUsage),
-              },
-            ]}
-            format={formatCount}
-            formatTick={formatCount}
-            width={560}
-            height={150}
-          />
-        </Panel>
-      </div>
+      <section
+        class="kpis kpis-3"
+        aria-label={`Appels à surveiller, ${monthLabel(props.month)}`}
+      >
+        <Kpi
+          label="En échec"
+          value={formatCount(total.failedCalls)}
+          sub={`${formatShare(total.failedCalls, total.calls)} des appels`}
+          tone={total.failedCalls > 0 ? "warn" : undefined}
+        />
+        <Kpi
+          label="Sans prix"
+          value={formatCount(total.callsWithoutPrice)}
+          sub="modèle hors grille"
+          tone={total.callsWithoutPrice > 0 ? "warn" : undefined}
+        />
+        <Kpi
+          label="Usage inconnu"
+          value={formatCount(total.callsWithUnknownUsage)}
+          sub="réponse illisible ou coupée"
+          tone={total.callsWithUnknownUsage > 0 ? "warn" : undefined}
+        />
+      </section>
+
+      <Panel
+        title="Coût par jour"
+        meta={<span>USD, {monthLabel(props.month)}</span>}
+      >
+        <ColumnChart
+          id="cost-per-day"
+          title={`Coût des appels par jour, ${monthLabel(props.month)}`}
+          summary={`Le coût en dollars des appels de chaque jour de ${monthLabel(props.month)}, toutes apps confondues ; ${formatUsd(total.costMicroUsd)} USD au total.`}
+          categories={dayNames}
+          axisLabels={dayAxis}
+          head="Jour"
+          series={[
+            {
+              name: "Coût (USD)",
+              tone: "series-1",
+              values: dayValues((day) => day.costMicroUsd),
+            },
+          ]}
+          format={formatUsd}
+          formatTick={tickUsd}
+          width={860}
+          height={150}
+        />
+      </Panel>
 
       <Panel title="Par app" meta={<span>coût en USD</span>}>
         {apps.length === 0 ? (

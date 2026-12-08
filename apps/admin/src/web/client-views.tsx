@@ -48,6 +48,7 @@ import {
   formatRate,
   formatUsd,
   monthLabel,
+  monthName,
   shortMonthLabel,
 } from "./format";
 import {
@@ -889,9 +890,7 @@ export function ClientOverviewView(props: {
           </p>
           <p class="hint">{projectionText(props.projection)}</p>
           <dl>
-            <dt title={monthLabel(props.month)}>
-              Consommé ({shortMonthLabel(props.month)})
-            </dt>
+            <dt>Consommé en {monthName(props.month)}</dt>
             <dd class="num">
               {formatCredits(props.monthTotal?.debitedHundredths ?? 0)} cr.
             </dd>

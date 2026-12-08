@@ -714,7 +714,7 @@ describe("admin: signing in", () => {
 });
 
 describe("admin: overview and usage", () => {
-  it("shows this month's calls, cost per provider, calls without price, with unknown usage and failed calls", async () => {
+  it("shows this month's cost per provider, with calls without price, of unknown usage and failed", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain("Vue d&#39;ensemble");
@@ -722,18 +722,68 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("OpenAI");
     expect(page).toContain("12,3457");
     expect(page).toContain("Gemini (Vertex AI)");
-    expect(page).toMatch(/Sans prix<\/p><p class="kpi-value num warn">3</);
-    expect(page).toMatch(/Usage inconnu<\/p><p class="kpi-value num warn">2</);
-    expect(page).toMatch(/En échec<\/p><p class="kpi-value num warn">3</);
   });
 
-  it("charts six months of credits billed, provider cost and margin, with their table", async () => {
+  it("puts « À traiter » first, then three figures: provider cost, debited, margin", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page.indexOf("<h2>À traiter</h2>")).toBeGreaterThan(0);
+    expect(page.indexOf("<h2>À traiter</h2>")).toBeLessThan(
+      page.indexOf('class="kpis'),
+    );
+    const labels = [...page.matchAll(/<p class="kpi-label">([^<]*)<\/p>/g)].map(
+      (match) => match[1],
+    );
+    expect(labels).toEqual(["Coût fournisseurs", "Débité (€)", "Marge"]);
+    expect(page).not.toContain("Facturé");
+  });
+
+  it("lists failed calls, calls without price and of unknown usage in « À traiter », only when there are some", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("3 appels en échec");
+    expect(page).toContain("3 appels sans prix");
+    expect(page).toContain("2 appels à usage inconnu");
+    gateway.monthUsageRows = gateway.monthUsageRows.map((row) => ({
+      ...row,
+      failedCalls: 0,
+      callsWithoutPrice: 0,
+      callsWithUnknownUsage: 0,
+    }));
+    const quiet = await browser.page("/?month=2030-01");
+    expect(quiet).not.toContain("en échec</a>");
+    expect(quiet).not.toContain("sans prix</a>");
+    expect(quiet).not.toContain("usage inconnu</a>");
+  });
+
+  it("lets the operator mark failed calls as seen, until more fail", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/?month=2030-01");
+    await browser.form("/attention/acknowledge", {
+      topic: "failed:2030-01",
+      calls: "3",
+    });
+    expect(await browser.page("/?month=2030-01")).not.toContain(
+      "3 appels en échec",
+    );
+    const [first, ...others] = gateway.monthUsageRows;
+    if (first === undefined) throw new Error("no usage row");
+    gateway.monthUsageRows = [
+      { ...first, calls: first.calls + 1, failedCalls: first.failedCalls + 1 },
+      ...others,
+    ];
+    expect(await browser.page("/?month=2030-01")).toContain(
+      "4 appels en échec",
+    );
+  });
+
+  it("charts six months of credits debited, provider cost and margin, with their table", async () => {
     clients.setExchangeRate(800_000);
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain('role="img" aria-labelledby="margin-trend-title');
     expect(page).toContain(
-      '<title id="margin-trend-title">Facturé, coût fournisseurs et marge, par mois</title>',
+      '<title id="margin-trend-title">Débité, coût fournisseurs et marge, par mois</title>',
     );
     for (const month of ["août 2029", "décembre 2029", "janvier 2030"]) {
       expect(page).toContain(`<td>${month}</td>`);
@@ -881,21 +931,20 @@ describe("admin: overview and usage", () => {
     expect(page).toContain(FAKE_COPY_REF);
   });
 
-  it("charts the month's cost and calls to watch per day, every day of the month", async () => {
+  it("charts the month's cost per day, every day of the month, and counts the calls to watch", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/usage?month=2030-01");
     expect(page).toContain(
       'aria-labelledby="cost-per-day-title cost-per-day-desc"',
     );
-    expect(page).toContain(
-      'aria-labelledby="calls-to-watch-title calls-to-watch-desc"',
-    );
-    // The day of 2030-01-03 in the table: 8.595678 USD, 1 failed call, 2 of unknown usage.
+    // The day of 2030-01-03 in the table: 8.595678 USD.
     expect(page).toContain('<td>03/01/2030</td><td class="num">8,5957</td>');
-    expect(page).toContain(
-      '<td>03/01/2030</td><td class="num">1</td><td class="num">0</td><td class="num">2</td>',
-    );
     expect(page).toContain("<td>31/01/2030</td>");
+    // Counters, not a chart: failed, without price, of unknown usage.
+    expect(page).not.toContain("calls-to-watch");
+    expect(page).toMatch(/En échec<\/p><p class="kpi-value num warn">3</);
+    expect(page).toMatch(/Sans prix<\/p><p class="kpi-value num warn">3</);
+    expect(page).toMatch(/Usage inconnu<\/p><p class="kpi-value num warn">2</);
   });
 
   it("finds a copy by part of its ref", async () => {
@@ -2041,6 +2090,9 @@ describe("admin: clients", () => {
     // 5 credits in 30 days; 95 credits last 570 days from 2030-01-15.
     expect(page).toContain("Seuil de blocage vers le 08/08/2031");
     expect(page).toContain("<td>15/01/2030</td>");
+    expect(page).toMatch(
+      /<dt>Consommé en janvier<\/dt><dd class="num">5,00 cr\.<\/dd>/,
+    );
   });
 
   it("shows each copy's calls debited over syncs on one line, and each sync's internal calls as « Appels hors copie »", async () => {

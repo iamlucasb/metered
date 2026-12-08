@@ -115,7 +115,12 @@ const MONTHS = [
 
 /** `2030-01` as `janvier 2030`. */
 export function monthLabel(month: string): string {
-  return `${MONTHS[Number(month.slice(5, 7)) - 1] ?? month} ${month.slice(0, 4)}`;
+  return `${monthName(month)} ${month.slice(0, 4)}`;
+}
+
+/** `2030-12` as `décembre`, without its year. */
+export function monthName(month: string): string {
+  return MONTHS[Number(month.slice(5, 7)) - 1] ?? month;
 }
 
 const SHORT_MONTHS = [
