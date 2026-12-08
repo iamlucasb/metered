@@ -234,7 +234,8 @@ versioned per client.
 _Avoid_: Markup, coefficient
 
 **Credit price**:
-What one credit costs a given client, in euros, versioned per client.
+What one credit costs a given client, in euros before tax, versioned per
+client.
 _Avoid_: Credit value, unit price
 
 **Credit ledger**:
@@ -343,7 +344,7 @@ _Avoid_: Status, health
 
 **Invoice reference**:
 What the admin keeps of an invoice issued in the e-invoicing platform: its
-number, date, amount, the credits it grants, when it was paid, and the
+number, date, amount before tax, the credits it grants, when it was paid, and the
 credit notes that cancel it.
 _Avoid_: Invoice (metered issues none), bill
 
@@ -354,7 +355,8 @@ _Avoid_: Deleted invoice, void
 
 **Reminder**:
 A mail to a client's billing address, copied to the operator: an invoice
-still unpaid 30, 45 or 60 days after its date, or a balance alert.
+still unpaid 30, 45 or 60 days after its date, unless the operator turned
+invoice reminders off, or a balance alert.
 _Avoid_: Dunning, notification
 
 **Balance alert**:

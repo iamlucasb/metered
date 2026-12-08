@@ -433,11 +433,13 @@ The operator's list stays the reference: models.dev only drafts and
 alerts, and nothing changes a price without your approval
 ([ADR 0028](adr/0028-models-dev-as-an-aid-to-the-price-list.md)).
 
-1. **Draft.** In « Grille de prix », « Importer un brouillon depuis
-   models.dev »: leave the commit empty for the latest, or paste a full
-   commit hash (40 characters) to pin an older one. Add models the list
-   does not hold yet, one per line, as `provider/model@region` (for example
-   `gemini/<model-id>@eu`). From the server instead:
+1. **Draft.** In « Grille de prix », « Mettre à jour depuis models.dev »
+   drafts models.dev's latest commit for the models of the list. To pin an
+   older commit or add models: « Avancé », « Importer », leave the commit
+   empty for the latest, or paste a full commit hash (40 characters), and
+   add models the list does not hold yet, one per line, as
+   `provider/model@region` (for example `gemini/<model-id>@eu`). From the
+   server instead:
 
    ```sh
    docker exec <admin-container> bun apps/admin/src/prices-cli.ts \
@@ -455,19 +457,20 @@ alerts, and nothing changes a price without your approval
    provider's official pricing page. A wrong or doubtful price: « Fixer ce
    prix moi-même », with the official page, the day you read it and a note.
    Your price wins over models.dev on this import and every later one; it
-   is listed under « Vos prix » until you remove it. A price per page (OCR)
+   is listed under « Avancé », « Vos prix », until you remove it. A price per page (OCR)
    is always yours: models.dev has none. A price taken from models.dev
    stays « à confirmer » until you have set it yourself.
 4. **Approve.** « Approuver » asks for a passkey check if the last one is
    older than 15 minutes. The draft becomes version `YYYY-MM-DD.N`, active
    on the gateway at once (its log: `price list activated`,
    `origin: internal-api`), and the audit log records it. A draft made
-   before another approval is « périmé »: import again. « Brouillon de mes
-   prix seuls » drafts your prices without reading models.dev.
+   before another approval is « périmé »: import again. In « Avancé »,
+   « Brouillon de mes prix seuls » drafts your prices without reading
+   models.dev; the drafts are listed there too.
 5. **The daily check.** Once a day the admin compares the version in force
    with the latest models.dev commit. A price that differs, or a dated
-   change announced, appears in « À traiter » on the overview and under
-   « Contrôle models.dev », and is mailed to `OPERATOR_EMAIL` when mail is
+   change announced, appears in « À traiter » on the overview, its details
+   under « Avancé », « Contrôle models.dev », and is mailed to `OPERATOR_EMAIL` when mail is
    set up and the differences changed. Your own prices are never raised.
    « Contrôle de la grille impossible »: GitHub could not be read (its
    limit for anonymous calls, the network), or the gateway did not answer
@@ -995,8 +998,9 @@ aside (keep it: it holds the audit log) and start over with
   check if the last one is older than 15 minutes.
 - « Consommation » exports the month as `usage:summary` prints it, for the
   monthly check against the invoices.
-- « Grille de prix » shows the version in force on the gateway, the
-  drafts, your own prices and the last models.dev check; see
+- « Grille de prix » shows the version in force on the gateway and the
+  drafts to approve; « Avancé », the drafts, your own prices and the last
+  models.dev check; see
   [Updating the price list](#updating-the-price-list-mettre-à-jour-la-grille).
   Approving a draft asks for a recent passkey check too.
 - `gateway unavailable` in the admin's logs with `status 401`: the gateway
@@ -1069,7 +1073,10 @@ references.
    `admin-secrets/smtp-password` named by `SMTP_PASSWORD_FILE`, and
    redeploy. In
    « Réglages », set the name that signs the mails to clients, and send a
-   test mail. Without them, reminders wait in the queue.
+   test mail. Without them, reminders wait in the queue. If your
+   e-invoicing platform reminds unpaid invoices itself, turn « Relances des
+   factures impayées » off there: the balance alerts still go
+   ([ADR 0041](adr/0041-invoice-reminders-the-operator-can-turn-off.md)).
 2. **Rate.** In « Réglages », check the USD → EUR rate. A new instance
    reads the ECB's daily reference rate at start and once a day after, in
    the automatic mode: nothing to set
@@ -1109,15 +1116,19 @@ references.
    set the same value in `admin.env` and `gateway.env`). A new tariff
    applies to the calls ended from then on; « Historique » lists the
    earlier ones.
-5. **Apps and keys.** « Apps », « Ajouter une app »: the app's name (one per
-   environment, such as `<consuming-app>-prod`), typed once; the app is
-   attached to the client. Then, on that app: « Générer une clé d'app »
-   (shown once at the top of the tab: put it straight into the app's
-   `AI_GATEWAY_KEY`; reloading the page neither shows it again nor makes
-   another one), its
-   « Limites » (see [Creating an app key](#creating-an-app-key)), and
-   « Ajouter une clé de signature »: the consuming app makes an Ed25519
-   key pair and keeps the private half; paste its public half. Then the
+5. **Apps and keys.** « Apps », « Ajouter une app »: the app's base name,
+   typed once, and its environments ticked, prod and/or preprod: each
+   becomes an app (`<consuming-app>-prod`, `<consuming-app>-preprod`)
+   attached to the client, with an app key and the default limits when it
+   has none (an app that already has one keeps it). The new keys are shown
+   once at the top of the tab: put each straight into its app's
+   `AI_GATEWAY_KEY`; reloading the page neither shows them again nor makes
+   others. Each app's signing key: the consuming app makes an Ed25519 key
+   pair and keeps the private half; paste its public half in the same
+   dialog, or later with « Ajouter une clé de signature » on the app. On
+   each app, « Générer une clé d'app » makes another key (rotation) and
+   « Limites » sets its limits (see
+   [Creating an app key](#creating-an-app-key)). Then the
    app reports its copies and reads its balance
    ([`consuming-apps.md`](consuming-apps.md)). Every call that completes
    is debited at the next sync, `internal` ones included, a copy's calls
@@ -1129,10 +1140,14 @@ references.
    « Apps » in the sidebar lists every app with its client, its active
    keys, its last call and whether it is ready.
 6. **Invoice.** « Facturation »: issue the invoice in the platform, then
-   « Enregistrer une facture » with its number, date, amount and credits:
-   the credits are granted at once. Mark it paid when the money arrives; unpaid, reminders go at
-   30, 45 and 60 days, copied to `OPERATOR_EMAIL`.
-7. **Corrections.** A debit by mistake: « Registre », « Rembourser », with
+   « Enregistrer une facture » with its number, date and amount before tax
+   (« Montant HT »): the credits are computed at the client's credit price
+   (before tax too), and can be changed; they are granted at once. Mark it
+   paid when the money arrives; unpaid, reminders go at 30, 45 and 60
+   days, copied to `OPERATOR_EMAIL`, unless turned off in « Réglages »
+   (the dialog says which).
+7. **Corrections.** A debit by mistake: « Historique des crédits » (from
+   « Relevés » or « Facturation »), « Rembourser », with
    a note; a copy debited over several syncs has a debit per sync, each
    given back on its own. Any other correction, credits offered included:
    « Autre opération », « Ajuster le solde », with a note. Credits paid
@@ -1141,7 +1156,7 @@ references.
    avoir » (or « Annuler par un avoir » on the invoice: the same dialog),
    naming the invoice it cancels, in full or in part: it is no longer due
    nor reminded, and its credits leave the balance (ADR 0029).
-8. **Each month.** « Relevé mensuel » of each client: the copies, each on
+8. **Each month.** « Relevés » of each client: the copies, each on
    one line however many syncs debited it, and each sync's « Appels hors
    copie », their real cost in euros and credits, exportable as CSV, and the
    margin of the month.
