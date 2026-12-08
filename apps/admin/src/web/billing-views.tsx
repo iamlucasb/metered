@@ -5,7 +5,7 @@ import type {
   ExchangeRateFeedStatus,
   RateCheck,
 } from "../billing/exchange-rate-feed";
-import type { WaitingReports } from "../billing/ledger";
+import type { WaitingDebits } from "../billing/ledger";
 import type { ClientStanding } from "../billing/readiness";
 import {
   displayTimeZoneName,
@@ -104,14 +104,14 @@ export function Euros(props: { microEur: number | null }) {
   );
 }
 
-const WAITING_REASONS: Record<WaitingReports["reason"], string> = {
+const WAITING_REASONS: Record<WaitingDebits["reason"], string> = {
   no_client: "app sans client",
   no_pricing: "pas de tarif ou de taux à leur date",
   unknown_cost: "des appels n'ont pas de coût connu",
 };
 
 export function WaitingNotice(props: {
-  waiting: readonly WaitingReports[];
+  waiting: readonly WaitingDebits[];
   /** On a client's page: the form to debit the known cost. */
   acceptKnownCost?: { readonly action: string; readonly csrfToken: string };
 }) {
@@ -119,12 +119,12 @@ export function WaitingNotice(props: {
   const unknownCost = props.waiting.some((w) => w.reason === "unknown_cost");
   return (
     <div class="notice notice-warn" role="status">
-      <strong>Copies signalées et pas encore débitées.</strong>
+      <strong>Copies pas encore débitées.</strong>
       <ul>
         {props.waiting.map((w) => (
           <li>
-            <code>{w.app}</code> : {formatCountOf(w.reports, "copie", "copies")}
-            , {WAITING_REASONS[w.reason]}.
+            <code>{w.app}</code> : {formatCountOf(w.copies, "copie", "copies")},{" "}
+            {WAITING_REASONS[w.reason]}.
           </li>
         ))}
       </ul>
@@ -163,7 +163,7 @@ export function ClientsView(props: {
   /** The lowest blocking threshold allowed, in hundredths. */
   thresholdFloorHundredths: number;
   rows: readonly ClientRow[];
-  waiting: readonly WaitingReports[];
+  waiting: readonly WaitingDebits[];
   /** The gateway could not be read: the apps' keys are unknown. */
   gatewayMissing: boolean;
   notice?: Notice | null;

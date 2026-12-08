@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite";
-import type {
-  ConsumptionDebits,
-  ConsumptionReportRecord,
-  CreditBalances,
+import {
+  type ConsumptionDebits,
+  type ConsumptionReportRecord,
+  type CopyCalls,
+  type CreditBalances,
+  INTERNAL_USAGE_REF,
 } from "@iamlucasb/metered-protocol";
 import type { AuditLog } from "../audit-log";
 import { migrateBilling } from "./billing-schema";
@@ -21,16 +23,24 @@ export type Movement = {
   readonly id: number;
   readonly kind: MovementKind;
   readonly hundredths: number;
-  /** When it counts: a debit counts when its copy was reported. */
+  /**
+   * When it counts: a debit, when the last of its calls ended (ADR 0039),
+   * or, debited by report before, when its copy was reported.
+   */
   readonly at: string;
   readonly recordedAt: string;
   readonly note: string | null;
   readonly invoiceNumber: string | null;
   readonly creditNoteNumber: string | null;
-  /** A debit's report, or the report of the debit a refund gives back. */
+  /**
+   * A debit by report (before ADR 0039), or the report of the debit a
+   * refund gives back.
+   */
   readonly reportId: number | null;
   readonly app: string | null;
+  /** The copy ref of a debit's calls, `internal` for those of no copy. */
   readonly copyRef: string | null;
+  /** The reported attempt of a debit by report; null otherwise. */
   readonly attemptRef: string | null;
   readonly costMicroUsd: number | null;
   /** A refund: the debit it gives back. */
@@ -78,26 +88,41 @@ export type CreditNote = Omit<CreditNoteInput, "invoiceId"> & {
   readonly invoiceNumber: string | null;
 };
 
-/** Where a copy's debit is in a client's ledger, and how much it took. */
+/**
+ * Where a copy's debits are in a client's ledger, and what they took: less
+ * those given back, or, all given back, their sum.
+ */
 export type CopyDebit = {
   readonly clientId: number;
+  /** Its last debit. */
   readonly movementId: number;
   readonly debitedHundredths: number;
+  /** Every debit of the copy was given back. */
   readonly refunded: boolean;
 };
 
-/** A line of a client's statement: one debited copy. */
+/**
+ * A line of a client's statement: a copy's debits of the month, over every
+ * sync, those given back on a line of their own; or an app's internal calls
+ * of one sync, « Appels hors copie » (ADR 0039).
+ */
 export type StatementLine = {
+  readonly kind: "copy" | "internal";
+  /** Its last debit. */
   readonly movementId: number;
+  /** When its last debit counts. */
   readonly at: string;
   readonly app: string;
   readonly copyRef: string;
-  readonly attemptRef: string;
-  readonly finishedAt: string;
+  /** The last attempt the app reported; null for a copy never reported. */
+  readonly attemptRef: string | null;
+  readonly finishedAt: string | null;
   readonly costMicroUsd: number;
   readonly calls: number;
   readonly callsWithUnknownCost: number;
+  /** The pricing of its last debit. */
   readonly microEurPerUsd: number;
+  /** Each debit's cost at its own rate, summed. */
   readonly costMicroEur: number;
   readonly costMultipleThousandths: number;
   readonly creditPriceMicroEur: number;
@@ -112,7 +137,7 @@ export type ClientMonthTotal = {
   readonly clientId: number;
   readonly debitedHundredths: number;
   readonly valueMicroEur: number;
-  /** Copies debited and not given back. */
+  /** Copies with a debit not given back; internal calls are no copy. */
   readonly copies: number;
 };
 
@@ -125,7 +150,6 @@ export type BalanceDay = {
   readonly consumedHundredths: number;
 };
 
-/** Reports that cannot be debited yet, and why. */
 /**
  * A report of the gateway that disagrees with the one the ledger holds under
  * its id or its copy: another app, copy, attempt or cost. It is not debited.
@@ -138,10 +162,14 @@ export type ReportConflict = {
   readonly detectedAt: string;
 };
 
-export type WaitingReports = {
+/**
+ * Copies whose calls, or reports, cannot be debited yet, and why: copies
+ * read in one sync, or reported before ADR 0039.
+ */
+export type WaitingDebits = {
   readonly app: string;
   readonly clientId: number | null;
-  readonly reports: number;
+  readonly copies: number;
   /**
    * No client has the app; no rate or client price was in force then; or
    * some of its calls have no cost (a model missing from the price list),
@@ -218,7 +246,7 @@ export type Ledger = {
     debitMovementId: number,
     note: string,
   ): { readonly kind: "recorded" | "not_a_debit" | "already_refunded" };
-  /** A copy's debit, if its report was debited. */
+  /** A copy's debits, if it has any. */
   debitOfCopy(app: string, copyRef: string): CopyDebit | null;
   /** The id of the last consumption report the admin holds. */
   reportCursor(): number;
@@ -234,22 +262,64 @@ export type Ledger = {
   /** The conflicts found, oldest first. */
   reportConflicts(): ReportConflict[];
   /**
-   * Debits every report that can be: its app has a client, a price was in
-   * force, and its cost is known in full or accepted as known.
+   * Debits every report held before the admin started debiting calls
+   * (ADR 0039) that can be: its app has a client, a price was in force,
+   * and its cost is known in full or accepted as known. A later report
+   * debits nothing: its copy's calls are.
    */
   debitPendingReports(): { readonly debited: number };
   /**
+   * The last usage record whose ended calls the ledger holds: where the next
+   * sync reads on; null until it starts debiting calls.
+   */
+  callCursor(): number | null;
+  /**
+   * Starts debiting calls (ADR 0039), once: from the usage record after
+   * `throughUsageId`, the gateway's last; the reports held then are the
+   * last debited by report.
+   */
+  startDebitingCalls(throughUsageId: number): void;
+  /**
+   * Keeps a sync's read of the calls ended after `after`, through
+   * `throughUsageId`, when it follows the last one read; otherwise nothing,
+   * so that no call is debited twice. Counts the copies kept.
+   */
+  recordEndedCalls(page: {
+    readonly after: number;
+    readonly throughUsageId: number;
+    readonly copies: readonly CopyCalls[];
+  }): { readonly recorded: number };
+  /**
+   * Debits each copy's completed calls read in a sync, once, rounded once:
+   * those whose app has a client, with a price in force when the last of
+   * them ended, and a cost known in full or accepted as known.
+   */
+  debitPendingCalls(): { readonly debited: number };
+  /**
+   * The last usage record whose calls the client's balance has debited:
+   * that of the last sync that read calls of its apps, or of the start;
+   * null until the ledger starts debiting calls.
+   */
+  debitedThroughUsageId(clientId: number): number | null;
+  /**
    * The operator accepts to debit the known cost of a client's waiting
-   * reports whose cost is incomplete; returns how many.
+   * copies whose cost is incomplete; returns how many.
    */
   acceptKnownCost(clientId: number): number;
-  waitingReports(): WaitingReports[];
-  /** The debits the gateway has not got in their current state. */
+  waitingDebits(): WaitingDebits[];
+  /**
+   * What the gateway has not got of each reported copy's debits so far:
+   * those of a copy reported before ADR 0039 once it is debited, those of
+   * a later one once none of its calls waits.
+   */
   unpushedDebits(): ConsumptionDebits["debits"];
   markDebitsPushed(debits: ConsumptionDebits["debits"]): void;
   /** Every app with a client, and that client's balance and threshold. */
   appBalances(): CreditBalances["balances"];
-  /** A client's debited copies of a month (`YYYY-MM`, UTC), oldest first. */
+  /**
+   * A client's debits of a month (`YYYY-MM`, UTC), per copy and per sync's
+   * internal calls, oldest first.
+   */
   statement(clientId: number, month: string): StatementLine[];
   monthTotals(month: string): ClientMonthTotal[];
 };
@@ -295,6 +365,21 @@ type ReportRow = {
 const UNKNOWN_COST = `(r.calls = 0 OR r.calls_with_unknown_cost > 0)
   AND r.known_cost_accepted_at IS NULL`;
 
+/** A copy's calls of a sync with a cost not known in full, not accepted yet. */
+const CALLS_OF_UNKNOWN_COST = `(g.calls_with_unknown_cost > 0
+  AND g.known_cost_accepted_at IS NULL)`;
+
+type CopyCallsRow = {
+  id: number;
+  through_usage_id: number;
+  app: string;
+  copy_ref: string;
+  calls: number;
+  cost_micro_usd: number;
+  calls_with_unknown_cost: number;
+  last_ended_at: string;
+};
+
 /** The default ceiling of a grant, an adjustment or a credit note: 10 000 credits. */
 const DEFAULT_MAX_MOVEMENT_HUNDREDTHS = 1_000_000;
 
@@ -309,6 +394,7 @@ type NewMovement = {
   readonly invoiceId?: number;
   readonly creditNoteId?: number;
   readonly reportId?: number;
+  readonly copyCallsId?: number;
   readonly refundedMovementId?: number;
   readonly microEurPerUsd?: number;
   readonly costMultipleThousandths?: number;
@@ -318,7 +404,9 @@ type NewMovement = {
 const MOVEMENT_SELECT = `
 SELECT m.id, m.client_id, m.kind, m.hundredths, m.at, m.recorded_at, m.note,
   i.number AS invoice_number, n.number AS credit_note_number,
-  r.id AS report_id, r.app, r.copy_ref, r.attempt_ref, r.cost_micro_usd,
+  r.id AS report_id, COALESCE(r.app, g.app) AS app,
+  COALESCE(r.copy_ref, g.copy_ref) AS copy_ref, r.attempt_ref,
+  COALESCE(r.cost_micro_usd, g.cost_micro_usd) AS cost_micro_usd,
   m.refunded_movement_id,
   EXISTS (SELECT 1 FROM ledger_movements g WHERE g.refunded_movement_id = m.id)
     AS refunded,
@@ -328,7 +416,8 @@ FROM ledger_movements m
 LEFT JOIN invoices i ON i.id = m.invoice_id
 LEFT JOIN credit_notes n ON n.id = m.credit_note_id
 LEFT JOIN ledger_movements d ON d.id = m.refunded_movement_id
-LEFT JOIN consumption_reports r ON r.id = COALESCE(m.report_id, d.report_id)`;
+LEFT JOIN consumption_reports r ON r.id = COALESCE(m.report_id, d.report_id)
+LEFT JOIN copy_calls g ON g.id = COALESCE(m.copy_calls_id, d.copy_calls_id)`;
 
 function movementOf(row: MovementRow): Movement {
   return {
@@ -430,12 +519,12 @@ export function createLedger(dependencies: {
   >(
     `INSERT INTO ledger_movements (client_id, kind, hundredths, at,
        recorded_at, idempotency_key, note, invoice_id, credit_note_id,
-       report_id, refunded_movement_id, micro_eur_per_usd,
+       report_id, copy_calls_id, refunded_movement_id, micro_eur_per_usd,
        cost_multiple_thousandths, credit_price_micro_eur)
      VALUES ($client_id, $kind, $hundredths, $at, $recorded_at,
        $idempotency_key, $note, $invoice_id, $credit_note_id, $report_id,
-       $refunded_movement_id, $micro_eur_per_usd, $cost_multiple_thousandths,
-       $credit_price_micro_eur)
+       $copy_calls_id, $refunded_movement_id, $micro_eur_per_usd,
+       $cost_multiple_thousandths, $credit_price_micro_eur)
      RETURNING id`,
   );
 
@@ -465,6 +554,7 @@ export function createLedger(dependencies: {
       invoice_id: movement.invoiceId ?? null,
       credit_note_id: movement.creditNoteId ?? null,
       report_id: movement.reportId ?? null,
+      copy_calls_id: movement.copyCallsId ?? null,
       refunded_movement_id: movement.refundedMovementId ?? null,
       micro_eur_per_usd: movement.microEurPerUsd ?? null,
       cost_multiple_thousandths: movement.costMultipleThousandths ?? null,
@@ -775,15 +865,26 @@ export function createLedger(dependencies: {
     },
   );
 
-  const pendingReports = db.query<ReportRow & { client_id: number }, []>(
+  const cutover = db.query<
+    { through_usage_id: number; last_report_id: number },
+    []
+  >(
+    `SELECT through_usage_id, last_report_id FROM call_pulls
+     WHERE after_usage_id IS NULL`,
+  );
+  /** The last report debited by report: every one until the cutover. */
+  const lastReportByReport = () =>
+    cutover.get()?.last_report_id ?? Number.MAX_SAFE_INTEGER;
+  const pendingReports = db.query<ReportRow & { client_id: number }, [number]>(
     `SELECT r.*, a.client_id FROM consumption_reports r
      JOIN client_apps a ON a.app = r.app
-     WHERE NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
+     WHERE r.id <= ?
+       AND NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
        AND NOT (${UNKNOWN_COST})
      ORDER BY r.id`,
   );
   const acceptKnownCost = db.transaction((clientId: number) => {
-    const accepted = db
+    const reports = db
       .query(
         `UPDATE consumption_reports AS r SET known_cost_accepted_at = ?
          WHERE r.app IN (SELECT app FROM client_apps WHERE client_id = ?)
@@ -792,10 +893,19 @@ export function createLedger(dependencies: {
              (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)`,
       )
       .run(isoNow(), clientId).changes;
+    const copies = db
+      .query(
+        `UPDATE copy_calls AS g SET known_cost_accepted_at = ?
+         WHERE g.pending = 1
+           AND g.app IN (SELECT app FROM client_apps WHERE client_id = ?)
+           AND ${CALLS_OF_UNKNOWN_COST}`,
+      )
+      .run(isoNow(), clientId).changes;
+    const accepted = reports + copies;
     if (accepted > 0) {
       auditLog.append("operator", "ledger.known_cost_accepted", {
         clientId,
-        reports: accepted,
+        copies: accepted,
       });
     }
     return accepted;
@@ -826,6 +936,130 @@ export function createLedger(dependencies: {
       return true;
     },
   );
+
+  const callCursor = db.query<{ last: number | null }, []>(
+    "SELECT MAX(through_usage_id) AS last FROM call_pulls",
+  );
+  const startDebitingCalls = db.transaction((throughUsageId: number) => {
+    if (cutover.get() !== null) return;
+    const lastReportId =
+      db
+        .query<{ last: number | null }, []>(
+          "SELECT MAX(id) AS last FROM consumption_reports",
+        )
+        .get()?.last ?? 0;
+    db.query(
+      `INSERT INTO call_pulls (through_usage_id, after_usage_id,
+         last_report_id, pulled_at) VALUES (?, NULL, ?, ?)`,
+    ).run(throughUsageId, lastReportId, isoNow());
+    auditLog.append("system", "ledger.calls_debited_from", {
+      throughUsageId,
+      lastReportId,
+    });
+  });
+  const insertCopyCalls = db.query(
+    `INSERT INTO copy_calls (through_usage_id, app, copy_ref, calls,
+       cost_micro_usd, calls_with_unknown_cost, failed_calls, last_ended_at,
+       pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const recordEndedCalls = db.transaction(
+    (page: {
+      after: number;
+      throughUsageId: number;
+      copies: readonly CopyCalls[];
+    }) => {
+      // Each read follows the last one, so that ranges never overlap.
+      if (
+        callCursor.get()?.last !== page.after ||
+        page.throughUsageId <= page.after
+      ) {
+        return { recorded: 0 };
+      }
+      db.query(
+        `INSERT INTO call_pulls (through_usage_id, after_usage_id, pulled_at)
+         VALUES (?, ?, ?)`,
+      ).run(page.throughUsageId, page.after, isoNow());
+      for (const copy of page.copies) {
+        insertCopyCalls.run(
+          page.throughUsageId,
+          copy.app,
+          copy.copyRef,
+          copy.completedCalls,
+          copy.costMicroUsd,
+          copy.completedCallsWithUnknownCost,
+          copy.failedCalls,
+          copy.lastEndedAt,
+          copy.completedCalls > 0 ? 1 : 0,
+        );
+      }
+      return { recorded: page.copies.length };
+    },
+  );
+  const pendingCopyCalls = db.query<CopyCallsRow & { client_id: number }, []>(
+    `SELECT g.*, a.client_id FROM copy_calls g
+     JOIN client_apps a ON a.app = g.app
+     WHERE g.pending = 1 AND NOT ${CALLS_OF_UNKNOWN_COST}
+     ORDER BY g.id`,
+  );
+  const settleCopyCalls = db.query(
+    "UPDATE copy_calls SET pending = 0 WHERE id = ?",
+  );
+  const debitCopyCalls = db.transaction(
+    (copy: CopyCallsRow & { client_id: number }) => {
+      const pricing = clients.pricingAt(copy.client_id, copy.last_ended_at);
+      if (pricing === null) return false;
+      const key = `debit:${copy.app}:${copy.copy_ref}:${copy.through_usage_id}`;
+      if (keyTaken.get(key) !== null) return false;
+      const hundredths = -debitOf(copy.cost_micro_usd, pricing);
+      const movementId = write({
+        clientId: copy.client_id,
+        kind: "debit",
+        hundredths,
+        at: copy.last_ended_at,
+        idempotencyKey: key,
+        copyCallsId: copy.id,
+        ...pricing,
+      });
+      settleCopyCalls.run(copy.id);
+      auditLog.append("system", "ledger.debited", {
+        clientId: copy.client_id,
+        app: copy.app,
+        copyRef: copy.copy_ref,
+        throughUsageId: copy.through_usage_id,
+        movementId,
+        hundredths,
+      });
+      return true;
+    },
+  );
+  const debitedThrough = db.query<{ last: number | null }, [number]>(
+    `SELECT MAX(through) AS last FROM (
+       SELECT through_usage_id AS through FROM call_pulls
+       WHERE after_usage_id IS NULL
+       UNION ALL
+       SELECT MAX(g.through_usage_id) FROM copy_calls g
+       JOIN client_apps a ON a.app = g.app WHERE a.client_id = ?)`,
+  );
+
+  /**
+   * A copy's debits and refunds, as its statement line, the gateway and
+   * the usage page tell them: all given back, their sum, refunded; else
+   * what is left.
+   */
+  const copyDebitOf = (sums: {
+    debits: number;
+    debitedHundredths: number;
+    refunds: number;
+    givenBackHundredths: number;
+  }) => {
+    const refunded = sums.debits > 0 && sums.refunds === sums.debits;
+    return {
+      debitedHundredths: refunded
+        ? sums.debitedHundredths
+        : sums.debitedHundredths - sums.givenBackHundredths,
+      refunded,
+    };
+  };
 
   const debitState = (debitedHundredths: number, refunded: boolean) =>
     `${debitedHundredths}:${refunded ? 1 : 0}`;
@@ -900,32 +1134,39 @@ export function createLedger(dependencies: {
     refund: (clientId, debitMovementId, note) =>
       refund.immediate(clientId, debitMovementId, note),
     debitOfCopy(app, copyRef) {
-      const row = db
+      const debits = db
         .query<
-          {
-            client_id: number;
-            id: number;
-            hundredths: number;
-            refunded: number;
-          },
+          { client_id: number; id: number; hundredths: number; given: number },
           [string, string]
         >(
           `SELECT m.client_id, m.id, m.hundredths,
-             EXISTS (SELECT 1 FROM ledger_movements g
-                     WHERE g.refunded_movement_id = m.id) AS refunded
+             COALESCE((SELECT f.hundredths FROM ledger_movements f
+                       WHERE f.refunded_movement_id = m.id), 0) AS given
            FROM consumption_reports r
            JOIN ledger_movements m ON m.report_id = r.id
-           WHERE r.app = ? AND r.copy_ref = ?`,
+           WHERE r.app = ?1 AND r.copy_ref = ?2
+           UNION ALL
+           SELECT m.client_id, m.id, m.hundredths,
+             COALESCE((SELECT f.hundredths FROM ledger_movements f
+                       WHERE f.refunded_movement_id = m.id), 0) AS given
+           FROM copy_calls g
+           JOIN ledger_movements m ON m.copy_calls_id = g.id
+           WHERE g.app = ?1 AND g.copy_ref = ?2
+           ORDER BY 2`,
         )
-        .get(app, copyRef);
-      return row === null
-        ? null
-        : {
-            clientId: row.client_id,
-            movementId: row.id,
-            debitedHundredths: -row.hundredths,
-            refunded: row.refunded === 1,
-          };
+        .all(app, copyRef);
+      const last = debits.at(-1);
+      if (last === undefined) return null;
+      return {
+        clientId: last.client_id,
+        movementId: last.id,
+        ...copyDebitOf({
+          debits: debits.length,
+          debitedHundredths: debits.reduce((sum, d) => sum - d.hundredths, 0),
+          refunds: debits.filter((d) => d.given !== 0).length,
+          givenBackHundredths: debits.reduce((sum, d) => sum + d.given, 0),
+        }),
+      };
     },
     reportCursor() {
       return (
@@ -958,37 +1199,71 @@ export function createLedger(dependencies: {
     },
     debitPendingReports() {
       let debited = 0;
-      for (const report of pendingReports.all()) {
+      for (const report of pendingReports.all(lastReportByReport())) {
         if (debitReport.immediate(report)) debited += 1;
       }
       return { debited };
     },
+    callCursor: () => callCursor.get()?.last ?? null,
+    startDebitingCalls: (throughUsageId) =>
+      startDebitingCalls.immediate(throughUsageId),
+    recordEndedCalls: (page) => recordEndedCalls.immediate(page),
+    debitPendingCalls() {
+      let debited = 0;
+      for (const copy of pendingCopyCalls.all()) {
+        if (debitCopyCalls.immediate(copy)) debited += 1;
+      }
+      return { debited };
+    },
+    debitedThroughUsageId: (clientId) =>
+      debitedThrough.get(clientId)?.last ?? null,
     acceptKnownCost: (clientId) => acceptKnownCost.immediate(clientId),
-    waitingReports() {
-      const waiting = new Map<string, WaitingReports>();
-      for (const row of db
-        .query<
-          {
-            app: string;
-            reported_at: string;
-            client_id: number | null;
-            unknown_cost: number;
-          },
-          []
-        >(
-          `SELECT r.app, r.reported_at, a.client_id,
-             (${UNKNOWN_COST}) AS unknown_cost
-           FROM consumption_reports r
-           LEFT JOIN client_apps a ON a.app = r.app
-           WHERE NOT EXISTS
-             (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
-           ORDER BY r.app, r.id`,
-        )
-        .all()) {
+    waitingDebits() {
+      const waiting = new Map<string, WaitingDebits>();
+      const rows = [
+        ...db
+          .query<
+            {
+              app: string;
+              at: string;
+              client_id: number | null;
+              unknown_cost: number;
+            },
+            [number]
+          >(
+            `SELECT r.app, r.reported_at AS at, a.client_id,
+               (${UNKNOWN_COST}) AS unknown_cost
+             FROM consumption_reports r
+             LEFT JOIN client_apps a ON a.app = r.app
+             WHERE r.id <= ? AND NOT EXISTS
+               (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)
+             ORDER BY r.app, r.id`,
+          )
+          .all(lastReportByReport()),
+        ...db
+          .query<
+            {
+              app: string;
+              at: string;
+              client_id: number | null;
+              unknown_cost: number;
+            },
+            []
+          >(
+            `SELECT g.app, g.last_ended_at AS at, a.client_id,
+               ${CALLS_OF_UNKNOWN_COST} AS unknown_cost
+             FROM copy_calls g
+             LEFT JOIN client_apps a ON a.app = g.app
+             WHERE g.pending = 1
+             ORDER BY g.app, g.id`,
+          )
+          .all(),
+      ];
+      for (const row of rows) {
         const reason =
           row.client_id === null
             ? "no_client"
-            : clients.pricingAt(row.client_id, row.reported_at) === null
+            : clients.pricingAt(row.client_id, row.at) === null
               ? "no_pricing"
               : row.unknown_cost === 1
                 ? "unknown_cost"
@@ -999,40 +1274,70 @@ export function createLedger(dependencies: {
         waiting.set(key, {
           app: row.app,
           clientId: row.client_id,
-          reports: (known?.reports ?? 0) + 1,
+          copies: (known?.copies ?? 0) + 1,
           reason,
         });
       }
       return [...waiting.values()];
     },
     unpushedDebits() {
+      const byReport = lastReportByReport();
       return db
         .query<
           {
             report_id: number;
-            hundredths: number;
-            refunded: number;
             pushed_state: string | null;
+            debits: number;
+            debited: number;
+            refunds: number;
+            given_back: number;
+            waiting: number;
           },
           []
         >(
-          `SELECT r.id AS report_id, m.hundredths, r.pushed_state,
-             EXISTS (SELECT 1 FROM ledger_movements g
-                     WHERE g.refunded_movement_id = m.id) AS refunded
+          // Each report's copy: its debit by report, and its calls' debits.
+          `WITH copy_debits AS (
+             SELECT m.report_id, m.id, m.hundredths FROM ledger_movements m
+             WHERE m.report_id IS NOT NULL
+             UNION ALL
+             SELECT r.id, m.id, m.hundredths FROM consumption_reports r
+             JOIN copy_calls g ON g.app = r.app AND g.copy_ref = r.copy_ref
+             JOIN ledger_movements m ON m.copy_calls_id = g.id)
+           SELECT r.id AS report_id, r.pushed_state,
+             COUNT(d.id) AS debits,
+             COALESCE(SUM(-d.hundredths), 0) AS debited,
+             COUNT(f.id) AS refunds,
+             COALESCE(SUM(f.hundredths), 0) AS given_back,
+             EXISTS (SELECT 1 FROM copy_calls w
+                     WHERE w.app = r.app AND w.copy_ref = r.copy_ref
+                       AND w.pending = 1) AS waiting
            FROM consumption_reports r
-           JOIN ledger_movements m ON m.report_id = r.id
-           ORDER BY r.id`,
+           LEFT JOIN copy_debits d ON d.report_id = r.id
+           LEFT JOIN ledger_movements f ON f.refunded_movement_id = d.id
+           GROUP BY r.id ORDER BY r.id`,
         )
         .all()
-        .filter(
-          (row) =>
-            row.pushed_state !==
-            debitState(-row.hundredths, row.refunded === 1),
+        .filter((row) =>
+          row.report_id <= byReport ? row.debits > 0 : row.waiting === 0,
         )
         .map((row) => ({
           reportId: row.report_id,
-          debitedHundredths: -row.hundredths,
-          refunded: row.refunded === 1,
+          ...copyDebitOf({
+            debits: row.debits,
+            debitedHundredths: row.debited,
+            refunds: row.refunds,
+            givenBackHundredths: row.given_back,
+          }),
+          pushedState: row.pushed_state,
+        }))
+        .filter(
+          (row) =>
+            row.pushedState !== debitState(row.debitedHundredths, row.refunded),
+        )
+        .map(({ reportId, debitedHundredths, refunded }) => ({
+          reportId,
+          debitedHundredths,
+          refunded,
         }));
     },
     markDebitsPushed(debits) {
@@ -1092,51 +1397,83 @@ export function createLedger(dependencies: {
         });
     },
     statement(clientId, month) {
-      return db
+      const lines = new Map<string, StatementLine>();
+      for (const row of db
         .query<
-          ReportRow & {
+          {
             movement_id: number;
             at: string;
             hundredths: number;
             micro_eur_per_usd: number;
             cost_multiple_thousandths: number;
             credit_price_micro_eur: number;
+            app: string;
+            copy_ref: string;
+            attempt_ref: string | null;
+            finished_at: string | null;
+            cost_micro_usd: number;
+            calls: number;
+            calls_with_unknown_cost: number;
             refunded: number;
           },
           [number, string]
         >(
           `SELECT m.id AS movement_id, m.at, m.hundredths, m.micro_eur_per_usd,
-             m.cost_multiple_thousandths, m.credit_price_micro_eur, r.*,
-             EXISTS (SELECT 1 FROM ledger_movements g
-                     WHERE g.refunded_movement_id = m.id) AS refunded
+             m.cost_multiple_thousandths, m.credit_price_micro_eur,
+             COALESCE(r.app, g.app) AS app,
+             COALESCE(r.copy_ref, g.copy_ref) AS copy_ref,
+             COALESCE(r.attempt_ref, c.attempt_ref) AS attempt_ref,
+             COALESCE(r.finished_at, c.finished_at) AS finished_at,
+             COALESCE(r.cost_micro_usd, g.cost_micro_usd) AS cost_micro_usd,
+             COALESCE(r.calls, g.calls) AS calls,
+             COALESCE(r.calls_with_unknown_cost, g.calls_with_unknown_cost)
+               AS calls_with_unknown_cost,
+             EXISTS (SELECT 1 FROM ledger_movements f
+                     WHERE f.refunded_movement_id = m.id) AS refunded
            FROM ledger_movements m
-           JOIN consumption_reports r ON r.id = m.report_id
+           LEFT JOIN consumption_reports r ON r.id = m.report_id
+           LEFT JOIN copy_calls g ON g.id = m.copy_calls_id
+           LEFT JOIN consumption_reports c
+             ON c.app = g.app AND c.copy_ref = g.copy_ref
            WHERE m.client_id = ? AND m.kind = 'debit'
              AND substr(m.at, 1, 7) = ?
            ORDER BY m.at, m.id`,
         )
-        .all(clientId, month)
-        .map((row) => ({
+        .all(clientId, month)) {
+        const internal = row.copy_ref === INTERNAL_USAGE_REF;
+        // A copy's debits of the month on one line, those given back on
+        // another; each sync's internal calls on their own.
+        const key = internal
+          ? `movement ${row.movement_id}`
+          : `${row.app}\n${row.copy_ref}\n${row.refunded}`;
+        const debited = -row.hundredths;
+        const known = lines.get(key);
+        lines.set(key, {
+          kind: internal ? "internal" : "copy",
           movementId: row.movement_id,
           at: row.at,
           app: row.app,
           copyRef: row.copy_ref,
           attemptRef: row.attempt_ref,
           finishedAt: row.finished_at,
-          costMicroUsd: row.cost_micro_usd,
-          calls: row.calls,
-          callsWithUnknownCost: row.calls_with_unknown_cost,
+          costMicroUsd: (known?.costMicroUsd ?? 0) + row.cost_micro_usd,
+          calls: (known?.calls ?? 0) + row.calls,
+          callsWithUnknownCost:
+            (known?.callsWithUnknownCost ?? 0) + row.calls_with_unknown_cost,
           microEurPerUsd: row.micro_eur_per_usd,
-          costMicroEur: eurosOfUsd(row.cost_micro_usd, row.micro_eur_per_usd),
+          costMicroEur:
+            (known?.costMicroEur ?? 0) +
+            eurosOfUsd(row.cost_micro_usd, row.micro_eur_per_usd),
           costMultipleThousandths: row.cost_multiple_thousandths,
           creditPriceMicroEur: row.credit_price_micro_eur,
-          debitedHundredths: -row.hundredths,
-          valueMicroEur: eurosOfCredits(
-            -row.hundredths,
-            row.credit_price_micro_eur,
-          ),
+          debitedHundredths: (known?.debitedHundredths ?? 0) + debited,
+          valueMicroEur:
+            (known?.valueMicroEur ?? 0) +
+            eurosOfCredits(debited, row.credit_price_micro_eur),
           refunded: row.refunded === 1,
-        }));
+        });
+      }
+      return [...lines.values()];
     },
     monthTotals(month) {
       const totals = new Map<number, ClientMonthTotal>();
@@ -1144,13 +1481,12 @@ export function createLedger(dependencies: {
         .query<
           {
             client_id: number;
-            kind: MovementKind;
             hundredths: number;
             credit_price_micro_eur: number;
           },
           [string]
         >(
-          `SELECT client_id, kind, hundredths, credit_price_micro_eur
+          `SELECT client_id, hundredths, credit_price_micro_eur
            FROM ledger_movements
            WHERE kind IN ('debit', 'refund') AND substr(at, 1, 7) = ?
            ORDER BY client_id, id`,
@@ -1163,13 +1499,33 @@ export function createLedger(dependencies: {
           copies: 0,
         };
         totals.set(row.client_id, {
-          clientId: row.client_id,
+          ...known,
           debitedHundredths: known.debitedHundredths - row.hundredths,
           valueMicroEur:
             known.valueMicroEur -
             eurosOfCredits(row.hundredths, row.credit_price_micro_eur),
-          copies: known.copies + (row.kind === "debit" ? 1 : -1),
         });
+      }
+      // The copies with a debit of the month not given back.
+      for (const row of db
+        .query<{ client_id: number; copies: number }, [string, string]>(
+          `SELECT m.client_id,
+             COUNT(DISTINCT COALESCE(r.app, g.app) || char(10)
+               || COALESCE(r.copy_ref, g.copy_ref)) AS copies
+           FROM ledger_movements m
+           LEFT JOIN consumption_reports r ON r.id = m.report_id
+           LEFT JOIN copy_calls g ON g.id = m.copy_calls_id
+           WHERE m.kind = 'debit' AND substr(m.at, 1, 7) = ?
+             AND COALESCE(r.copy_ref, g.copy_ref) <> ?
+             AND NOT EXISTS (SELECT 1 FROM ledger_movements f
+                             WHERE f.refunded_movement_id = m.id)
+           GROUP BY m.client_id`,
+        )
+        .all(month, INTERNAL_USAGE_REF)) {
+        const known = totals.get(row.client_id);
+        if (known !== undefined) {
+          totals.set(row.client_id, { ...known, copies: row.copies });
+        }
       }
       return [...totals.values()];
     },

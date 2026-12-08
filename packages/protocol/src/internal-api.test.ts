@@ -3,7 +3,9 @@ import {
   appKeyLimitsSchema,
   appNameSchema,
   clientLiveBalancesSchema,
+  clientStateSchema,
   DEFAULT_APP_KEY_LIMITS,
+  endedCallsPageSchema,
   INTERNAL_API_PATHS,
 } from "./internal-api.ts";
 
@@ -85,6 +87,61 @@ describe("client live balances", () => {
       { ...live, name: "Atelier Exemple" },
     ]) {
       expect(clientLiveBalancesSchema.safeParse([wrong]).success).toBe(false);
+    }
+  });
+});
+
+describe("ended calls", () => {
+  const copy = {
+    app: "sample-app-prod",
+    copyRef: "c8f2b6d4a1e94f0b9a7d3c5e2f1a0b9c",
+    completedCalls: 3,
+    costMicroUsd: 41_000,
+    completedCallsWithUnknownCost: 0,
+    failedCalls: 1,
+    lastEndedAt: "2030-01-15T12:00:00.000Z",
+  };
+
+  it("holds, per app and copy ref, the calls ended after a usage record: counters, cost and a time, never content", () => {
+    expect(INTERNAL_API_PATHS.endedCalls).toBe("/v1/usage/ended-calls");
+    const page = {
+      throughUsageId: 1_893_000_000_000_042,
+      copies: [copy, { ...copy, copyRef: "internal" }],
+      more: false,
+    };
+    expect(endedCallsPageSchema.parse(page)).toEqual(page);
+    for (const wrong of [
+      { ...copy, copyRef: "not a ref" },
+      { ...copy, costMicroUsd: 1.5 },
+      { ...copy, failedCalls: -1 },
+      { ...copy, model: "example-openai-text-model" },
+    ]) {
+      expect(
+        endedCallsPageSchema.safeParse({ ...page, copies: [wrong] }).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("client states", () => {
+  const state = {
+    clientId: 1,
+    version: 4,
+    balanceHundredths: 9_500,
+    blockingThresholdHundredths: -500,
+    rateHundredthsPerMillionUsd: 400_000_000,
+    apps: ["sample-app-prod"],
+  };
+
+  it("may name the last usage record whose calls its balance has debited, a whole number", () => {
+    expect(clientStateSchema.parse(state)).toEqual(state);
+    const debited = { ...state, debitedThroughUsageId: 1_893_000_000_000_042 };
+    expect(clientStateSchema.parse(debited)).toEqual(debited);
+    for (const wrong of [-1, 1.5, "42"]) {
+      expect(
+        clientStateSchema.safeParse({ ...state, debitedThroughUsageId: wrong })
+          .success,
+      ).toBe(false);
     }
   });
 });

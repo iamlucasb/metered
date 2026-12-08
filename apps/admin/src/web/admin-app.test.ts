@@ -2043,6 +2043,46 @@ describe("admin: clients", () => {
     expect(page).toContain("<td>15/01/2030</td>");
   });
 
+  it("shows each copy's calls debited over syncs on one line, and each sync's internal calls as « Appels hors copie »", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setExchangeRate(800_000);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    clients.attachApp(1, "sample-app-preprod");
+    ledger.startDebitingCalls(10);
+    const copy = (copyRef: string, costMicroUsd: number) => ({
+      app: "sample-app-preprod",
+      copyRef,
+      completedCalls: 1,
+      costMicroUsd,
+      completedCallsWithUnknownCost: 0,
+      failedCalls: 0,
+      lastEndedAt: "2030-01-15T08:00:00.000Z",
+    });
+    ledger.recordEndedCalls({
+      after: 10,
+      throughUsageId: 20,
+      copies: [copy(FAKE_COPY_REF, 250_000), copy("internal", 250_000)],
+    });
+    ledger.recordEndedCalls({
+      after: 20,
+      throughUsageId: 30,
+      copies: [copy(FAKE_COPY_REF, 500_000), copy("internal", 500_000)],
+    });
+    ledger.debitPendingCalls();
+    const statement = await browser.page(`${base}/statement?month=2030-01`);
+    expect(statement.match(/Appels hors copie/g)).toHaveLength(2);
+    expect(statement.match(new RegExp(FAKE_COPY_REF, "g"))).toHaveLength(1);
+    expect(statement).toContain("(non signalée)");
+    // The copy's two debits, 1 and 2 credits, summed.
+    expect(statement).toContain("3,00");
+    const ledgerPage = await browser.page(`${base}/ledger`);
+    expect(ledgerPage).toContain("Appels hors copie");
+  });
+
   it("shows the ledger and gives a copy's debit back from it", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
@@ -2098,7 +2138,7 @@ describe("admin: clients", () => {
     expect(text.startsWith("\uFEFF")).toBe(true);
     const lines = text.slice(1).trimEnd().split("\r\n");
     expect(lines[0]?.split(";")).toEqual([
-      "Signalée le",
+      "Date",
       "App",
       "Référence de copie",
       "Référence de tentative",

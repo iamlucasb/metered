@@ -13,6 +13,7 @@ import {
   copyUsageListSchema,
   createSignedRequestVerifier,
   DEFAULT_APP_KEY_LIMITS,
+  endedCallsPageSchema,
   generateRequestSigningKeys,
   INTERNAL_API_PATHS,
   monthUsageSchema,
@@ -398,6 +399,71 @@ describe("internal API: usage", () => {
   });
 });
 
+describe("internal API: ended calls", () => {
+  const read = async (query: string) => {
+    const response = await call(`${INTERNAL_API_PATHS.endedCalls}${query}`);
+    expect(response.status).toBe(200);
+    return endedCallsPageSchema.parse(await response.json());
+  };
+
+  it("totals the calls ended after a usage record per app and copy ref, counters and cost only", async () => {
+    const page = await read("?after=0");
+    expect(page).toEqual({
+      throughUsageId: store.lastUsageId(),
+      more: false,
+      copies: [
+        {
+          app: "other-app",
+          copyRef: COPY_B,
+          completedCalls: 1,
+          costMicroUsd: 0,
+          completedCallsWithUnknownCost: 1,
+          failedCalls: 0,
+          lastEndedAt: "2030-01-05T10:00:00.000Z",
+        },
+        {
+          app: "sample-app",
+          copyRef: COPY_A,
+          completedCalls: 2,
+          costMicroUsd: 3_750_000,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 1,
+          lastEndedAt: "2030-02-01T00:00:00.000Z",
+        },
+        {
+          app: "sample-app",
+          copyRef: "internal",
+          completedCalls: 0,
+          costMicroUsd: 0,
+          completedCallsWithUnknownCost: 0,
+          failedCalls: 1,
+          lastEndedAt: "2030-01-06T10:00:00.000Z",
+        },
+      ],
+    });
+    expect(await read(`?after=${page.throughUsageId}`)).toEqual({
+      throughUsageId: page.throughUsageId,
+      copies: [],
+      more: false,
+    });
+  });
+
+  it("starts a first reader at the last record, without any call", async () => {
+    expect(await read("")).toEqual({
+      throughUsageId: store.lastUsageId(),
+      copies: [],
+      more: false,
+    });
+  });
+
+  it("refuses a cursor that is not a whole number", async () => {
+    for (const query of ["?after=x", "?after=-1", "?after=1.5"]) {
+      const response = await call(`${INTERNAL_API_PATHS.endedCalls}${query}`);
+      expect(response.status).toBe(400);
+    }
+  });
+});
+
 describe("internal API: app keys", () => {
   it("creates a key, shows it once, and the gateway knows its app", async () => {
     const response = await call(INTERNAL_API_PATHS.appKeys, {
@@ -717,7 +783,7 @@ describe("internal API: consumption reports", () => {
     ]);
   });
 
-  it("writes a debit once: another amount is refused, a refund only goes one way", async () => {
+  it("takes the copy's debits so far as they change, a later debit after a refund included", async () => {
     reportCopy(COPY_A, ATTEMPT_2);
     const send = async (debitedHundredths: number, refunded: boolean) =>
       (
@@ -730,11 +796,16 @@ describe("internal API: consumption reports", () => {
       ).json();
     expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
     expect(await send(412, false)).toEqual({ recorded: 1, refused: 0 });
-    expect(await send(999, false)).toEqual({ recorded: 0, refused: 1 });
-    expect(await send(412, true)).toEqual({ recorded: 1, refused: 0 });
-    expect(await send(412, false)).toEqual({ recorded: 0, refused: 1 });
+    // The copy's later calls debited at the next sync (ADR 0039).
+    expect(await send(530, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(await send(530, true)).toEqual({ recorded: 1, refused: 0 });
     expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
-      { debitedHundredths: 412, refunded: true },
+      { debitedHundredths: 530, refunded: true },
+    ]);
+    // Redone after its refund: its new calls debited.
+    expect(await send(120, false)).toEqual({ recorded: 1, refused: 0 });
+    expect(store.statement("sample-app", "2030-01").lines).toMatchObject([
+      { debitedHundredths: 120, refunded: false },
     ]);
   });
 
@@ -930,6 +1001,16 @@ describe("internal API: client states", () => {
         version: 3,
       },
     ]);
+  });
+
+  it("keeps the last usage record a state's balance debited, and serves it back", async () => {
+    const debited = state({ debitedThroughUsageId: store.lastUsageId() });
+    expect((await send(debited)).status).toBe(200);
+    expect(
+      clientStatesSchema.parse(
+        await (await call(INTERNAL_API_PATHS.clientStates)).json(),
+      ),
+    ).toEqual([debited]);
   });
 
   it("serves each client's live balance, as counted before each call, numbers only", async () => {

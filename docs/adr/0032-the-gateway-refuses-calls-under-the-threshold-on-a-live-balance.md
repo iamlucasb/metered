@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0039
 
 # The gateway refuses calls under the client's threshold, on a live balance
 
@@ -131,4 +131,8 @@ safety caps. The threshold is an overdraft meant to absorb it.
 Settled since: a call is recorded as started before it is sent, but the
 live balance still counts it only once it ends; a call a stopped gateway
 never ended counts, as interrupted, at its key's reserved cost
-(ADR 0034).
+(ADR 0034). Every completed call is now debited, and the client state names
+the last usage record its balance debited: the live balance deducts the
+calls after it, each copy's completed calls rounded half up as their
+debit, the rest rounded up together, so it no longer goes back up when the
+state arrives, but by the failed calls (ADR 0039).

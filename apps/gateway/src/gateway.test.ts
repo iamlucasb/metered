@@ -1232,17 +1232,24 @@ describe("credits: the client's live balance", () => {
   const sse = { "content-type": "text/event-stream; charset=utf-8" };
 
   /** A call of the test client's app that ended, at its cost. */
-  function ended(costMicroUsd: number | null): void {
+  function ended(
+    costMicroUsd: number | null,
+    call: { readonly copyRef?: string; readonly status?: number } = {},
+  ): void {
+    const copyRef = call.copyRef ?? REFS["X-Copy-Ref"];
     gateway.store.recordUsage({
       at: new Date().toISOString(),
       app: "sample-app",
       keyId: gateway.store.listAppKeys()[0]?.id ?? 0,
-      copyRef: REFS["X-Copy-Ref"],
-      attemptRef: REFS["X-Attempt-Ref"],
+      copyRef,
+      attemptRef:
+        copyRef === INTERNAL_USAGE_REF
+          ? INTERNAL_USAGE_REF
+          : REFS["X-Attempt-Ref"],
       provider: "openai",
       operation: "responses",
       model: "example-openai-text-model",
-      status: 200,
+      status: call.status ?? 200,
       outcome: "completed",
       durationMs: 900,
       usage: {
@@ -1294,6 +1301,79 @@ describe("credits: the client's live balance", () => {
         reason: "credits_exhausted",
       }),
     );
+  });
+
+  it("lowers the live balance and its headers with every call, internal ones included, each copy's calls rounded half up as their debit will be, the rest rounded up", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    gateway.sendClientState({ balanceHundredths: 10_000 });
+    // 1 000 µ$ at 23 credits a dollar: 2.3 hundredths, debited as 2; the
+    // same for the app's internal calls; two failed calls, never debited,
+    // 4.6 rounded up to 5. All together, rounded up once: 10.
+    ended(1_000);
+    ended(1_000, { copyRef: INTERNAL_USAGE_REF });
+    ended(1_000, { status: 500 });
+    ended(1_000, { copyRef: INTERNAL_USAGE_REF, status: 429 });
+    const response = await gateway.post("/openai/responses");
+    expect(readBalanceHeaders(response.headers)).toMatchObject({
+      balanceHundredths: 10_000 - 2 - 2 - 5,
+    });
+  });
+
+  it("keeps the live balance when the state that debits the calls comes: it never bounces back up, and calls ended meanwhile still count", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    gateway.sendClientState({ balanceHundredths: 10_000 });
+    // A copy's call and an internal one: 1 150 and 2 300 hundredths.
+    ended(500_000);
+    ended(1_000_000, { copyRef: INTERNAL_USAGE_REF });
+    const before = readBalanceHeaders(
+      (await gateway.post("/openai/responses")).headers,
+    );
+    expect(before?.balanceHundredths).toBe(10_000 - 1_150 - 2_300);
+    await recordsOnceWritten(3);
+    // The admin reads the calls through the last record, then debits them:
+    // the relayed call, 9 470 µ$, is 22 hundredths, half up.
+    const debitedThrough = gateway.store.lastUsageId();
+    const debits = 1_150 + 2_300 + 22;
+    // A call ends after the admin read them, before its state comes.
+    ended(100_000, { copyRef: INTERNAL_USAGE_REF });
+    gateway.sendClientState({
+      balanceHundredths: 10_000 - debits,
+      debitedThroughUsageId: debitedThrough,
+    });
+    const after = readBalanceHeaders(
+      (await gateway.post("/openai/responses")).headers,
+    );
+    expect(after).toMatchObject({
+      balanceHundredths: 10_000 - debits - 230,
+      version: (before?.version ?? 0) + 1,
+    });
+  });
+
+  it("refuses a call only once the live balance is strictly under the threshold, whatever the mix of internal and copy calls", async () => {
+    gateway.provider.respond = () => jsonResponse("openai-responses.json");
+    gateway.sendClientState({
+      balanceHundredths: 3_450,
+      blockingThresholdHundredths: 0,
+    });
+    ended(1_000_000, { copyRef: INTERNAL_USAGE_REF });
+    ended(500_000);
+    // At the threshold, 0: a call passes, here an internal one.
+    const atThreshold = await gateway.post("/openai/responses");
+    expect(atThreshold.status).toBe(200);
+    expect(readBalanceHeaders(atThreshold.headers)).toMatchObject({
+      balanceHundredths: 0,
+    });
+    await recordsOnceWritten(3);
+    // The call relayed took it under: both kinds are refused.
+    for (const headers of [REFS, {}]) {
+      const response = await gateway.post("/openai/responses", { headers });
+      await expectMeteredError(
+        response,
+        gateway.logs,
+        402,
+        "credits_exhausted",
+      );
+    }
   });
 
   it("relays a call while the live balance is at the threshold, not under it", async () => {

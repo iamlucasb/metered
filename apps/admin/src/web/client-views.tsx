@@ -1,9 +1,10 @@
 /** @jsxImportSource hono/jsx */
 
-import type {
-  AppKeyListing,
-  AppSigningKeyListing,
-  NewAppKey,
+import {
+  type AppKeyListing,
+  type AppSigningKeyListing,
+  INTERNAL_USAGE_REF,
+  type NewAppKey,
 } from "@iamlucasb/metered-protocol";
 import type { Child } from "hono/jsx";
 import type { BalanceProjection } from "../billing/balance-projection";
@@ -17,7 +18,7 @@ import type {
   Movement,
   MovementKind,
   StatementLine,
-  WaitingReports,
+  WaitingDebits,
 } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import {
@@ -516,9 +517,32 @@ function ReadinessBanner(props: {
   );
 }
 
+/**
+ * A debit's copy ref, or « Appels hors copie » for the calls of no copy
+ * (ADR 0039); a copy never reported says so.
+ */
+function CopyLabel(props: { copyRef: string; attemptRef?: string | null }) {
+  if (props.copyRef === INTERNAL_USAGE_REF) return <>Appels hors copie</>;
+  if (props.attemptRef === undefined) return <code>{props.copyRef}</code>;
+  return (
+    <>
+      <code
+        title={
+          props.attemptRef === null
+            ? undefined
+            : `tentative ${props.attemptRef}`
+        }
+      >
+        {props.copyRef}
+      </code>
+      {props.attemptRef === null && <span class="dim"> (non signalée)</span>}
+    </>
+  );
+}
+
 const MOVEMENT_LABELS: Record<MovementKind, string> = {
   grant: "Facture",
-  debit: "Copie",
+  debit: "Débit",
   refund: "Remboursement",
   adjustment: "Ajustement",
   credit_note: "Avoir",
@@ -532,9 +556,11 @@ function MovementDetail(props: { movement: Movement }) {
       {m.creditNoteNumber !== null && <code>{m.creditNoteNumber}</code>}
       {m.copyRef !== null && (
         <span class="detail">
-          <code>{m.app}</code>{" "}
-          <code title={`tentative ${m.attemptRef ?? ""}`}>{m.copyRef}</code>
-          {m.kind === "debit" && `, signalée le ${formatDateTime(m.at)}`}
+          <code>{m.app}</code> <CopyLabel copyRef={m.copyRef} />
+          {m.kind === "debit" &&
+            (m.attemptRef === null
+              ? `, appels finis le ${formatDateTime(m.at)}`
+              : `, signalée le ${formatDateTime(m.at)}`)}
         </span>
       )}
       {m.note !== null && <div class="hint">{m.note}</div>}
@@ -622,7 +648,7 @@ export function LedgerView(props: {
                         </DialogButton>
                         <Dialog
                           id={`refund-${m.id}`}
-                          title={`Rembourser la copie (mouvement n° ${m.id})`}
+                          title={`Rembourser ce débit (mouvement n° ${m.id})`}
                         >
                           <ActionForm
                             action={`/clients/${client.id}/refunds`}
@@ -676,6 +702,7 @@ export function StatementView(props: {
   const kept = props.lines.filter((line) => !line.refunded);
   const total = (pick: (line: StatementLine) => number) =>
     kept.reduce((sum, line) => sum + pick(line), 0);
+  const copies = kept.filter((line) => line.kind === "copy").length;
   return (
     <ClientPage
       title={`Relevé de ${monthLabel(props.month)}`}
@@ -684,7 +711,7 @@ export function StatementView(props: {
       session={session}
     >
       <section class="kpis kpis-4" aria-label="Chiffres du relevé">
-        <Kpi label="Copies débitées" value={String(kept.length)} />
+        <Kpi label="Copies débitées" value={String(copies)} />
         <Kpi
           label="Crédits débités"
           value={formatCredits(props.margin?.debitedHundredths ?? 0)}
@@ -704,11 +731,14 @@ export function StatementView(props: {
         />
       </section>
       <Panel
-        title="Copies débitées"
+        title="Débits du mois"
         help={
           <>
-            Coût réel : tous les appels des apps du client, échecs compris. Une
-            copie est débitée pour sa dernière tentative seulement.
+            Chaque appel réussi est débité à la synchronisation qui suit sa fin,
+            quelle que soit la tentative : une copie débitée en plusieurs fois
+            tient sur une ligne ; les appels hors copie, sur une ligne par
+            synchronisation. Les appels en échec ne sont jamais débités. Coût
+            réel du mois : tous les appels des apps du client, échecs compris.
           </>
         }
         meta={
@@ -737,12 +767,12 @@ export function StatementView(props: {
           </p>
         )}
         {props.lines.length === 0 ? (
-          <p class="empty">Aucune copie débitée ce mois-ci.</p>
+          <p class="empty">Aucun débit ce mois-ci.</p>
         ) : (
           <table>
             <thead>
               <tr>
-                <th>Signalée le</th>
+                <th>Date</th>
                 <th>Copie et app</th>
                 <th class="num">Appels</th>
                 <th class="num">Coût (USD)</th>
@@ -756,9 +786,10 @@ export function StatementView(props: {
                 <tr class={line.refunded ? "muted" : undefined}>
                   <td class="mono">{formatDateTime(line.at)}</td>
                   <td class="wrap">
-                    <code title={`tentative ${line.attemptRef}`}>
-                      {line.copyRef}
-                    </code>{" "}
+                    <CopyLabel
+                      copyRef={line.copyRef}
+                      attemptRef={line.attemptRef}
+                    />{" "}
                     <code class="dim">{line.app}</code>
                     {line.refunded && " (remboursée)"}
                   </td>
@@ -783,7 +814,7 @@ export function StatementView(props: {
             </tbody>
             <tfoot>
               <tr>
-                <th colspan={3}>Total (hors copies remboursées)</th>
+                <th colspan={3}>Total (hors débits remboursés)</th>
                 <td class="num">{formatUsd(total((l) => l.costMicroUsd))}</td>
                 <td class="num">{formatEuros(total((l) => l.costMicroEur))}</td>
                 <td class="num">
@@ -818,7 +849,7 @@ export function ClientOverviewView(props: {
   /** This month's latest debited copies, newest first. */
   latestCopies: readonly StatementLine[];
   unpaidCents: number;
-  waiting: readonly WaitingReports[];
+  waiting: readonly WaitingDebits[];
   notice?: Notice | null;
 }) {
   const { client, session } = props;
@@ -888,7 +919,7 @@ export function ClientOverviewView(props: {
             />
           </Panel>
           <Panel
-            title="Dernières copies débitées"
+            title="Derniers débits"
             meta={
               <>
                 <a href={`${base}/statement`}>Relevé mensuel</a>
@@ -897,14 +928,12 @@ export function ClientOverviewView(props: {
             }
           >
             {props.latestCopies.length === 0 ? (
-              <p class="empty">
-                Aucune copie débitée en {monthLabel(props.month)}.
-              </p>
+              <p class="empty">Aucun débit en {monthLabel(props.month)}.</p>
             ) : (
               <table>
                 <thead>
                   <tr>
-                    <th>Signalée le</th>
+                    <th>Date</th>
                     <th>Copie et app</th>
                     <th class="num">Crédits</th>
                   </tr>
@@ -914,7 +943,7 @@ export function ClientOverviewView(props: {
                     <tr class={line.refunded ? "muted" : undefined}>
                       <td class="mono">{formatDateTime(line.at)}</td>
                       <td class="wrap">
-                        <code>{line.copyRef}</code>{" "}
+                        <CopyLabel copyRef={line.copyRef} />{" "}
                         <code class="dim">{line.app}</code>
                         {line.refunded && " (remboursée)"}
                       </td>

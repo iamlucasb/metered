@@ -73,15 +73,17 @@ Ed25519 key. The contract is in
 
 | Gateway path               | What                                                                                                                       |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/consumptions`    | A finished copy, `Idempotency-Key: <copyRef>`; the cost of its attempt is frozen then.                                     |
+| `POST /v1/consumptions`    | A finished copy, `Idempotency-Key: <copyRef>`: its receipt and statement line; it debits nothing.                          |
 | `GET /v1/balance`          | The client's live balance, threshold, state version and its date, whether the app is blocked, the reports not debited yet. |
-| `GET /v1/statement?month=` | The copies reported that month and their debits.                                                                           |
+| `GET /v1/statement?month=` | The copies reported that month and their debits so far.                                                                    |
 
 Before each AI call, the gateway computes the client's live balance: the
 last state the admin sent for the client, less the cost of its apps' calls
-ended since, at its client rate, a call without a cost at its key's
-reserved cost
-([ADR 0032](../../docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md)).
+ended after the last one that state debited, at its client rate, each
+copy's completed calls rounded as their debit will be, a call without a
+cost at its key's reserved cost
+([ADR 0032](../../docs/adr/0032-the-gateway-refuses-calls-under-the-threshold-on-a-live-balance.md),
+[ADR 0039](../../docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)).
 Strictly under the client's blocking threshold, every new call of its apps
 is refused with `402 credits_exhausted`, `internal` calls included; calls
 in flight finish. Without a state of the app's client, `503
@@ -250,25 +252,26 @@ publish it. `INTERNAL_HOST` set to the gateway's alias on that network
 binds the port to that network alone. If the internal API cannot start,
 the gateway logs `internal API not started` and relays anyway.
 
-| Path                                    | What                                                                            |
-| --------------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /v1/usage/months`                  | Every month with calls: calls, without price, with unknown usage, failed, cost. |
-| `GET /v1/usage/month?month=`            | The month per app, provider and model.                                          |
-| `GET /v1/usage/days?month=`             | The month per UTC day, every app together: counters and cost only.              |
-| `GET /v1/usage/copies?month=&ref=`      | Copies, newest first, by month or by part of their ref.                         |
-| `GET /v1/usage/summary?month=`          | The text of `usage:summary`.                                                    |
-| `GET /v1/app-keys`                      | The keys, never the keys themselves.                                            |
-| `POST /v1/app-keys`                     | `{ "app": "…" }`: a new key, returned once.                                     |
-| `POST /v1/app-keys/{id}/revoke`         | Revokes a key.                                                                  |
-| `GET /v1/app-keys/{id}/limits`          | The key's limits (safety caps, reserved cost, operations, models).              |
-| `PUT /v1/app-keys/{id}/limits`          | Replaces the key's limits, every field given.                                   |
-| `GET /v1/price-list`                    | The price list in force.                                                        |
-| `GET /v1/consumption-reports?after=`    | The consumption reports after an id, 500 at most a page.                        |
-| `POST /v1/consumption-reports/debits`   | What the admin debited per report.                                              |
-| `GET /v1/app-signing-keys`              | The apps' public signing keys.                                                  |
-| `POST /v1/app-signing-keys`             | `{ "app": "…", "publicKey": "…" }`: registers a public key.                     |
-| `POST /v1/app-signing-keys/{id}/revoke` | Revokes a signing key.                                                          |
-| `GET /v1/client-live-balances`          | Each client's live balance, threshold and blocked state, numbers only.          |
+| Path                                    | What                                                                               |
+| --------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /v1/usage/months`                  | Every month with calls: calls, without price, with unknown usage, failed, cost.    |
+| `GET /v1/usage/month?month=`            | The month per app, provider and model.                                             |
+| `GET /v1/usage/days?month=`             | The month per UTC day, every app together: counters and cost only.                 |
+| `GET /v1/usage/copies?month=&ref=`      | Copies, newest first, by month or by part of their ref.                            |
+| `GET /v1/usage/summary?month=`          | The text of `usage:summary`.                                                       |
+| `GET /v1/usage/ended-calls?after=`      | The calls ended after a usage record, per app and copy ref: what the admin debits. |
+| `GET /v1/app-keys`                      | The keys, never the keys themselves.                                               |
+| `POST /v1/app-keys`                     | `{ "app": "…" }`: a new key, returned once.                                        |
+| `POST /v1/app-keys/{id}/revoke`         | Revokes a key.                                                                     |
+| `GET /v1/app-keys/{id}/limits`          | The key's limits (safety caps, reserved cost, operations, models).                 |
+| `PUT /v1/app-keys/{id}/limits`          | Replaces the key's limits, every field given.                                      |
+| `GET /v1/price-list`                    | The price list in force.                                                           |
+| `GET /v1/consumption-reports?after=`    | The consumption reports after an id, 500 at most a page.                           |
+| `POST /v1/consumption-reports/debits`   | What the admin debited so far per report's copy.                                   |
+| `GET /v1/app-signing-keys`              | The apps' public signing keys.                                                     |
+| `POST /v1/app-signing-keys`             | `{ "app": "…", "publicKey": "…" }`: registers a public key.                        |
+| `POST /v1/app-signing-keys/{id}/revoke` | Revokes a signing key.                                                             |
+| `GET /v1/client-live-balances`          | Each client's live balance, threshold and blocked state, numbers only.             |
 
 The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
 

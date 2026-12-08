@@ -9,7 +9,7 @@ import type {
   UsageMonth,
 } from "@iamlucasb/metered-protocol";
 import type { ExchangeRateFeedStatus } from "../billing/exchange-rate-feed";
-import type { CopyDebit, Invoice, WaitingReports } from "../billing/ledger";
+import type { CopyDebit, Invoice, WaitingDebits } from "../billing/ledger";
 import type { MonthMargin } from "../billing/margin";
 import type { DriftCheck } from "../prices/price-book";
 import { ColumnChart } from "./charts";
@@ -127,7 +127,7 @@ const LEVEL_BADGES: Record<Attention["level"], [string, string]> = {
   info: ["badge-info", "info"],
 };
 
-const WAITING_SHORT: Record<WaitingReports["reason"], string> = {
+const WAITING_SHORT: Record<WaitingDebits["reason"], string> = {
   no_client: "app sans client",
   no_pricing: "aucun tarif ou taux en vigueur",
   unknown_cost: "coût incomplet, à accepter",
@@ -152,7 +152,7 @@ function attentionItems(input: {
   acknowledgedCalls: (topic: string) => number;
   toConfirm: number;
   unpaid: readonly (Invoice & { readonly clientId: number })[];
-  waiting: readonly WaitingReports[];
+  waiting: readonly WaitingDebits[];
   /** Reports of the gateway in conflict with the ledger's. */
   reportConflicts: number;
   /** The app keys, with their limits and spend. */
@@ -204,7 +204,7 @@ function attentionItems(input: {
   for (const waiting of input.waiting) {
     items.push({
       level: "warn",
-      title: `${formatCountOf(waiting.reports, "copie", "copies")} en attente de débit`,
+      title: `${formatCountOf(waiting.copies, "copie", "copies")} en attente de débit`,
       detail: `${waiting.app} : ${WAITING_SHORT[waiting.reason]}`,
       href:
         waiting.clientId === null ? "/clients" : `/clients/${waiting.clientId}`,
@@ -403,7 +403,7 @@ export function OverviewView(props: {
   /** Six months up to the shown one, oldest first; the last is the shown one. */
   trend: readonly MarginMonth[];
   unpaid: readonly (Invoice & { readonly clientId: number })[];
-  waiting: readonly WaitingReports[];
+  waiting: readonly WaitingDebits[];
   reportConflicts: number;
   keys: readonly AppKeyListing[];
   /** The apps a client has. */

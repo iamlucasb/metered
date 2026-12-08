@@ -73,7 +73,12 @@ if (error?.type === "region_not_served") {
 }
 ```
 
-Amounts are integer hundredths of a credit. The whole contract is in
+Amounts are integer hundredths of a credit. Every call that completes is
+debited at the admin's next sync, `internal` calls included; a call that
+fails never is. The consumption report says a copy is finished: it gives
+its receipt and its statement line, whose debit may grow as later calls
+of the copy are debited, and debits nothing itself. The whole contract is
+in
 [`docs/consuming-apps.md`](https://github.com/iamlucasb/metered/blob/main/docs/consuming-apps.md).
 
 ## Versions

@@ -47,6 +47,32 @@ describe("debitOf", () => {
     expect(debitOf(10_000_000_000, PRICING)).toBe(4_000_000);
   });
 
+  it("prices at the client rate the gateway counts the live balance with, so both round alike (ADR 0039)", () => {
+    const pricing = {
+      microEurPerUsd: 923_456,
+      costMultipleThousandths: 1_234,
+      creditPriceMicroEur: 7_000_000,
+    };
+    // 16.279210 hundredths a dollar (16.2792100571… unrounded): 2.917832
+    // USD is 47.4999… hundredths, 47, where the unrounded rate gives 47.50001.
+    expect(clientRateOf(pricing)).toBe(16_279_210);
+    expect(debitOf(2_917_832, pricing)).toBe(47);
+  });
+
+  it("makes a reference copy one credit, and a shorter copy its share, with fictitious settings", () => {
+    // A 15-page copy: OCR at 0.001 USD a page and its correction at
+    // 0.035 USD, 0.05 USD in all; 0.80 EUR a dollar, a credit at 1.00 EUR:
+    // a multiple of 1.00 ÷ (0.05 × 0.80) = 25 makes it one credit.
+    const pricing = {
+      microEurPerUsd: 800_000,
+      costMultipleThousandths: 25_000,
+      creditPriceMicroEur: 1_000_000,
+    };
+    expect(debitOf(15 * 1_000 + 35_000, pricing)).toBe(100);
+    // A 12-page copy, its correction shorter in proportion: 0.80 credit.
+    expect(debitOf(12 * 1_000 + 28_000, pricing)).toBe(80);
+  });
+
   it("takes a multiple with decimals", () => {
     // 1 USD × 0.80 × 1.125 ÷ 0.50 = 1.80 credits.
     expect(

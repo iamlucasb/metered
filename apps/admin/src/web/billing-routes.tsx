@@ -606,7 +606,7 @@ export function addBillingRoutes(
       <ClientsView
         session={tools.pageSession(c)}
         rows={rows}
-        waiting={ledger.waitingReports()}
+        waiting={ledger.waitingDebits()}
         gatewayMissing={keys === null}
         newClient={newClientDefaults()}
         thresholdFloorHundredths={billing.thresholdFloorHundredths}
@@ -668,9 +668,7 @@ export function addBillingRoutes(
         unpaidCents={ledger
           .invoices(client.id)
           .reduce((sum, invoice) => sum + Math.max(0, invoice.dueCents), 0)}
-        waiting={ledger
-          .waitingReports()
-          .filter((w) => w.clientId === client.id)}
+        waiting={ledger.waitingDebits().filter((w) => w.clientId === client.id)}
         notice={noticeOf(c)}
       />,
     );
@@ -1016,7 +1014,7 @@ export function addBillingRoutes(
       return `${sign}${Math.floor(magnitude / scale)},${String(magnitude % scale).padStart(places, "0")}`;
     };
     const header = [
-      "Signalée le",
+      "Date",
       "App",
       "Référence de copie",
       "Référence de tentative",
@@ -1036,7 +1034,7 @@ export function addBillingRoutes(
         formatDateTime(line.at),
         line.app,
         line.copyRef,
-        line.attemptRef,
+        line.attemptRef ?? "",
         line.calls,
         line.callsWithUnknownCost,
         decimals(line.costMicroUsd, 6),

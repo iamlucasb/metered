@@ -19,6 +19,13 @@ export const INTERNAL_API_PATHS = {
   copyUsage: "/v1/usage/copies",
   /** GET `?month=YYYY-MM`: the text of `usage:summary`, tab-separated. */
   usageSummary: "/v1/usage/summary",
+  /**
+   * GET `?after=<usage record id>`: the {@link EndedCallsPage} of the calls
+   * ended after that record, per app and copy ref, what the admin debits
+   * (ADR 0039). Without `after`: no call, and the gateway's last record,
+   * where a first reader starts.
+   */
+  endedCalls: "/v1/usage/ended-calls",
   /** GET: the app keys; POST `{ app }`: a new key, shown once. */
   appKeys: "/v1/app-keys",
   /** POST: revokes the key. */
@@ -278,10 +285,48 @@ export const consumptionReportPageSchema = z.strictObject({
 });
 export type ConsumptionReportPage = z.infer<typeof consumptionReportPageSchema>;
 
+/**
+ * The calls of one copy ref of an app, or of its `internal` calls, ended in
+ * a range of usage records: what one debit covers (ADR 0039). Counters,
+ * cost and a time only.
+ */
+export const copyCallsSchema = z.strictObject({
+  app: z.string(),
+  copyRef: z.union([usageRefSchema, z.literal(INTERNAL_USAGE_REF)]),
+  /** Calls completed with a status under 400, whatever the attempt: debited. */
+  completedCalls: count,
+  /** The cost of the completed calls whose cost is known. */
+  costMicroUsd: microUsd,
+  /** Completed calls without a cost: no price, or usage not read. */
+  completedCallsWithUnknownCost: count,
+  /** Calls that failed (status 400 or above, a timeout, a cut): never debited. */
+  failedCalls: count,
+  /** When the last of them ended, UTC. */
+  lastEndedAt: z.string(),
+});
+export type CopyCalls = z.infer<typeof copyCallsSchema>;
+
+/**
+ * The calls ended in the usage records after the one asked for, through
+ * `throughUsageId`, per app and copy ref; the next page starts after it.
+ */
+export const endedCallsPageSchema = z.strictObject({
+  throughUsageId: z.number().int().nonnegative(),
+  copies: z.array(copyCallsSchema),
+  /** More usage records follow `throughUsageId`. */
+  more: z.boolean(),
+});
+export type EndedCallsPage = z.infer<typeof endedCallsPageSchema>;
+
 /** Integer hundredths of a credit. */
 const hundredths = z.number().int();
 
-/** What the admin debited for each report, for the apps' statements. */
+/**
+ * What the admin debited so far for each report's copy, for the apps'
+ * statements: the copy's debits, over every sync, less those given back
+ * (ADR 0039); all of them given back, their sum and `refunded`. It may
+ * change at each sync, as later calls of the copy are debited.
+ */
 export const consumptionDebitsSchema = z.strictObject({
   debits: z
     .array(
@@ -335,6 +380,12 @@ export const clientStateSchema = z.strictObject({
     .array(appNameSchema)
     .max(1000)
     .refine((apps) => new Set(apps).size === apps.length, "an app once"),
+  /**
+   * The last usage record whose calls the balance has debited (ADR 0039):
+   * the live balance deducts the calls after it. Left out, the calls ended
+   * after the gateway received the state.
+   */
+  debitedThroughUsageId: z.number().int().nonnegative().optional(),
 });
 export type ClientState = z.infer<typeof clientStateSchema>;
 export const clientStatesSchema = z.array(clientStateSchema);

@@ -51,19 +51,46 @@ const MICRO_USD_PER_MILLION_USD = 1_000_000_000_000n;
  * million dollars), rounded up: the live balance never errs in the client's
  * favour.
  */
-function hundredthsOfCost(costMicroUsd: number, rate: number): number {
+function hundredthsUp(costMicroUsd: number, rate: number): number {
   const product = BigInt(costMicroUsd) * BigInt(rate);
   return Number(
     (product + MICRO_USD_PER_MILLION_USD - 1n) / MICRO_USD_PER_MILLION_USD,
   );
 }
 
+/**
+ * The same, to the nearest hundredth, half up: as the admin rounds the debit
+ * of a copy's calls (ADR 0039).
+ */
+function hundredthsHalfUp(costMicroUsd: number, rate: number): number {
+  const product = BigInt(costMicroUsd) * BigInt(rate);
+  return Number(
+    (2n * product + MICRO_USD_PER_MILLION_USD) /
+      (2n * MICRO_USD_PER_MILLION_USD),
+  );
+}
+
+/**
+ * What the calls since the state take from it: each copy's completed calls
+ * as their debit will (ADR 0039), so that the state that debits them leaves
+ * the live balance where it was; the others, never debited (failed, or of
+ * unknown cost at the reserved cost), together, rounded up.
+ */
+function spentHundredths(spend: StateSpend): number {
+  const rate = spend.state.rateHundredthsPerMillionUsd;
+  let copies = 0;
+  let copiesMicroUsd = 0;
+  for (const cost of spend.copiesMicroUsd) {
+    copies += hundredthsHalfUp(cost, rate);
+    copiesMicroUsd += cost;
+  }
+  return copies + hundredthsUp(spend.spentMicroUsd - copiesMicroUsd, rate);
+}
+
 /** A client's live balance, from its state and what it spent since. */
 function liveBalanceFrom(spend: StateSpend): LiveBalance {
   const { state } = spend;
-  const balanceHundredths =
-    state.balanceHundredths -
-    hundredthsOfCost(spend.spentMicroUsd, state.rateHundredthsPerMillionUsd);
+  const balanceHundredths = state.balanceHundredths - spentHundredths(spend);
   return {
     balanceHundredths,
     thresholdHundredths: state.blockingThresholdHundredths,

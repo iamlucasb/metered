@@ -42,8 +42,9 @@ export type ClientStateSyncOutcome = {
 
 /**
  * The full state of each client the gateway refuses calls with (ADR 0031):
- * its balance, blocking threshold, client rate and apps, under a version
- * that goes up by one at each change. The admin sends every state the
+ * its balance, blocking threshold, client rate and apps, and the last
+ * usage record its balance debited (ADR 0039), under a version that goes
+ * up by one at each change. The admin sends every state the
  * gateway does not hold yet, at each sync, until it does; a change is
  * pending until then.
  */
@@ -82,7 +83,7 @@ type VersionedContent = Omit<ClientState, "clientId" | "version">;
 export function createClientStates(dependencies: {
   readonly db: Database;
   readonly clients: Pick<Clients, "list" | "get" | "pricingAt">;
-  readonly ledger: Pick<Ledger, "balance">;
+  readonly ledger: Pick<Ledger, "balance" | "debitedThroughUsageId">;
   readonly gateway: Pick<GatewayClient, "clientStates" | "sendClientState">;
   readonly auditLog: AuditLog;
   readonly now?: () => number;
@@ -97,11 +98,14 @@ export function createClientStates(dependencies: {
     const client = clients.get(clientId);
     const pricing = clients.pricingAt(clientId, isoNow());
     if (client === null || pricing === null) return null;
+    const debitedThroughUsageId = ledger.debitedThroughUsageId(clientId);
     const content: VersionedContent = {
       balanceHundredths: ledger.balance(clientId),
       blockingThresholdHundredths: client.blockingThresholdHundredths,
       rateHundredthsPerMillionUsd: clientRateOf(pricing),
       apps: [...client.apps].sort(),
+      // The calls the balance has debited: the gateway counts those after.
+      ...(debitedThroughUsageId !== null && { debitedThroughUsageId }),
     };
     return JSON.stringify(content);
   }
@@ -131,6 +135,7 @@ export function createClientStates(dependencies: {
       a.balanceHundredths === b.balanceHundredths &&
       a.blockingThresholdHundredths === b.blockingThresholdHundredths &&
       a.rateHundredthsPerMillionUsd === b.rateHundredthsPerMillionUsd &&
+      a.debitedThroughUsageId === b.debitedThroughUsageId &&
       apps.length === otherApps.length &&
       apps.every((app, index) => app === otherApps[index])
     );

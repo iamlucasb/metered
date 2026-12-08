@@ -13,6 +13,7 @@ import {
   type CopyUsageList,
   type CreditBalances,
   DEFAULT_APP_KEY_LIMITS,
+  type EndedCallsPage,
   type Provider,
   type Statement,
   type UsageDay,
@@ -172,11 +173,16 @@ export type StateSpend = {
   /** When the gateway accepted the state, UTC. */
   readonly receivedAt: string;
   /**
-   * The cost of the calls of the client's apps recorded since, in
-   * micro-dollars; a call without a cost counts at its key's reserved
-   * cost, never 0.
+   * The cost of the calls of the client's apps ended since the last record
+   * its balance debited (or since it was received), in micro-dollars; a
+   * call without a cost counts at its key's reserved cost, never 0.
    */
   readonly spentMicroUsd: number;
+  /**
+   * Of that cost, per app and copy ref, the completed calls a debit will
+   * cover (ADR 0039): each part is rounded on its own, as the debit is.
+   */
+  readonly copiesMicroUsd: readonly number[];
 };
 
 /** What the live balance of an app's client starts from, or why there is none. */
@@ -244,6 +250,17 @@ export type Store = {
   endInterruptedCalls(at: string): InterruptedCalls;
   /** The usage records, oldest first. */
   usageRecords(): UsageRecord[];
+  /** The id of the last usage record, 0 without any. */
+  lastUsageId(): number;
+  /**
+   * The calls ended in the next `limit` usage records after id `after`,
+   * per app and copy ref, what the admin debits (ADR 0039). A call in
+   * flight is left out: it ends under a new id, in a later page.
+   */
+  endedCalls(page: {
+    readonly after: number;
+    readonly limit: number;
+  }): EndedCallsPage;
   /** The usage of a month (`YYYY-MM`, UTC), per provider and model. */
   monthUsage(month: string): MonthUsage;
   /** Every month with calls, newest first. */
@@ -285,9 +302,9 @@ export type Store = {
     readonly limit: number;
   }): ConsumptionReportPage;
   /**
-   * What the admin debited per report. A debit is written once: another
-   * amount for the same report is refused, and a refund is never undone.
-   * Unknown reports are left out of both counts.
+   * What the admin debited so far per report's copy, replacing what it sent
+   * before: a copy's debits grow as its later calls are debited
+   * (ADR 0039). Unknown reports are left out; none is refused.
    */
   recordConsumptionDebits(debits: ConsumptionDebits["debits"]): {
     readonly recorded: number;
@@ -426,7 +443,10 @@ CREATE TABLE IF NOT EXISTS client_states (
   received_at TEXT NOT NULL,
   -- The last usage record written before the state was received: the live
   -- balance deducts the records after it (ADR 0032).
-  last_usage_id INTEGER NOT NULL DEFAULT 0
+  last_usage_id INTEGER NOT NULL DEFAULT 0,
+  -- The last usage record whose calls the balance debited, when the admin
+  -- names it: the live balance deducts the records after it (ADR 0039).
+  debited_through_usage_id INTEGER
 ) STRICT;
 CREATE TABLE IF NOT EXISTS client_state_apps (
   client_id INTEGER NOT NULL REFERENCES client_states (client_id),
@@ -602,19 +622,28 @@ export const CLIENT_STATE_OF_APP_SQL = `SELECT s.* FROM client_states s
   ORDER BY s.last_usage_id DESC, s.received_at DESC, s.client_id DESC
   LIMIT 1`;
 
+/** A completed call under 400: what a debit covers (ADR 0039). */
+const debitable = (alias: string) =>
+  `(${alias}.outcome = 'completed' AND ${alias}.status < 400)`;
+
 /**
  * What a client's apps spent since its state (?1 the client, ?2 the last
- * usage record before the state, ?3 the default reserved cost): the calls
- * of the apps whose last state is the client's, so that an app moving to
- * another client counts for the one whose state named it last. A call
- * recorded without a cost (unknown usage, no price) counts at its key's
- * reserved cost, as against the safety caps (ADR 0024); a call still in
- * flight (started) counts once it ends (ADR 0034). Run before every
- * call: it searches `usage_records_by_app` from the state's record on, so
- * its cost grows with the calls since the last state (ADR 0032).
+ * usage record the state's balance covers, ?3 the default reserved cost),
+ * per app and copy ref: the calls of the apps whose last state is the
+ * client's, so that an app moving to another client counts for the one
+ * whose state named it last. A call recorded without a cost (unknown
+ * usage, no price) counts at its key's reserved cost, as against the
+ * safety caps (ADR 0024); a call still in flight (started) counts once it
+ * ends (ADR 0034). `debitable`: the known cost of the completed calls a
+ * debit will cover (ADR 0039). Run before every call: it searches
+ * `usage_records_by_app` from the state's record on, so its cost grows
+ * with the calls since the last state (ADR 0032).
  */
-export const CLIENT_SPEND_SQL = `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
-    l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent
+export const CLIENT_SPEND_SQL = `SELECT
+    COALESCE(SUM(COALESCE(u.cost_micro_usd,
+      l.reserved_cost_per_call_micro_usd, ?3)), 0) AS spent,
+    COALESCE(SUM(CASE WHEN ${debitable("u")} THEN u.cost_micro_usd END), 0)
+      AS debitable
   FROM usage_records u LEFT JOIN app_key_limits l ON l.key_id = u.key_id
   WHERE u.id > ?2 AND u.outcome <> 'started'
     AND u.app IN (
@@ -624,7 +653,57 @@ export const CLIENT_SPEND_SQL = `SELECT COALESCE(SUM(COALESCE(u.cost_micro_usd,
         SELECT 1 FROM client_state_apps b
         JOIN client_states t ON t.client_id = b.client_id
         WHERE b.app = a.app AND b.client_id <> a.client_id
-          AND ${receivedOrder("t")} > ${receivedOrder("s")}))`;
+          AND ${receivedOrder("t")} > ${receivedOrder("s")}))
+  GROUP BY u.app, u.copy_ref`;
+
+/**
+ * The calls ended in a range of usage records (?1 after, ?2 through), per
+ * app and copy ref, read through the primary key (ADR 0039).
+ */
+export const ENDED_CALLS_SQL = `SELECT app, copy_ref,
+    SUM(${debitable("r")}) AS completed_calls,
+    COALESCE(SUM(CASE WHEN ${debitable("r")} THEN cost_micro_usd END), 0)
+      AS cost_micro_usd,
+    SUM(${debitable("r")} AND cost_micro_usd IS NULL)
+      AS completed_calls_with_unknown_cost,
+    SUM(NOT ${debitable("r")}) AS failed_calls,
+    MAX(at) AS last_ended_at
+  FROM usage_records r
+  WHERE id > ?1 AND id <= ?2 AND outcome <> 'started'
+  GROUP BY app, copy_ref ORDER BY app, copy_ref`;
+
+/**
+ * The id of a new usage record, `$floor` its time in microseconds: after the
+ * last one, and never below its time. The admin debits calls by id
+ * (ADR 0039); a store restored from an earlier backup must not give again
+ * an id the admin has debited through.
+ */
+const NEXT_USAGE_ID = `(SELECT MAX(COALESCE(MAX(id), 0) + 1, $floor)
+  FROM usage_records)`;
+
+/** A record's time in microseconds, for {@link NEXT_USAGE_ID}. */
+function microsOf(at: string): number {
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) ? ms * 1000 : 0;
+}
+
+/**
+ * A file written before ADR 0039 gets, for each client state, the last usage
+ * record its balance debited: none, until the admin names it.
+ */
+function addDebitedThroughUsageIdColumn(db: Database): void {
+  db.transaction(() => {
+    const columns = db
+      .query<{ name: string }, []>("PRAGMA table_info(client_states)")
+      .all();
+    if (columns.some((column) => column.name === "debited_through_usage_id")) {
+      return;
+    }
+    db.run(
+      "ALTER TABLE client_states ADD COLUMN debited_through_usage_id INTEGER",
+    );
+  }).immediate();
+}
 
 /**
  * A file written before the live balance gets the last usage record of each
@@ -654,6 +733,7 @@ export function openStore(path: string): Store {
   db.run(SCHEMA);
   addUsageUnknownColumn(db);
   addLastUsageIdColumn(db);
+  addDebitedThroughUsageIdColumn(db);
 
   const insertKey = db.query<{ id: number }, [string, Uint8Array, string]>(
     "INSERT INTO app_keys (app, key_hash, created_at) VALUES (?, ?, ?) RETURNING id",
@@ -663,14 +743,15 @@ export function openStore(path: string): Store {
     []
   >("SELECT id, app, key_hash FROM app_keys WHERE revoked_at IS NULL");
   const insertUsage = db.query(
-    `INSERT INTO usage_records (at, app, key_id, copy_ref, attempt_ref, provider,
-       operation, model, status, outcome, duration_ms, input_tokens,
+    `INSERT INTO usage_records (id, at, app, key_id, copy_ref, attempt_ref,
+       provider, operation, model, status, outcome, duration_ms, input_tokens,
        cached_input_tokens, cache_write_tokens, output_tokens, units,
        usage_unknown, cost_micro_usd, price_list_version)
-     VALUES ($at, $app, $key_id, $copy_ref, $attempt_ref, $provider,
-       $operation, $model, $status, $outcome, $duration_ms, $input_tokens,
-       $cached_input_tokens, $cache_write_tokens, $output_tokens, $units,
-       $usage_unknown, $cost_micro_usd, $price_list_version)`,
+     VALUES (${NEXT_USAGE_ID}, $at, $app, $key_id, $copy_ref, $attempt_ref,
+       $provider, $operation, $model, $status, $outcome, $duration_ms,
+       $input_tokens, $cached_input_tokens, $cache_write_tokens,
+       $output_tokens, $units, $usage_unknown, $cost_micro_usd,
+       $price_list_version)`,
   );
 
   const deleteStarted = db.query(
@@ -679,6 +760,7 @@ export function openStore(path: string): Store {
   const writeUsage = (record: UsageRecord): number =>
     Number(
       insertUsage.run({
+        floor: microsOf(record.at),
         at: record.at,
         app: record.app,
         key_id: record.keyId,
@@ -719,23 +801,67 @@ export function openStore(path: string): Store {
   // than the caps' windows still counts against them (ADR 0034).
   const interruptStarted = db.transaction((at: string): InterruptedCalls => {
     const found = startedCalls.get();
+    // Each under the next id, as NEXT_USAGE_ID gives them.
     db.query(
-      `INSERT INTO usage_records (at, app, key_id, copy_ref, attempt_ref,
+      `INSERT INTO usage_records (id, at, app, key_id, copy_ref, attempt_ref,
          provider, operation, model, status, outcome, duration_ms,
          input_tokens, cached_input_tokens, cache_write_tokens, output_tokens,
          units, usage_unknown, cost_micro_usd, price_list_version)
-       SELECT ?, app, key_id, copy_ref, attempt_ref, provider, operation,
+       SELECT (SELECT MAX(COALESCE(MAX(id), 0), ?2 - 1) FROM usage_records)
+           + ROW_NUMBER() OVER (ORDER BY id),
+         ?1, app, key_id, copy_ref, attempt_ref, provider, operation,
          model, status, 'interrupted', duration_ms, input_tokens,
          cached_input_tokens, cache_write_tokens, output_tokens, units,
          usage_unknown, cost_micro_usd, price_list_version
        FROM usage_records WHERE outcome = 'started' ORDER BY id`,
-    ).run(at);
+    ).run(at, microsOf(at));
     db.run("DELETE FROM usage_records WHERE outcome = 'started'");
     return {
       calls: found?.calls ?? 0,
       oldestStartedAt: found?.oldest_started_at ?? null,
     };
   });
+
+  const lastUsageId = db.query<{ last: number | null }, []>(
+    "SELECT MAX(id) AS last FROM usage_records",
+  );
+  const pageEnd = db.query<{ id: number }, [number, number]>(
+    "SELECT id FROM usage_records WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?",
+  );
+  const endedCallsIn = db.query<
+    {
+      app: string;
+      copy_ref: string;
+      completed_calls: number;
+      cost_micro_usd: number;
+      completed_calls_with_unknown_cost: number;
+      failed_calls: number;
+      last_ended_at: string;
+    },
+    [number, number]
+  >(ENDED_CALLS_SQL);
+  // One read, so that the page's end and its calls are of the same moment.
+  const readEndedCalls = db.transaction(
+    (after: number, limit: number): EndedCallsPage => {
+      const end = pageEnd.get(after, limit - 1);
+      const throughUsageId =
+        end?.id ?? Math.max(after, lastUsageId.get()?.last ?? 0);
+      const more = end !== null && pageEnd.get(end.id, 0) !== null;
+      return {
+        throughUsageId,
+        copies: endedCallsIn.all(after, throughUsageId).map((row) => ({
+          app: row.app,
+          copyRef: row.copy_ref,
+          completedCalls: row.completed_calls,
+          costMicroUsd: row.cost_micro_usd,
+          completedCallsWithUnknownCost: row.completed_calls_with_unknown_cost,
+          failedCalls: row.failed_calls,
+          lastEndedAt: row.last_ended_at,
+        })),
+        more,
+      };
+    },
+  );
 
   const limitsOf = db.query<AppKeyLimitsRow, [number]>(
     "SELECT * FROM app_key_limits WHERE key_id = ?",
@@ -865,29 +991,22 @@ export function openStore(path: string): Store {
       };
     },
   );
+  // The admin's ledger is the reference: a copy's debits grow as its later
+  // calls are debited, and a later debit follows a refund (ADR 0039).
   const setDebit = db.query(
-    `UPDATE consumption_reports
-     SET debited_hundredths = ?1, refunded = MAX(refunded, ?2)
-     WHERE id = ?3
-       AND (debited_hundredths IS NULL OR debited_hundredths = ?1)
-       AND NOT (refunded = 1 AND ?2 = 0)`,
-  );
-  const reportExists = db.query<{ id: number }, [number]>(
-    "SELECT id FROM consumption_reports WHERE id = ?",
+    `UPDATE consumption_reports SET debited_hundredths = ?1, refunded = ?2
+     WHERE id = ?3`,
   );
   const recordDebits = db.transaction((debits: ConsumptionDebits["debits"]) => {
     let recorded = 0;
-    let refused = 0;
     for (const debit of debits) {
-      const changed = setDebit.run(
+      recorded += setDebit.run(
         debit.debitedHundredths,
         debit.refunded ? 1 : 0,
         debit.reportId,
       ).changes;
-      if (changed === 1) recorded += 1;
-      else if (reportExists.get(debit.reportId) !== null) refused += 1;
     }
-    return { recorded, refused };
+    return { recorded, refused: 0 };
   });
   const insertBalance = db.query(
     `INSERT INTO credit_balances (app, balance_hundredths,
@@ -922,6 +1041,7 @@ export function openStore(path: string): Store {
     balance_hundredths: number;
     blocking_threshold_hundredths: number;
     rate_hundredths_per_million_usd: number;
+    debited_through_usage_id: number | null;
   };
   const appsOfClient = db.query<{ app: string }, [number]>(
     "SELECT app FROM client_state_apps WHERE client_id = ? ORDER BY app",
@@ -933,6 +1053,9 @@ export function openStore(path: string): Store {
     blockingThresholdHundredths: row.blocking_threshold_hundredths,
     rateHundredthsPerMillionUsd: row.rate_hundredths_per_million_usd,
     apps: appsOfClient.all(row.client_id).map((app) => app.app),
+    ...(row.debited_through_usage_id !== null && {
+      debitedThroughUsageId: row.debited_through_usage_id,
+    }),
   });
   const heldClientState = db.query<ClientStateRow, [number]>(
     "SELECT * FROM client_states WHERE client_id = ?",
@@ -956,13 +1079,14 @@ export function openStore(path: string): Store {
       db.query(
         `INSERT INTO client_states (client_id, version, balance_hundredths,
            blocking_threshold_hundredths, rate_hundredths_per_million_usd,
-           received_at, last_usage_id)
+           received_at, last_usage_id, debited_through_usage_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-           (SELECT COALESCE(MAX(id), 0) FROM usage_records))
+           (SELECT COALESCE(MAX(id), 0) FROM usage_records), ?7)
          ON CONFLICT (client_id) DO UPDATE SET version = ?2,
            balance_hundredths = ?3, blocking_threshold_hundredths = ?4,
            rate_hundredths_per_million_usd = ?5, received_at = ?6,
-           last_usage_id = excluded.last_usage_id`,
+           last_usage_id = excluded.last_usage_id,
+           debited_through_usage_id = ?7`,
       ).run(
         state.clientId,
         state.version,
@@ -970,6 +1094,7 @@ export function openStore(path: string): Store {
         state.blockingThresholdHundredths,
         state.rateHundredthsPerMillionUsd,
         receivedAt,
+        state.debitedThroughUsageId ?? null,
       );
       db.query("DELETE FROM client_state_apps WHERE client_id = ?").run(
         state.clientId,
@@ -986,26 +1111,34 @@ export function openStore(path: string): Store {
     ClientStateRow & { received_at: string; last_usage_id: number },
     [string]
   >(CLIENT_STATE_OF_APP_SQL);
-  const spentSince = db.query<{ spent: number }, [number, number, number]>(
-    CLIENT_SPEND_SQL,
-  );
+  const spentSince = db.query<
+    { spent: number; debitable: number },
+    [number, number, number]
+  >(CLIENT_SPEND_SQL);
   const allStatesReceived = db.query<
     ClientStateRow & { received_at: string; last_usage_id: number },
     []
   >("SELECT * FROM client_states ORDER BY client_id");
   const stateSpendOf = (
     row: ClientStateRow & { received_at: string; last_usage_id: number },
-  ): StateSpend => ({
-    kind: "state",
-    state: clientStateOf(row),
-    receivedAt: row.received_at,
-    spentMicroUsd:
-      spentSince.get(
-        row.client_id,
-        row.last_usage_id,
-        DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
-      )?.spent ?? 0,
-  });
+  ): StateSpend => {
+    // The calls after the last record the state's balance debited; without
+    // one, those ended after it was received.
+    const copies = spentSince.all(
+      row.client_id,
+      row.debited_through_usage_id ?? row.last_usage_id,
+      DEFAULT_APP_KEY_LIMITS.reservedCostPerCallMicroUsd,
+    );
+    return {
+      kind: "state",
+      state: clientStateOf(row),
+      receivedAt: row.received_at,
+      spentMicroUsd: copies.reduce((sum, copy) => sum + copy.spent, 0),
+      copiesMicroUsd: copies
+        .map((copy) => copy.debitable)
+        .filter((cost) => cost > 0),
+    };
+  };
   const attachedInBalances = db.query<{ app: string }, [string]>(
     "SELECT app FROM credit_balances WHERE app = ?",
   );
@@ -1113,6 +1246,12 @@ export function openStore(path: string): Store {
     },
     endInterruptedCalls(at) {
       return interruptStarted.immediate(at);
+    },
+    lastUsageId() {
+      return lastUsageId.get()?.last ?? 0;
+    },
+    endedCalls({ after, limit }) {
+      return readEndedCalls.deferred(after, limit);
     },
     usageRecords() {
       return db

@@ -1,6 +1,6 @@
 ---
 
-## status: accepted, amended by ADR 0036
+## status: accepted, amended by ADR 0036 and ADR 0039
 
 # Credits priced from real cost: a fixed exchange rate, a multiple and a credit price per client
 
@@ -29,11 +29,13 @@ debit = round( cost (USD) × rate × multiple ÷ credit price × 100 )
 
 computed in integers (BigInt), and **rounded once per copy**, to the
 nearest hundredth, half up (0.235 → 0.24): never per call, never up, no
-minimum. A copy can cost 0.
+minimum. A copy can cost 0. Since ADR 0039, once per copy ref and ledger
+sync, at the client rate the gateway counts with.
 
 The version in force is the one set at or before the moment the gateway
 received the copy's consumption report (ADR 0019), so a debit made late,
-after the admin was down, is priced as it would have been on time.
+after the admin was down, is priced as it would have been on time. Since
+ADR 0039, the one in force when the last of the debited calls ended.
 
 **Margin.** For a client and a month: the credits debited, valued at the
 client's credit price, less the real cost of every call of the client's

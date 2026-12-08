@@ -7,8 +7,9 @@ import { migrate } from "../admin-database";
  * integers: hundredths of a credit, micro-dollars, micro-euros, cents,
  * thousandths for the cost multiple. Versions (rates, prices) and ledger
  * movements are append-only; an invoice only changes to be marked paid.
+ * Exported for the tests of a file written before the last steps.
  */
-const BILLING_MIGRATIONS: readonly string[] = [
+export const BILLING_MIGRATIONS: readonly string[] = [
   `
 CREATE TABLE clients (
   id INTEGER PRIMARY KEY,
@@ -224,6 +225,43 @@ ALTER TABLE exchange_rates ADD COLUMN rate_date TEXT
   // this index alone, without reading the movements.
   `CREATE INDEX ledger_movements_balance
   ON ledger_movements (client_id, hundredths);`,
+  // Debits follow the calls (ADR 0039): each sync reads the calls ended in
+  // the gateway's usage records after the last one it read, per app and
+  // copy ref, and debits each copy's completed calls once. The first pull
+  // is the cutover: no call, the last record then, and the last report
+  // held, the last one debited per report.
+  `CREATE TABLE call_pulls (
+  through_usage_id INTEGER PRIMARY KEY,
+  after_usage_id INTEGER UNIQUE,
+  last_report_id INTEGER,
+  pulled_at TEXT NOT NULL,
+  CHECK ((after_usage_id IS NULL) = (last_report_id IS NOT NULL)),
+  CHECK (after_usage_id IS NULL OR through_usage_id > after_usage_id)
+) STRICT;
+CREATE UNIQUE INDEX call_pulls_one_cutover ON call_pulls ((after_usage_id IS NULL))
+  WHERE after_usage_id IS NULL;
+CREATE TABLE copy_calls (
+  id INTEGER PRIMARY KEY,
+  through_usage_id INTEGER NOT NULL REFERENCES call_pulls (through_usage_id),
+  app TEXT NOT NULL,
+  copy_ref TEXT NOT NULL,
+  calls INTEGER NOT NULL CHECK (calls >= 0),
+  cost_micro_usd INTEGER NOT NULL CHECK (cost_micro_usd >= 0),
+  calls_with_unknown_cost INTEGER NOT NULL CHECK (calls_with_unknown_cost >= 0),
+  failed_calls INTEGER NOT NULL CHECK (failed_calls >= 0),
+  last_ended_at TEXT NOT NULL,
+  known_cost_accepted_at TEXT,
+  -- 1 until debited: completed calls not debited yet, an index aid only.
+  pending INTEGER NOT NULL CHECK (pending IN (0, 1)),
+  UNIQUE (through_usage_id, app, copy_ref)
+) STRICT;
+CREATE INDEX copy_calls_by_copy ON copy_calls (app, copy_ref, through_usage_id);
+CREATE INDEX copy_calls_by_app ON copy_calls (app, through_usage_id);
+CREATE INDEX copy_calls_pending ON copy_calls (id) WHERE pending = 1;
+ALTER TABLE ledger_movements ADD COLUMN copy_calls_id INTEGER
+  REFERENCES copy_calls (id);
+CREATE UNIQUE INDEX ledger_movements_by_copy_calls
+  ON ledger_movements (copy_calls_id) WHERE copy_calls_id IS NOT NULL;`,
 ];
 
 /** Creates or updates the billing tables. */
