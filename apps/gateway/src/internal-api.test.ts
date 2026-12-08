@@ -14,6 +14,7 @@ import {
   createSignedRequestVerifier,
   DEFAULT_APP_KEY_LIMITS,
   endedCallsPageSchema,
+  gatewayAlertsSchema,
   generateRequestSigningKeys,
   INTERNAL_API_PATHS,
   monthUsageSchema,
@@ -25,6 +26,10 @@ import {
 } from "@iamlucasb/metered-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LogLine } from "./gateway";
+import {
+  createGatewayAlertCounter,
+  type GatewayAlertCounter,
+} from "./gateway-alerts";
 import { createInternalApi, type InternalApi } from "./internal-api";
 import { openPriceLists, type PriceLists } from "./price-lists";
 import { NO_USAGE, type Usage } from "./pricing";
@@ -50,6 +55,7 @@ let store: Store;
 let api: InternalApi;
 let logs: LogLine[];
 let priceLists: PriceLists;
+let alerts: GatewayAlertCounter;
 
 function record(
   at: string,
@@ -83,9 +89,11 @@ beforeEach(() => {
     TEST_PRICE_LIST,
   ).priceLists;
   logs = [];
+  alerts = createGatewayAlertCounter();
   api = createInternalApi({
     store,
     priceLists,
+    alerts,
     verifier: createSignedRequestVerifier(keys.publicKey),
     clientStateRules: CLIENT_STATE_RULES,
     log: (line) => logs.push(line),
@@ -194,12 +202,34 @@ describe("internal API: signatures", () => {
   });
 });
 
+describe("internal API: gateway alerts", () => {
+  it("answers the alerts counted since the gateway started, under its run's id, signed requests only", async () => {
+    alerts.count({ kind: "call_refused", reason: "invalid_app_key" }, 3);
+    alerts.count({ kind: "price_missing", provider: "openai", model: null });
+    const response = await call(INTERNAL_API_PATHS.gatewayAlerts);
+    expect(response.status).toBe(200);
+    const read = gatewayAlertsSchema.parse(await response.json());
+    expect(read).toEqual({
+      runId: alerts.read().runId,
+      startedAt: alerts.read().startedAt,
+      counts: [
+        { kind: "call_refused", reason: "invalid_app_key", count: 3 },
+        { kind: "price_missing", provider: "openai", model: null, count: 1 },
+      ],
+    });
+    expect(
+      (await call(INTERNAL_API_PATHS.gatewayAlerts, { signed: false })).status,
+    ).toBe(401);
+  });
+});
+
 describe("internal API: rate limit", () => {
   it("refuses requests over the limit of the minute, and logs the first refusal only", async () => {
     let now = Date.UTC(2030, 0, 15, 12, 0, 0);
     api = createInternalApi({
       store,
       priceLists,
+      alerts,
       verifier: createSignedRequestVerifier(keys.publicKey),
       clientStateRules: CLIENT_STATE_RULES,
       log: (line) => logs.push(line),

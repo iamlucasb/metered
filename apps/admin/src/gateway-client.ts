@@ -17,6 +17,8 @@ import {
   copyUsageListSchema,
   type EndedCallsPage,
   endedCallsPageSchema,
+  type GatewayAlerts,
+  gatewayAlertsSchema,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthUsageSchema,
@@ -84,6 +86,8 @@ export type GatewayClient = {
   clientLiveBalances(): Promise<ClientLiveBalance[]>;
   /** Sends a client's full state; the gateway keeps it or says why not. */
   sendClientState(state: ClientState): Promise<ClientStateAnswer>;
+  /** The alerts the gateway counted since it started (ADR 0040). */
+  gatewayAlerts(): Promise<GatewayAlerts>;
   appSigningKeys(): Promise<AppSigningKeyListing[]>;
   /** Null when the gateway refuses the key (not an Ed25519 public key). */
   addAppSigningKey(
@@ -328,6 +332,12 @@ export function createGatewayClient(options: {
       return read(
         await call("GET", INTERNAL_API_PATHS.clientLiveBalances),
         clientLiveBalancesSchema,
+      );
+    },
+    async gatewayAlerts() {
+      return read(
+        await call("GET", INTERNAL_API_PATHS.gatewayAlerts),
+        gatewayAlertsSchema,
       );
     },
     async sendClientState(state) {

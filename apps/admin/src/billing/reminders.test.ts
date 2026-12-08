@@ -2,7 +2,12 @@ import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openAdminDatabase } from "../admin-database";
 import { type AuditLog, createAuditLog } from "../audit-log";
-import { type FakeSmtp, startFakeSmtp } from "../testing/fake-smtp";
+import {
+  type FakeSmtp,
+  startFakeSmtp,
+  subjectOf,
+  textOf,
+} from "../testing/fake-smtp";
 import { type Clients, createClients } from "./clients";
 import { createLedger, type Ledger } from "./ledger";
 import { createSmtpMailer } from "./mailer";
@@ -406,47 +411,3 @@ describe("delivery", () => {
     expect(await reminders.sendTestMail()).toBe("not_configured");
   });
 });
-
-/** The decoded subject of a raw message. */
-function subjectOf(data: string): string {
-  const header = /^Subject: (.*(?:\r\n[ \t].*)*)/m.exec(data)?.[1] ?? "";
-  return header
-    .split(/\r\n[ \t]/)
-    .map((part) =>
-      part.replace(/=\?utf-8\?([BQ])\?([^?]*)\?=/gi, (_all, kind, text) =>
-        kind.toUpperCase() === "B"
-          ? Buffer.from(text, "base64").toString("utf8")
-          : Buffer.from(
-              text
-                .replace(/_/g, " ")
-                .replace(/=([0-9A-F]{2})/gi, (_m: string, hex: string) =>
-                  String.fromCharCode(Number.parseInt(hex, 16)),
-                ),
-              "latin1",
-            ).toString("utf8"),
-      ),
-    )
-    .join("")
-    .replace(/\?=\s*=\?/g, "");
-}
-
-/** The body of a raw message, decoded from quoted-printable or base64. */
-function textOf(data: string): string {
-  const split = data.indexOf("\r\n\r\n");
-  const headers = data.slice(0, split);
-  const body = data.slice(split + 4);
-  const encoding =
-    /^Content-Transfer-Encoding: (.*)$/im.exec(headers)?.[1]?.trim() ?? "";
-  if (/^base64$/i.test(encoding)) {
-    return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
-  }
-  if (/^quoted-printable$/i.test(encoding)) {
-    const bytes = body
-      .replace(/=\r\n/g, "")
-      .replace(/=([0-9A-F]{2})/gi, (_m, hex: string) =>
-        String.fromCharCode(Number.parseInt(hex, 16)),
-      );
-    return Buffer.from(bytes, "latin1").toString("utf8");
-  }
-  return body;
-}

@@ -14,6 +14,7 @@ import { createSmtpMailer } from "./billing/mailer";
 import { createReminders } from "./billing/reminders";
 import { loadConfig } from "./config";
 import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
+import { createOperatorMails } from "./operator-mails";
 import { createOperatorSettings } from "./operator-settings";
 import { createModelsDevSource } from "./prices/models-dev";
 import { createPriceBook } from "./prices/price-book";
@@ -23,7 +24,8 @@ import { setDisplayTimeZone } from "./web/format";
 // The admin process: checks its settings, opens its own SQLite file on its
 // data volume, and serves the operator's interface. Every 30 seconds it
 // pulls the gateway's consumption reports into the ledger, sends back the
-// balances and the clients' states, and sends the reminders due; once a day
+// balances and the clients' states, and sends the reminders due; it reads
+// the gateway's alerts and sends the operator's mails (ADR 0040); once a day
 // it reads the ECB's USD rate (ADR 0036) and checks the price list against
 // models.dev, an alert only. Any setup error stops it at once.
 // Logs are JSON lines: no session token, no key, no content.
@@ -54,13 +56,45 @@ function setUp() {
 const { config, db } = setUp();
 setDisplayTimeZone(config.timeZone);
 const auditLog = createAuditLog(db);
-const auth = createAuth({ db, origin: config.origin, auditLog });
+/** The gateway's status, or the kind of error: never a value or a mail. */
+const reason = (error: unknown) =>
+  error instanceof GatewayUnavailableError
+    ? error.message
+    : error instanceof Error
+      ? error.name
+      : "unknown";
+
+const mailer = config.mail === null ? null : createSmtpMailer(config.mail);
+const operatorMails = createOperatorMails({ db, mailer, log });
+/** Sends the operator's mails due; a failure is logged per mail. */
+async function deliverOperatorMails() {
+  try {
+    await operatorMails.deliver();
+  } catch (error) {
+    log({
+      level: "error",
+      msg: "operator mails failed",
+      reason: reason(error),
+    });
+  }
+}
+const auth = createAuth({
+  db,
+  origin: config.origin,
+  auditLog,
+  // A security mail goes out at once, once the sign-in is committed.
+  securityMails: {
+    queueSecurityMail(event) {
+      operatorMails.queueSecurityMail(event);
+      setTimeout(() => void deliverOperatorMails(), 0);
+    },
+  },
+});
 const gateway = createGatewayClient({
   baseUrl: config.gatewayUrl,
   signer: readRequestSigner(config.signingKey),
 });
 const clients = createClients({ db, auditLog });
-const mailer = config.mail === null ? null : createSmtpMailer(config.mail);
 const operatorSettings = createOperatorSettings({ db, auditLog });
 const reminders = createReminders({
   db,
@@ -101,14 +135,6 @@ const prices = createPriceBook({
   mailer,
   log,
 });
-
-/** The gateway's status, or the kind of error: never a value or a mail. */
-const reason = (error: unknown) =>
-  error instanceof GatewayUnavailableError
-    ? error.message
-    : error instanceof Error
-      ? error.name
-      : "unknown";
 
 /** Pulls and debits the reports, sends the balances, then the reminders. */
 async function billingTick(scheduleReminders: boolean) {
@@ -151,6 +177,16 @@ async function billingTick(scheduleReminders: boolean) {
   } catch (error) {
     log({ level: "error", msg: "reminders failed", reason: reason(error) });
   }
+  try {
+    operatorMails.recordGatewayAlerts(await gateway.gatewayAlerts());
+  } catch (error) {
+    log({
+      level: "error",
+      msg: "gateway alerts not read",
+      reason: reason(error),
+    });
+  }
+  await deliverOperatorMails();
 }
 const BILLING_TICK_MS = 30_000;
 const billingTimer = setInterval(() => void billingTick(true), BILLING_TICK_MS);

@@ -14,6 +14,7 @@ import {
   createSignedRequestVerifier,
   creditBalancesSchema,
   DEFAULT_APP_KEY_LIMITS,
+  type GatewayAlerts,
   INTERNAL_API_PATHS,
   type MonthUsage,
   newAppKeyRequestSchema,
@@ -222,6 +223,8 @@ export type FakeGateway = {
   readonly priceLists: PriceList[];
   /** The rows every month's usage answers with. */
   monthUsageRows: MonthUsage["rows"];
+  /** The alerts the gateway counted since it started (ADR 0040). */
+  alerts: GatewayAlerts;
 };
 
 export function createFakeGateway(publicKey: string): FakeGateway {
@@ -252,6 +255,11 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     failWith: null,
     priceLists: [FAKE_PRICE_LIST],
     monthUsageRows: FAKE_MONTH_USAGE.rows,
+    alerts: {
+      runId: "fake-gateway-run-0001",
+      startedAt: "2030-01-01T09:00:00.000Z",
+      counts: [],
+    },
     fetch: async (request) => {
       if (fake.failWith !== null) {
         return new Response("down", { status: fake.failWith });
@@ -442,6 +450,7 @@ export function createFakeGateway(publicKey: string): FakeGateway {
     return c.json({ apps: parsed.data.balances.length });
   });
   app.get(INTERNAL_API_PATHS.clientStates, (c) => c.json(fake.clientStates));
+  app.get(INTERNAL_API_PATHS.gatewayAlerts, (c) => c.json(fake.alerts));
   app.get(INTERNAL_API_PATHS.clientLiveBalances, (c) =>
     c.json(
       fake.clientStates.map((state): ClientLiveBalance => {
