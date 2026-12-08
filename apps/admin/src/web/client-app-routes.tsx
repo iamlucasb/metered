@@ -1,5 +1,5 @@
 /** @jsxImportSource hono/jsx */
-import { appNameSchema } from "@iamlucasb/metered-protocol";
+import { appNameSchema, type NewAppKey } from "@iamlucasb/metered-protocol";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
@@ -8,6 +8,8 @@ import type { GatewayClient } from "../gateway-client";
 import type { AdminEnv } from "./admin-env";
 import { type BillingRouteTools, readGatewayKeys } from "./billing-routes";
 import {
+  APP_ENVIRONMENTS,
+  type AppEnvironment,
   ClientAppsView,
   ClientKeyLimitsView,
   clientTabPath,
@@ -26,9 +28,13 @@ import type { Notice } from "./layout";
 // needs a recent passkey check and goes to the audit log.
 
 const NOTICES: Record<string, Notice> = {
-  "app-attached": {
+  "apps-added": {
     kind: "success",
-    text: "App ajoutée : générez sa clé d'app, ajoutez sa clé de signature.",
+    text: "Apps ajoutées : copiez leurs clés d'app ci-dessous.",
+  },
+  "signing-key-unticked": {
+    kind: "error",
+    text: "Clé de signature d'un environnement non coché : rien n'a changé.",
   },
   "app-detached": { kind: "success", text: "App détachée." },
   "app-taken": {
@@ -37,7 +43,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "invalid-app": {
     kind: "error",
-    text: "Nom d'app : minuscules, chiffres et tirets.",
+    text: "Nom d'app : minuscules, chiffres et tirets ; cochez prod ou preprod.",
   },
   "app-key-created": { kind: "success", text: "Clé d'app créée." },
   "app-key-revoked": { kind: "success", text: "Clé d'app révoquée." },
@@ -51,7 +57,7 @@ const NOTICES: Record<string, Notice> = {
   },
   "invalid-signing-key": {
     kind: "error",
-    text: "Clé refusée : il faut la clé publique Ed25519 de l'app (base64url).",
+    text: "Clé de signature refusée : il faut la clé publique Ed25519 de l'app (base64url).",
   },
   "key-missing": {
     kind: "error",
@@ -64,6 +70,58 @@ const NOTICES: Record<string, Notice> = {
 };
 
 const appFormSchema = z.object({ app: appNameSchema });
+
+/**
+ * « Ajouter une app »: a base name, the environments ticked (each its own
+ * app, `<name>-prod`), and a signing key for any of them, now or later.
+ */
+const signingKeyField = z.string().trim().max(120).optional().default("");
+const newAppsFormSchema = z
+  .object({
+    name: z.string().trim().max(63),
+    environments: z
+      .union([z.string(), z.array(z.string())])
+      .optional()
+      .transform((value) => (typeof value === "string" ? [value] : value))
+      .pipe(z.array(z.enum(APP_ENVIRONMENTS)).min(1)),
+    "signingKey.prod": signingKeyField,
+    "signingKey.preprod": signingKeyField,
+  })
+  .transform((form, ctx) => {
+    const signingKeyOf = (environment: AppEnvironment) =>
+      form[`signingKey.${environment}`];
+    const ticked = APP_ENVIRONMENTS.filter((environment) =>
+      form.environments.includes(environment),
+    );
+    const apps = ticked.map((environment) => ({
+      app: appNameSchema.safeParse(`${form.name}-${environment}`),
+      signingKey: signingKeyOf(environment),
+    }));
+    const names = apps.flatMap(({ app }) => (app.success ? [app.data] : []));
+    if (names.length !== apps.length) {
+      ctx.addIssue({ code: "custom", message: "not an app name" });
+      return z.NEVER;
+    }
+    return {
+      apps: apps.map(({ signingKey }, index) => ({
+        app: names[index] as string,
+        signingKey,
+      })),
+      /** A signing key typed for an environment not ticked. */
+      unticked: APP_ENVIRONMENTS.some(
+        (environment) =>
+          !ticked.includes(environment) && signingKeyOf(environment) !== "",
+      ),
+    };
+  });
+
+/** The base name of an app made for an environment; null for another name. */
+function baseNameOf(app: string): string | null {
+  const environment = APP_ENVIRONMENTS.find((env) => app.endsWith(`-${env}`));
+  return environment === undefined
+    ? null
+    : app.slice(0, -(environment.length + 1));
+}
 const signingKeyFormSchema = z.object({
   publicKey: z.string().trim().min(1).max(120),
 });
@@ -156,27 +214,75 @@ export function addClientAppRoutes(
             : [
                 ...new Set(
                   keys.appKeys
-                    .filter((key) => key.revokedAt === null)
-                    .map((key) => key.app),
+                    .filter(
+                      (key) =>
+                        key.revokedAt === null &&
+                        clients.clientOfApp(key.app) === null,
+                    )
+                    .flatMap((key) => baseNameOf(key.app) ?? []),
                 ),
-              ]
-                .filter((app) => clients.clientOfApp(app) === null)
-                .sort()
+              ].sort()
         }
-        newKey={keyFlash.take(sessionIdOf(c), client.id)}
+        newKeys={keyFlash.take(sessionIdOf(c), client.id)}
         notice={code === undefined ? null : (NOTICES[code] ?? null)}
       />,
     );
   });
 
+  // « Ajouter une app » does it all: each app attached, an app key for each
+  // that has none (a free app's key is kept), its signing key when pasted;
+  // the new keys shown once in the tab. Nothing changes when an app is
+  // another client's; a signing key the gateway refuses leaves the rest made.
   appChange("/clients/:id/apps", async (c, client) => {
-    const parsed = appFormSchema.safeParse(await c.req.parseBody());
+    const parsed = newAppsFormSchema.safeParse(
+      await c.req.parseBody({ all: true }),
+    );
     if (!parsed.success) return "error=invalid-app";
-    if (clients.attachApp(client.id, parsed.data.app) !== "attached") {
+    if (parsed.data.unticked) return "error=signing-key-unticked";
+    const { apps } = parsed.data;
+    if (
+      apps.some(({ app }) => {
+        const owner = clients.clientOfApp(app);
+        return owner !== null && owner !== client.id;
+      })
+    ) {
       return "error=app-taken";
     }
+    for (const { app } of apps) {
+      if (clients.clientOfApp(app) === null) clients.attachApp(client.id, app);
+    }
     dependencies.syncSoon();
-    return "ok=app-attached";
+    const keyed = new Set(
+      (await gateway.appKeys())
+        .filter((key) => key.revokedAt === null)
+        .map((key) => key.app),
+    );
+    const created: NewAppKey[] = [];
+    for (const { app } of apps) {
+      if (keyed.has(app)) continue;
+      const key = await gateway.createAppKey(app);
+      auditLog.append("operator", "app_key.created", {
+        keyId: key.id,
+        app: key.app,
+      });
+      created.push(key);
+    }
+    // Post, redirect, get: the tab shows them once; a reload creates nothing.
+    keyFlash.put(sessionIdOf(c), client.id, created);
+    let refused = false;
+    for (const { app, signingKey } of apps) {
+      if (signingKey === "") continue;
+      const added = await gateway.addAppSigningKey(app, signingKey);
+      if (added === null) {
+        refused = true;
+        continue;
+      }
+      auditLog.append("operator", "app_signing_key.added", {
+        signingKeyId: added.id,
+        app,
+      });
+    }
+    return refused ? "error=invalid-signing-key" : "ok=apps-added";
   });
 
   appChange("/clients/:id/apps/detach", async (c, client) => {
@@ -195,7 +301,7 @@ export function addClientAppRoutes(
       app: created.app,
     });
     // Post, redirect, get: the tab shows it once; a reload creates nothing.
-    keyFlash.put(sessionIdOf(c), client.id, created);
+    keyFlash.put(sessionIdOf(c), client.id, [created]);
     return "ok=app-key-created";
   });
 

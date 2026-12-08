@@ -46,6 +46,15 @@ describe("dev seed", () => {
     ]);
   });
 
+  it("gives each example app a signing key, so that its client can be ready", () => {
+    seedDevUsage(store, readPriceList(EXAMPLE_PRICES), NOW);
+    expect(store.listAppSigningKeys().map((key) => key.app)).toEqual([
+      "sample-app-preprod",
+      "sample-app-prod",
+      "demo-app-prod",
+    ]);
+  });
+
   it("reports most copies as finished, each with the cost of its last attempt", () => {
     seedDevUsage(store, readPriceList(EXAMPLE_PRICES), NOW);
     const { reports } = store.consumptionReports({ after: 0, limit: 1_000 });

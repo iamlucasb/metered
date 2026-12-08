@@ -2517,36 +2517,45 @@ describe("admin: a client's apps, keys and readiness", () => {
     return "/clients/1";
   }
 
-  it("sets a new client up from its page alone, its app's name typed once", async () => {
+  it("sets a new client up from its page alone, its apps added, keyed and signed in one step", async () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
     clients.setExchangeRate(800_000);
     // Priced from « Paramètres ».
     await browser.page(`${base}/settings`);
     await browser.form(`${base}/settings`, settingsForm);
-    // « Ajouter une app »: created and attached in one step.
+    // « Ajouter une app »: a base name, prod and preprod ticked, the prod
+    // signing key pasted now, the preprod's left for later.
     const apps = await browser.page(`${base}/apps`);
     expect(apps).toContain('popovertarget="new-app"');
+    const dialog = apps.slice(apps.indexOf('id="new-app"'));
+    expect(dialog).toContain('name="environments" value="prod"');
+    expect(dialog).toContain('name="environments" value="preprod"');
+    expect(dialog).toContain('name="signingKey.prod"');
+    const publicKey = generateRequestSigningKeys().publicKey;
     const added = await browser.form(`${base}/apps`, {
-      app: "sample-app-prod",
+      name: "sample-app",
+      environments: ["prod", "preprod"],
+      "signingKey.prod": publicKey,
+      "signingKey.preprod": "",
     });
-    expect(added.headers.get("location")).toBe(`${base}/apps?ok=app-attached`);
-    expect(clients.get(1)?.apps).toEqual(["sample-app-prod"]);
-    // « Générer une clé d'app »: the app comes from the path, the key is shown once.
-    const page = await browser.page(`${base}/apps`);
-    expect(page).toContain(`action="${base}/apps/sample-app-prod/app-keys"`);
-    expect(page).toContain(
-      `action="${base}/apps/sample-app-prod/signing-keys"`,
-    );
-    const created = await browser.form(`${base}/apps/sample-app-prod/app-keys`);
-    // Post, redirect, get: the key never in the URL.
-    expect(created.status).toBe(303);
-    expect(created.headers.get("location")).toBe(
-      `${base}/apps?ok=app-key-created`,
-    );
-    const key = gateway.keys.at(-1);
-    expect(key).toMatchObject({ id: 2, app: "sample-app-prod" });
-    const once = await browser.request(`${base}/apps?ok=app-key-created`);
+    // Post, redirect, get: the keys never in the URL.
+    expect(added.status).toBe(303);
+    expect(added.headers.get("location")).toBe(`${base}/apps?ok=apps-added`);
+    expect(clients.get(1)?.apps).toEqual([
+      "sample-app-preprod",
+      "sample-app-prod",
+    ]);
+    // An app key for the app that had none; the preprod's existing key kept.
+    expect(gateway.keys.map((key) => [key.id, key.app])).toEqual([
+      [1, "sample-app-preprod"],
+      [2, "sample-app-prod"],
+    ]);
+    expect(gateway.keys[1]?.limits).toEqual(DEFAULT_APP_KEY_LIMITS);
+    expect(gateway.signingKeys).toMatchObject([
+      { id: 1, app: "sample-app-prod", publicKey, revokedAt: null },
+    ]);
+    const once = await browser.request(`${base}/apps?ok=apps-added`);
     expect(once.headers.get("cache-control")).toBe("no-store");
     const shown = await once.text();
     expect(shown).toContain(`mtr_${"k".repeat(42)}2`);
@@ -2554,22 +2563,37 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(shown).toContain(
       `<a href="${base}/apps" aria-current="page">Apps</a>`,
     );
+    // « Limites » and the other key actions stay at hand.
+    expect(shown).toContain(`href="${base}/app-keys/2/limits"`);
+    expect(shown).toContain(`action="${base}/apps/sample-app-prod/app-keys"`);
+    expect(shown).toContain(
+      `action="${base}/apps/sample-app-preprod/signing-keys"`,
+    );
     // Reloaded: neither shown again nor created again.
-    const reloaded = await browser.page(`${base}/apps?ok=app-key-created`);
+    const reloaded = await browser.page(`${base}/apps?ok=apps-added`);
     expect(reloaded).not.toContain(`mtr_${"k".repeat(42)}2`);
     expect(gateway.keys).toHaveLength(2);
-    // « Ajouter une clé de signature »: the public key only.
-    const publicKey = generateRequestSigningKeys().publicKey;
+    // A new key of an app from its panel is shown once too.
+    const created = await browser.form(
+      `${base}/apps/sample-app-preprod/app-keys`,
+    );
+    expect(created.headers.get("location")).toBe(
+      `${base}/apps?ok=app-key-created`,
+    );
+    expect(await browser.page(`${base}/apps?ok=app-key-created`)).toContain(
+      `mtr_${"k".repeat(42)}3`,
+    );
+    // The preprod's signing key, later; the dialog says where it comes from.
+    expect(shown).toContain(
+      "L&#39;app crée sa paire de clés, garde la clé privée et vous envoie la clé publique.",
+    );
     const signed = await browser.form(
-      `${base}/apps/sample-app-prod/signing-keys`,
-      { publicKey },
+      `${base}/apps/sample-app-preprod/signing-keys`,
+      { publicKey: generateRequestSigningKeys().publicKey },
     );
     expect(signed.headers.get("location")).toBe(
       `${base}/apps?ok=signing-key-added`,
     );
-    expect(gateway.signingKeys).toMatchObject([
-      { id: 1, app: "sample-app-prod", publicKey, revokedAt: null },
-    ]);
     // Credited from « Facturation ».
     await browser.page(`${base}/billing`);
     await browser.form(`${base}/invoices`, {
@@ -2702,19 +2726,47 @@ describe("admin: a client's apps, keys and readiness", () => {
     });
     clients.attachApp(2, "sample-app-prod");
     await browser.page(`${base}/apps`);
+    const add = (fields: Record<string, string | readonly string[]>) =>
+      browser
+        .form(`${base}/apps`, { environments: ["prod", "preprod"], ...fields })
+        .then((response) => response.headers.get("location"));
+    // Nothing attached nor keyed when one of the apps is another client's.
+    expect(await add({ name: "sample-app" })).toBe(
+      `${base}/apps?error=app-taken`,
+    );
+    expect(clients.get(1)?.apps).toEqual([]);
+    expect(gateway.keys).toHaveLength(1);
+    expect(await add({ name: "Some App!" })).toBe(
+      `${base}/apps?error=invalid-app`,
+    );
+    expect(await add({ name: "sample-app", environments: [] })).toBe(
+      `${base}/apps?error=invalid-app`,
+    );
+    // A signing key for an environment not ticked.
     expect(
-      (
-        await browser.form(`${base}/apps`, { app: "sample-app-prod" })
-      ).headers.get("location"),
-    ).toBe(`${base}/apps?error=app-taken`);
+      await add({
+        name: "other-app",
+        environments: ["prod"],
+        "signingKey.preprod": generateRequestSigningKeys().publicKey,
+      }),
+    ).toBe(`${base}/apps?error=signing-key-unticked`);
+    expect(clients.get(1)?.apps).toEqual([]);
+    // A signing key the gateway refuses: the apps and their keys are made,
+    // the key is shown once, the signing key is to add again.
     expect(
-      (await browser.form(`${base}/apps`, { app: "Some App!" })).headers.get(
-        "location",
-      ),
-    ).toBe(`${base}/apps?error=invalid-app`);
-    await browser.form(`${base}/apps`, { app: "sample-app-preprod" });
+      await add({
+        name: "other-app",
+        environments: ["prod"],
+        "signingKey.prod": "not-a-key",
+      }),
+    ).toBe(`${base}/apps?error=invalid-signing-key`);
+    expect(clients.get(1)?.apps).toEqual(["other-app-prod"]);
+    expect(gateway.signingKeys).toEqual([]);
+    expect(
+      await browser.page(`${base}/apps?error=invalid-signing-key`),
+    ).toContain(`mtr_${"k".repeat(42)}2`);
     const refused = await browser.form(
-      `${base}/apps/sample-app-preprod/signing-keys`,
+      `${base}/apps/other-app-prod/signing-keys`,
       { publicKey: "not-a-key" },
     );
     expect(refused.headers.get("location")).toBe(
@@ -2727,7 +2779,8 @@ describe("admin: a client's apps, keys and readiness", () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
     const page = await browser.page(`${base}/apps`);
-    expect(page).toContain('<option value="sample-app-preprod">');
+    // By their base name: the environment is ticked.
+    expect(page).toContain('<option value="sample-app">');
   });
 
   it("sets a key's limits within the client's page, and sends back to its apps", async () => {

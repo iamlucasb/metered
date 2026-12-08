@@ -1,4 +1,8 @@
-import type { PriceList, Provider } from "@iamlucasb/metered-protocol";
+import {
+  generateRequestSigningKeys,
+  type PriceList,
+  type Provider,
+} from "@iamlucasb/metered-protocol";
 import { createPricer, NO_USAGE, type Usage } from "../pricing";
 import type { CallOutcome, Store } from "../store";
 
@@ -59,17 +63,25 @@ function monthBefore(
  * Records three months of fictitious calls (this month up to `now`, and the
  * two before) for three example apps, priced with `priceList`, and the
  * consumption report of most copies (a few never finish); adds an app key
- * per app. Returns how many usage records it wrote.
+ * and a signing key per app (its private half thrown away), so that the
+ * admin's example clients are ready. Returns how many usage records it
+ * wrote.
  */
 export function seedDevUsage(
-  store: Pick<Store, "addAppKey" | "recordUsage" | "recordConsumptionReport">,
+  store: Pick<
+    Store,
+    "addAppKey" | "addAppSigningKey" | "recordUsage" | "recordConsumptionReport"
+  >,
   priceList: PriceList,
   now: number,
 ): number {
   const random = randomFrom(20300101);
   const pricer = createPricer(priceList);
   const keyIds = new Map<string, number>();
-  for (const { app } of APPS) keyIds.set(app, store.addAppKey(app).id);
+  for (const { app } of APPS) {
+    keyIds.set(app, store.addAppKey(app).id);
+    store.addAppSigningKey(app, generateRequestSigningKeys().publicKey);
+  }
   let written = 0;
 
   function record(at: number, app: string, refs: [string, string], call: Call) {

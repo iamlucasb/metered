@@ -1109,6 +1109,10 @@ function ClientAppPanel(props: {
           </DialogButton>
         </p>
         <Dialog id={signingDialog} title={`Clé de signature de ${app}`}>
+          <p class="hint">
+            L'app crée sa paire de clés, garde la clé privée et vous envoie la
+            clé publique. <SigningKeyOrigin id={`signing-key-origin-${app}`} />
+          </p>
           <ActionForm
             action={`${base}/${app}/signing-keys`}
             csrfToken={props.csrfToken}
@@ -1134,16 +1138,21 @@ function ClientAppPanel(props: {
   );
 }
 
+/** The environments an app is added for, each its own app: `<name>-prod`. */
+export const APP_ENVIRONMENTS = ["prod", "preprod"] as const;
+
+export type AppEnvironment = (typeof APP_ENVIRONMENTS)[number];
+
 /** The client's apps and their keys, in one place. */
 export function ClientAppsView(props: {
   session: PageSession;
   client: ClientRecord;
   /** Each app of the client with its keys; null when the gateway could not be read. */
   apps: readonly ClientAppKeys[] | null;
-  /** Apps with a key and no client, offered when adding one. */
+  /** Base names of the apps with a key and no client, offered when adding one. */
   freeApps: readonly string[];
-  /** A key just created, shown once. */
-  newKey?: NewAppKey | null;
+  /** Keys just created, shown once. */
+  newKeys: readonly NewAppKey[];
   notice?: Notice | null;
 }) {
   const { client, session } = props;
@@ -1154,13 +1163,13 @@ export function ClientAppsView(props: {
       tab="apps"
       notice={props.notice}
     >
-      {props.newKey != null && (
+      {props.newKeys.map((created) => (
         <NewKeyOnce
-          created={props.newKey}
-          limits={`/clients/${client.id}/app-keys/${props.newKey.id}/limits`}
-          signingKeys={`#app-${props.newKey.app}`}
+          created={created}
+          limits={`/clients/${client.id}/app-keys/${created.id}/limits`}
+          signingKeys={`#app-${created.app}`}
         />
-      )}
+      ))}
       <div class="toolbar">
         <DialogButton dialog="new-app">Ajouter une app</DialogButton>
       </div>
@@ -1190,10 +1199,10 @@ export function ClientAppsView(props: {
           <label>
             Nom de l'app
             <input
-              name="app"
+              name="name"
               required
-              pattern="[a-z0-9][a-z0-9\-]{0,62}"
-              placeholder="sample-app-prod"
+              pattern="[a-z0-9][a-z0-9\-]{0,54}"
+              placeholder="sample-app"
               list="free-apps"
               spellcheck={false}
               autocomplete="off"
@@ -1205,13 +1214,53 @@ export function ClientAppsView(props: {
               <option value={app} />
             ))}
           </datalist>
+          <fieldset>
+            <legend>Environnements</legend>
+            {APP_ENVIRONMENTS.map((environment) => (
+              <label class="checkbox">
+                <input
+                  type="checkbox"
+                  name="environments"
+                  value={environment}
+                  checked
+                />
+                {environment}
+              </label>
+            ))}
+          </fieldset>
+          {APP_ENVIRONMENTS.map((environment) => (
+            <label>
+              Clé de signature {environment} (facultative)
+              <textarea
+                name={`signingKey.${environment}`}
+                maxlength={120}
+                rows={2}
+                spellcheck={false}
+                autocomplete="off"
+              />
+            </label>
+          ))}
           <p class="hint">
-            Une par environnement : <code>-prod</code>, <code>-preprod</code>.
+            Chaque environnement devient une app, <code>-prod</code> ou{" "}
+            <code>-preprod</code>, rattachée au client, avec sa clé d'app
+            (limites par défaut) affichée une fois.{" "}
+            <SigningKeyOrigin id="new-app-signing-key" />
           </p>
-          <button type="submit">Ajouter l'app</button>
+          <button type="submit">Ajouter</button>
         </ActionForm>
       </Dialog>
     </ClientPage>
+  );
+}
+
+/** Where an app's signing key comes from, behind a « ? ». */
+function SigningKeyOrigin(props: { id: string }) {
+  return (
+    <Help id={props.id}>
+      Une paire Ed25519 par app, faite avec generateRequestSigningKeys du paquet
+      protocole de metered (guide des apps) ; la clé publique en base64url. Elle
+      peut venir plus tard.
+    </Help>
   );
 }
 

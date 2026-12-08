@@ -101,8 +101,8 @@ function AppsPanel(props: {
 
 export function KeysView(props: {
   session: PageSession;
-  /** A key just created, shown once. */
-  newKey?: NewAppKey | null;
+  /** Keys just created, shown once. */
+  newKeys: readonly NewAppKey[];
   apps: readonly AppOverviewRow[];
   callsThisMonth: ReadonlySet<string>;
   keys: readonly AppKeyListing[];
@@ -116,12 +116,9 @@ export function KeysView(props: {
       session={props.session}
       notice={props.notice}
     >
-      {props.newKey != null && (
-        <NewKeyOnce
-          created={props.newKey}
-          limits={`/keys/${props.newKey.id}/limits`}
-        />
-      )}
+      {props.newKeys.map((created) => (
+        <NewKeyOnce created={created} limits={`/keys/${created.id}/limits`} />
+      ))}
       <AppsPanel rows={props.apps} callsThisMonth={props.callsThisMonth} />
       <Panel
         title="Toutes les clés d'app"
@@ -546,20 +543,20 @@ export function NewKeyOnce(props: {
   signingKeys?: string;
 }) {
   return (
-    <section class="once" aria-labelledby="new-key-title">
-      <p id="new-key-title">
+    <section class="once" aria-labelledby={`new-key-${props.created.id}-title`}>
+      <p id={`new-key-${props.created.id}-title`}>
         <strong>
           Clé n° {props.created.id} de {props.created.app} : copiez-la
           maintenant, elle ne sera plus affichée.
         </strong>
       </p>
       <p class="secret">
-        <code id="new-key">{props.created.key}</code>
+        <code id={`new-key-${props.created.id}`}>{props.created.key}</code>
         <button
           type="button"
           class="secondary"
           data-action="copy"
-          data-target="new-key"
+          data-target={`new-key-${props.created.id}`}
         >
           Copier
         </button>
