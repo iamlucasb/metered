@@ -9,6 +9,10 @@ import { join } from "node:path";
 import { type ClientState, priceListSchema } from "@iamlucasb/metered-protocol";
 import { loadConfig } from "../config";
 import { createGateway, gatewayServerOptions, type LogLine } from "../gateway";
+import {
+  createGatewayAlertCounter,
+  type GatewayAlertCounter,
+} from "../gateway-alerts";
 import { createPricer } from "../pricing";
 import { openStore, type Store } from "../store";
 
@@ -180,6 +184,8 @@ export type TestGateway = {
   readonly store: Store;
   readonly dataDir: string;
   readonly logs: LogLine[];
+  /** The alerts the gateway counted for the admin (ADR 0040). */
+  readonly alerts: GatewayAlertCounter;
   readonly provider: FakeProvider;
   /** POST to the gateway with the app key and a JSON body. */
   post(path: string, init?: PostInit): Promise<Response>;
@@ -252,11 +258,13 @@ export function startGateway(
     ...options.env,
   });
   const logs: LogLine[] = [];
+  const alerts = createGatewayAlertCounter();
   const app = createGateway({
     config,
     store: options.store?.(store) ?? store,
     pricer: createPricer(TEST_PRICE_LIST),
     log: (line) => logs.push(line),
+    alerts,
   });
   const server = Bun.serve({
     ...gatewayServerOptions(config),
@@ -288,6 +296,7 @@ export function startGateway(
     store,
     dataDir,
     logs,
+    alerts,
     provider,
     post(path, init = {}) {
       const auth = init.auth === undefined ? "bearer" : init.auth;

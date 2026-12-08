@@ -16,7 +16,20 @@ the client state arrives (#53,
 Upgrading: deploy the gateway first, then the admin, in a quiet moment;
 see the Admin entry.
 
+The admin mails the operator each sign-in, passkey added and recovery code
+used, and the gateway's alerts: a safety cap reached, calls of unknown
+usage, calls without a price, calls interrupted, refusals in bulk (#31,
+[ADR 0040](docs/adr/0040-operator-mails-from-a-durable-queue-and-the-gateways-alert-counts.md)).
+
 ### Gateway
+
+- `GET /v1/alerts` on the internal API: the alerts counted since the
+  gateway started, in memory, under a random id of its run: safety caps
+  reached (app, key, window), calls of unknown usage (provider, operation,
+  model, outcome), calls without a price (provider, model), calls
+  interrupted (their count, the oldest start), calls refused (their
+  metered error type). Model ids only: another name counts under no
+  model. Upgrading: nothing to do.
 
 - `GET /v1/usage/ended-calls?after=` on the internal API: the calls ended
   after a usage record, per app and copy ref, completed ones (status
@@ -56,6 +69,16 @@ see the Admin entry.
   before are never debited, so a copy in progress then pays only its
   later calls. Deploy the gateway first: an admin of this version fails
   its syncs (`ledger sync failed`) on an older gateway, debiting nothing.
+- Operator mails, to `OPERATOR_EMAIL` alone, in French: a security mail on
+  each sign-in with a passkey, passkey added and recovery code used, the
+  first of 15 minutes at once, the next ones together; and the gateway's
+  alerts, read at each sync, the first of an hour at once, the next ones
+  summed: a safety cap reached, calls of unknown usage, calls without a
+  price, calls interrupted, and more than 50 calls refused within 5
+  minutes, per error type. Queued in the admin's file and retried every
+  30 seconds; without `SMTP_HOST`, none is queued. Upgrading: the admin's
+  store gains three tables, once; no new setting. An admin of this
+  version logs `gateway alerts not read` on an older gateway.
 - Simpler screens (#30). « Vue d'ensemble » opens on « À traiter », then
   three figures: provider cost, « Débité (€) » (was « Facturé ») and
   margin; failed calls, calls without price and of unknown usage show
@@ -86,6 +109,10 @@ see the Admin entry.
   reminders stay on until turned off.
 
 ### Docs
+
+- ADR 0040: operator mails from a durable queue, one per kind and period,
+  and the gateway's alerts counted in memory. The runbook's « Alerts »,
+  the threat model, GLOSSARY (« Operator mail », « Gateway alert »).
 
 - `docs/consuming-apps.md`: every completed call is debited, `internal`
   ones included; the report says a copy is finished and debits nothing; a

@@ -372,6 +372,18 @@ blocking threshold), low (under the low-balance threshold) or clear; a
 balance alert goes when it changes.
 _Avoid_: Balance state, status
 
+**Operator mail**:
+A mail the admin sends the operator alone: a security mail (a sign-in, a
+passkey added, a recovery code used) or a gateway alert; one per kind and
+period at most, what comes within it summed in the next.
+_Avoid_: Notification, alert mail
+
+**Gateway alert**:
+What the gateway counts for an operator mail: a safety cap reached, a call
+of unknown usage, a call without a price, calls interrupted, or a call
+refused, mailed as refusals in bulk, more than 50 within 5 minutes.
+_Avoid_: Event, incident, warning
+
 **Statement**:
 A client's debits of a month, each with its real cost and credits: a line
 per copy, its debits summed, and a line per ledger sync for each app's

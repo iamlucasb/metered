@@ -13,6 +13,7 @@ import {
   createSignedRequestVerifier,
   creditBalancesSchema,
   type EndedCallsPage,
+  type GatewayAlerts,
   INTERNAL_API_PATHS,
   type MonthUsage,
   monthSchema,
@@ -28,6 +29,7 @@ import {
 } from "@iamlucasb/metered-protocol";
 import { type Context, Hono } from "hono";
 import type { LogLine } from "./gateway";
+import type { GatewayAlertCounter } from "./gateway-alerts";
 import { appKeyLimitsSetLine } from "./key-command";
 import { clientLiveBalances } from "./live-balance";
 import type { PriceLists } from "./price-lists";
@@ -62,6 +64,8 @@ export type InternalApiDependencies = {
   >;
   /** The price list in force; the admin activates the ones it approves. */
   readonly priceLists: Pick<PriceLists, "active" | "activate">;
+  /** The alerts counted since the gateway started (ADR 0040). */
+  readonly alerts: Pick<GatewayAlertCounter, "read">;
   /** Checks the admin's signature on each request (ADR 0015). */
   readonly verifier: SignedRequestVerifier;
   /** What a client state must respect to be kept (ADR 0031). */
@@ -135,15 +139,16 @@ function apiError(
 
 /**
  * The gateway's internal API, served on its own port for the admin alone:
- * usage totals, the monthly summary, app keys and their limits, and the
- * price list. Every
+ * usage totals, the monthly summary, app keys and their limits, the
+ * price list, and the alerts counted since the gateway started. Every
  * request must carry the admin's signature, checked before anything else.
  * It answers with counters, refs and costs only, never content (ADR 0005).
  */
 export function createInternalApi(
   dependencies: InternalApiDependencies,
 ): InternalApi {
-  const { store, priceLists, verifier, clientStateRules, log } = dependencies;
+  const { store, priceLists, alerts, verifier, clientStateRules, log } =
+    dependencies;
   const app: InternalApi = new Hono();
   const limit = dependencies.requestsPerMinute ?? 600;
   const now = dependencies.now ?? Date.now;
@@ -485,6 +490,10 @@ export function createInternalApi(
     });
     return c.json({ clientId: state.clientId, version: state.version });
   });
+
+  app.get(INTERNAL_API_PATHS.gatewayAlerts, (c) =>
+    c.json<GatewayAlerts>(alerts.read()),
+  );
 
   app.get(INTERNAL_API_PATHS.appSigningKeys, (c) =>
     c.json<AppSigningKeyListing[]>(store.listAppSigningKeys()),

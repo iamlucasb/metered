@@ -12,6 +12,7 @@ import {
   type ConsumptionApiDependencies,
   createConsumptionApi,
 } from "./consumption-api";
+import type { GatewayAlertCounter } from "./gateway-alerts";
 import {
   balanceHeaders,
   type LiveBalance,
@@ -59,6 +60,8 @@ export type GatewayDependencies = {
     ConsumptionApiDependencies["store"];
   readonly pricer: Pricer;
   readonly log: (line: LogLine) => void;
+  /** Counts the alerts the admin mails the operator about (ADR 0040). */
+  readonly alerts: Pick<GatewayAlertCounter, "count">;
   /** The providers; defaults to the ones of `config`. */
   readonly upstream?: Upstream;
 };
@@ -328,11 +331,18 @@ function createCallsInFlight() {
  * gateway left in flight.
  */
 export function createGateway(dependencies: GatewayDependencies): Hono {
-  const { config, store, pricer, log } = dependencies;
+  const { config, store, pricer, log, alerts } = dependencies;
   const upstream = dependencies.upstream ?? createUpstream(config);
   const interrupted = store.endInterruptedCalls(new Date().toISOString());
   if (interrupted.calls > 0) {
     log({ level: "warn", msg: "calls interrupted", ...interrupted });
+    alerts.count(
+      {
+        kind: "calls_interrupted",
+        oldestStartedAt: interrupted.oldestStartedAt ?? "",
+      },
+      interrupted.calls,
+    );
   }
   const callsInFlight = createCallsInFlight();
   const bytesInFlight = createBytesInFlight(config.maxBytesInFlight);
@@ -355,6 +365,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         ...fields,
         requestId,
       });
+      alerts.count({ kind: "call_refused", reason });
       return response;
     };
     const refused = (
@@ -445,6 +456,12 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         keyId: owner.keyId,
         window: capWindow,
         requestId,
+      });
+      alerts.count({
+        kind: "safety_cap_reached",
+        app: owner.app,
+        keyId: owner.keyId,
+        window: capWindow,
       });
       return refused(
         "safety_cap_reached",
@@ -760,6 +777,13 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         status: record.status,
         outcome: record.outcome,
       });
+      alerts.count({
+        kind: "usage_unknown",
+        provider,
+        operation: record.operation,
+        model: record.model,
+        outcome: record.outcome,
+      });
     } else if (costMicroUsd === null) {
       log({
         level: "warn",
@@ -768,6 +792,7 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         model: reading.model,
         priceListVersion: pricer.version,
       });
+      alerts.count({ kind: "price_missing", provider, model: reading.model });
     }
   }
 

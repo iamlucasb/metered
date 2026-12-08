@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openAdminDatabase } from "./admin-database";
 import { type AuditLog, createAuditLog } from "./audit-log";
 import { type Auth, createAuth, type SignedIn } from "./auth";
+import type { SecurityEvent } from "./operator-mails";
 import {
   createSoftAuthenticator,
   type SoftAuthenticator,
@@ -23,13 +24,22 @@ let auth: Auth;
 let now: number;
 let settings: SoftAuthenticatorSettings;
 let passkey: SoftAuthenticator;
+/** The security mails auth queued, in order. */
+let securityMails: SecurityEvent[];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "metered-admin-auth-"));
   db = openAdminDatabase(join(dir, "admin.sqlite"));
   now = Date.UTC(2030, 0, 15, 8, 0, 0);
   auditLog = createAuditLog(db, () => now);
-  auth = createAuth({ db, origin: ORIGIN, auditLog, now: () => now });
+  securityMails = [];
+  auth = createAuth({
+    db,
+    origin: ORIGIN,
+    auditLog,
+    securityMails: { queueSecurityMail: (event) => securityMails.push(event) },
+    now: () => now,
+  });
   settings = { origin: ORIGIN };
   passkey = createSoftAuthenticator(settings);
 });
@@ -180,6 +190,15 @@ describe("sign-in with a passkey", () => {
       csrfToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
     });
     expect(lastAction()).toBe("sign_in.succeeded");
+  });
+
+  it("mails the operator on each sign-in, naming the passkey, and never on a refused one", async () => {
+    expect(securityMails).toEqual([]);
+    await signIn();
+    expect(securityMails).toEqual([{ kind: "sign_in", passkeyName: "Laptop" }]);
+    const start = await auth.startSignIn();
+    await auth.finishSignIn(start.ceremonyId, { id: "not-a-response" });
+    expect(securityMails).toHaveLength(1);
   });
 
   it("asks the passkey to verify its user, for this site", async () => {
@@ -364,6 +383,15 @@ describe("recovery codes", () => {
     expect(auth.signInWithRecoveryCode("0000-0000-0000-0000")).toBeNull();
   });
 
+  it("mails the operator when a code is used, with the codes left, and never on a refused one", () => {
+    auth.signInWithRecoveryCode("0000-0000-0000-0000");
+    expect(securityMails).toEqual([]);
+    auth.signInWithRecoveryCode(done.recoveryCodes[0] ?? "");
+    expect(securityMails).toEqual([
+      { kind: "recovery_code_used", codesLeft: 9 },
+    ]);
+  });
+
   it("replaces every code after a recent passkey check", () => {
     const fresh = auth.regenerateRecoveryCodes(done.session);
     expect(fresh).toHaveLength(10);
@@ -409,6 +437,16 @@ describe("passkeys", () => {
       ),
     ).not.toBeNull();
     expect(lastAction()).toBe("sign_in.succeeded");
+  });
+
+  it("mails the operator when a passkey is added, naming it", async () => {
+    await addSecondPasskey();
+    expect(securityMails).toEqual([
+      { kind: "passkey_added", passkeyName: "Phone" },
+    ]);
+    now += 16 * MINUTE;
+    await addSecondPasskey();
+    expect(securityMails).toHaveLength(1);
   });
 
   it("excludes the passkeys already enrolled", async () => {

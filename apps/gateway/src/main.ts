@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { createSignedRequestVerifier } from "@iamlucasb/metered-protocol";
 import { loadConfig } from "./config";
 import { createGateway, gatewayServerOptions, type LogLine } from "./gateway";
+import { createGatewayAlertCounter } from "./gateway-alerts";
 import { createInternalApi } from "./internal-api";
 import { openPriceLists } from "./price-lists";
 import { readPriceList } from "./pricing";
@@ -43,11 +44,14 @@ function setUp() {
 }
 
 const { config, priceLists, store } = setUp();
+// The alerts the admin mails the operator about, in memory (ADR 0040).
+const alerts = createGatewayAlertCounter();
 const app = createGateway({
   config,
   store,
   pricer: priceLists.pricer,
   log,
+  alerts,
 });
 
 const server = Bun.serve({
@@ -70,6 +74,7 @@ function serveInternalApi() {
       fetch: createInternalApi({
         store,
         priceLists,
+        alerts,
         // The nonces are kept in the store: a restart does not forget them.
         verifier: createSignedRequestVerifier(
           config.internalApi.adminPublicKeys,

@@ -1143,6 +1143,16 @@ describe("app key limits", () => {
       requestId: response.headers.get("X-Metered-Request-Id"),
     });
     expect(JSON.stringify(gateway.logs)).not.toContain(REQUEST_MARKER);
+    expect(gateway.alerts.read().counts).toEqual([
+      {
+        kind: "safety_cap_reached",
+        app: "sample-app",
+        keyId: keyId(),
+        window: "24h",
+        count: 1,
+      },
+      { kind: "call_refused", reason: "safety_cap_reached", count: 1 },
+    ]);
   });
 
   it("refuses a call that would pass the 30 days' safety cap", async () => {
@@ -1846,6 +1856,16 @@ describe("unknown usage", () => {
       status: 200,
       outcome: "completed",
     });
+    expect(gateway.alerts.read().counts).toEqual([
+      {
+        kind: "usage_unknown",
+        provider: "openai",
+        operation: "responses",
+        model: "example-openai-text-model",
+        outcome: "completed",
+        count: 1,
+      },
+    ]);
   });
 
   it("records a stream the app cut before its usage at an unknown cost", async () => {
@@ -2090,6 +2110,13 @@ describe("calls in flight on record", () => {
       calls: 1,
       oldestStartedAt: startedAt.toISOString(),
     });
+    expect(gateway.alerts.read().counts).toEqual([
+      {
+        kind: "calls_interrupted",
+        oldestStartedAt: startedAt.toISOString(),
+        count: 1,
+      },
+    ]);
   });
 });
 
@@ -2113,6 +2140,44 @@ describe("usage records and logs", () => {
     await eventually(() =>
       gateway.logs.some((line) => line.msg === "price missing"),
     );
+    expect(gateway.alerts.read().counts).toEqual([
+      {
+        kind: "price_missing",
+        provider: "mistral",
+        model: "unpriced-model",
+        count: 1,
+      },
+    ]);
+  });
+
+  it("counts a model whose name is not a model id under no model, for the admin's alerts", async () => {
+    gateway.provider.respond = () =>
+      new Response(
+        JSON.stringify({
+          model: `${REQUEST_MARKER} not a model id`,
+          usage: { prompt_tokens: 5, total_tokens: 5 },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    await (await gateway.post("/v1/embeddings", { headers: REFS })).text();
+    await eventually(() =>
+      gateway.logs.some((line) => line.msg === "price missing"),
+    );
+    expect(gateway.alerts.read().counts).toEqual([
+      { kind: "price_missing", provider: "mistral", model: null, count: 1 },
+    ]);
+  });
+
+  it("counts the calls refused under their metered error type, for the admin's alerts", async () => {
+    await gateway.post("/openai/responses", { headers: REFS, auth: null });
+    await gateway.post("/openai/responses", { headers: REFS, auth: null });
+    await gateway.post("/openai/responses", {
+      headers: { "X-Copy-Ref": "not a ref" },
+    });
+    expect(gateway.alerts.read().counts).toEqual([
+      { kind: "call_refused", reason: "invalid_app_key", count: 2 },
+      { kind: "call_refused", reason: "invalid_usage_ref", count: 1 },
+    ]);
   });
 
   it("still relays the call when the usage record cannot be written", async () => {

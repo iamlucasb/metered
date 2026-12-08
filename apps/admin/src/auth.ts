@@ -18,6 +18,7 @@ import {
 import { z } from "zod";
 import { migrate } from "./admin-database";
 import type { AuditLog } from "./audit-log";
+import type { OperatorMails } from "./operator-mails";
 
 /** A signed-in session of the operator. */
 export type Session = {
@@ -57,8 +58,10 @@ type RequestOptions = PublicKeyCredentialRequestOptionsJSON;
  * for this origin only. A setup token from the server's console enrols the
  * first passkey; recovery codes stand in for a lost passkey. Sessions last 12
  * hours from sign-in; sensitive operations need a passkey check younger than
- * 15 minutes. Every sign-in event goes to the audit log. Failures say
- * nothing of their cause to the caller (null), only to the audit log.
+ * 15 minutes. Every sign-in event goes to the audit log; a sign-in, a
+ * passkey added and a recovery code used are mailed to the operator too
+ * (ADR 0040). Failures say nothing of their cause to the caller (null),
+ * only to the audit log.
  */
 export type Auth = {
   hasOperator(): boolean;
@@ -113,6 +116,8 @@ export type AuthDependencies = {
   /** The origin the operator opens, such as `https://admin.example.test`. */
   readonly origin: string;
   readonly auditLog: AuditLog;
+  /** Where sign-ins, passkeys added and recovery codes used are mailed; none for the setup command. */
+  readonly securityMails?: Pick<OperatorMails, "queueSecurityMail">;
   readonly now?: () => number;
 };
 
@@ -270,6 +275,8 @@ function sessionOf(row: SessionRow): Session {
 export function createAuth(dependencies: AuthDependencies): Auth {
   const { db, origin, auditLog } = dependencies;
   const now = dependencies.now ?? Date.now;
+  const securityMail: OperatorMails["queueSecurityMail"] = (event) =>
+    dependencies.securityMails?.queueSecurityMail(event);
   const rpID = new URL(origin).hostname;
   db.run(SCHEMA);
   migrate(db, "auth", [
@@ -326,6 +333,13 @@ export function createAuth(dependencies: AuthDependencies): Auth {
   const passkeyByCredential = db.query<PasskeyRow, [string]>(
     "SELECT * FROM passkeys WHERE credential_id = ?",
   );
+  /** The name a passkey was stored under, trimmed and cut as it is shown. */
+  const passkeyNameOf = (id: number) =>
+    db
+      .query<{ name: string }, [number]>(
+        "SELECT name FROM passkeys WHERE id = ?",
+      )
+      .get(id)?.name ?? "";
 
   function createSession(
     verifiedAt: number,
@@ -612,10 +626,13 @@ export function createAuth(dependencies: AuthDependencies): Auth {
         return null;
       }
       endSession(previousToken);
-      auditLog.append("operator", "sign_in.succeeded", {
-        passkeyId: passkey.id,
-      });
-      return createSession(now());
+      return db.transaction(() => {
+        auditLog.append("operator", "sign_in.succeeded", {
+          passkeyId: passkey.id,
+        });
+        securityMail({ kind: "sign_in", passkeyName: passkey.name });
+        return createSession(now());
+      })();
     },
 
     signInWithRecoveryCode(code) {
@@ -639,9 +656,11 @@ export function createAuth(dependencies: AuthDependencies): Auth {
           codeId,
         );
         db.run("DELETE FROM sessions");
+        const codesLeft = recoveryCodesLeft();
         auditLog.append("operator", "sign_in.recovery_code_used", {
-          codesLeft: recoveryCodesLeft(),
+          codesLeft,
         });
+        securityMail({ kind: "recovery_code_used", codesLeft });
         return createSession(now(), "recovery_code");
       })();
     },
@@ -730,8 +749,14 @@ export function createAuth(dependencies: AuthDependencies): Auth {
         auditLog.append("operator", "passkey.add_failed", {});
         return false;
       }
-      const passkeyId = storePasskey(info, name);
-      auditLog.append("operator", "passkey.added", { passkeyId });
+      db.transaction(() => {
+        const passkeyId = storePasskey(info, name);
+        auditLog.append("operator", "passkey.added", { passkeyId });
+        securityMail({
+          kind: "passkey_added",
+          passkeyName: passkeyNameOf(passkeyId),
+        });
+      })();
       return true;
     },
 

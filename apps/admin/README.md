@@ -53,6 +53,11 @@ ID) or a security key, with user verification.
 4. **Lost passkey.** Sign in with a recovery code: every other session ends.
    Enrol a new passkey, remove the lost one.
 
+With mail set up, each sign-in, passkey added and recovery code used is
+mailed to `OPERATOR_EMAIL`: the first at once, the others of the next 15
+minutes together
+([ADR 0040](../../docs/adr/0040-operator-mails-from-a-durable-queue-and-the-gateways-alert-counts.md)).
+
 A session lasts 12 hours from sign-in. Creating or revoking an app key,
 adding or removing a passkey, replacing the recovery codes, approving a
 price list draft, and every change of a client, a price, a rate or the
@@ -112,30 +117,35 @@ and the balance alerts, on the live balance the gateway checks the
 client's calls against: a balance under its low-balance threshold, under its blocking threshold (calls
 refused), and back above it (calls accepted again)
 ([ADR 0033](../../docs/adr/0033-balance-alert-mails-follow-the-blocking-threshold.md)).
+It also reads the alerts the gateway counted, and mails the operator a
+safety cap reached, calls of unknown usage, calls without a price, calls
+interrupted, and refusals in bulk (more than 50 within 5 minutes): one
+mail per kind and hour at most, counts summed
+([ADR 0040](../../docs/adr/0040-operator-mails-from-a-durable-queue-and-the-gateways-alert-counts.md)).
 
 ## Settings
 
 All settings come from the environment, checked at start: see
 [`.env.example`](.env.example).
 
-| Variable                | Default        | What                                                                         |
-| ----------------------- | -------------- | ---------------------------------------------------------------------------- |
-| `DATA_DIR`              | required       | The data volume; the SQLite file is `admin.sqlite` there.                    |
-| `ADMIN_ORIGIN`          | required       | The address the operator opens, `https://…`; passkeys are bound to its host. |
-| `GATEWAY_INTERNAL_URL`  | required       | The gateway's internal API, such as `http://gateway:8081`.                   |
-| `ADMIN_SIGNING_KEY`     | required       | The admin's Ed25519 private key (or `_FILE`); the gateway: its public half.  |
-| `PORT`                  | `8090`         |                                                                              |
-| `HOST`                  | `0.0.0.0`      | The address to listen on.                                                    |
-| `SMTP_HOST`             |                | The SMTP server of reminders; absent: they wait in the queue.                |
-| `SMTP_PORT`             | `587`          | `465` with `SMTP_SECURITY=tls`.                                              |
-| `SMTP_SECURITY`         | `starttls`     | `starttls`, `tls`, or `none` for a server on this machine only.              |
-| `SMTP_USER`             |                |                                                                              |
-| `SMTP_PASSWORD`         |                | Secret. Or `SMTP_PASSWORD_FILE`.                                             |
-| `MAIL_FROM`             |                | The sender of reminders; needed with `SMTP_HOST`.                            |
-| `OPERATOR_EMAIL`        |                | Every reminder is copied there; needed with `SMTP_HOST`.                     |
-| `MAX_MOVEMENT_CREDITS`  | `10000`        | The most credits one invoice, adjustment or credit note may move.            |
-| `OPERATOR_TIME_ZONE`    | `Europe/Paris` | The time zone the admin shows times in; months stay UTC months.              |
-| `MODELS_DEV_MIRROR_URL` |                | Development only: read models.dev from a local copy, on localhost.           |
+| Variable                | Default        | What                                                                                |
+| ----------------------- | -------------- | ----------------------------------------------------------------------------------- |
+| `DATA_DIR`              | required       | The data volume; the SQLite file is `admin.sqlite` there.                           |
+| `ADMIN_ORIGIN`          | required       | The address the operator opens, `https://…`; passkeys are bound to its host.        |
+| `GATEWAY_INTERNAL_URL`  | required       | The gateway's internal API, such as `http://gateway:8081`.                          |
+| `ADMIN_SIGNING_KEY`     | required       | The admin's Ed25519 private key (or `_FILE`); the gateway: its public half.         |
+| `PORT`                  | `8090`         |                                                                                     |
+| `HOST`                  | `0.0.0.0`      | The address to listen on.                                                           |
+| `SMTP_HOST`             |                | The SMTP server of mails; absent: reminders wait, operator mails are not queued.    |
+| `SMTP_PORT`             | `587`          | `465` with `SMTP_SECURITY=tls`.                                                     |
+| `SMTP_SECURITY`         | `starttls`     | `starttls`, `tls`, or `none` for a server on this machine only.                     |
+| `SMTP_USER`             |                |                                                                                     |
+| `SMTP_PASSWORD`         |                | Secret. Or `SMTP_PASSWORD_FILE`.                                                    |
+| `MAIL_FROM`             |                | The sender of reminders; needed with `SMTP_HOST`.                                   |
+| `OPERATOR_EMAIL`        |                | Every reminder is copied there, operator mails sent there; needed with `SMTP_HOST`. |
+| `MAX_MOVEMENT_CREDITS`  | `10000`        | The most credits one invoice, adjustment or credit note may move.                   |
+| `OPERATOR_TIME_ZONE`    | `Europe/Paris` | The time zone the admin shows times in; months stay UTC months.                     |
+| `MODELS_DEV_MIRROR_URL` |                | Development only: read models.dev from a local copy, on localhost.                  |
 
 `bun run admin:signing-key` prints a new key pair: `ADMIN_SIGNING_KEY` for
 the admin, `ADMIN_PUBLIC_KEY` for the gateway. Each secret may be read from

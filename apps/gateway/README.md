@@ -272,6 +272,7 @@ the gateway logs `internal API not started` and relays anyway.
 | `POST /v1/app-signing-keys`             | `{ "app": "…", "publicKey": "…" }`: registers a public key.                        |
 | `POST /v1/app-signing-keys/{id}/revoke` | Revokes a signing key.                                                             |
 | `GET /v1/client-live-balances`          | Each client's live balance, threshold and blocked state, numbers only.             |
+| `GET /v1/alerts`                        | The alerts counted since the gateway started, for the operator's mails (ADR 0040). |
 
 The schemas of the answers are in `packages/protocol` (`internal-api.ts`).
 

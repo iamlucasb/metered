@@ -74,3 +74,5 @@ cannot be replayed.
   keys through this API.
 - Since ADR 0028, the admin also activates the price list versions the
   operator approves through this API; the gateway keeps them.
+- Since ADR 0040, the admin also reads through this API the alerts the
+  gateway counted since it started, and mails the operator about them.

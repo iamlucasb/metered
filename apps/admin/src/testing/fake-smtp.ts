@@ -113,3 +113,47 @@ export function startFakeSmtp(port = 0): FakeSmtp {
     stop: () => server.stop(true),
   });
 }
+
+/**
+ * The decoded subject of a raw message: folded lines joined, and the space
+ * between two encoded words dropped, as RFC 2047 has it.
+ */
+export function subjectOf(data: string): string {
+  const header = /^Subject: (.*(?:\r\n[ \t].*)*)/m.exec(data)?.[1] ?? "";
+  return header
+    .replace(/\r\n[ \t]/g, " ")
+    .replace(/\?=\s+=\?/g, "?==?")
+    .replace(/=\?utf-8\?([BQ])\?([^?]*)\?=/gi, (_all, kind, text) =>
+      kind.toUpperCase() === "B"
+        ? Buffer.from(text, "base64").toString("utf8")
+        : Buffer.from(
+            text
+              .replace(/_/g, " ")
+              .replace(/=([0-9A-F]{2})/gi, (_m: string, hex: string) =>
+                String.fromCharCode(Number.parseInt(hex, 16)),
+              ),
+            "latin1",
+          ).toString("utf8"),
+    );
+}
+
+/** The body of a raw message, decoded from quoted-printable or base64. */
+export function textOf(data: string): string {
+  const split = data.indexOf("\r\n\r\n");
+  const headers = data.slice(0, split);
+  const body = data.slice(split + 4);
+  const encoding =
+    /^Content-Transfer-Encoding: (.*)$/im.exec(headers)?.[1]?.trim() ?? "";
+  if (/^base64$/i.test(encoding)) {
+    return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+  }
+  if (/^quoted-printable$/i.test(encoding)) {
+    const bytes = body
+      .replace(/=\r\n/g, "")
+      .replace(/=([0-9A-F]{2})/gi, (_m, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      );
+    return Buffer.from(bytes, "latin1").toString("utf8");
+  }
+  return body;
+}
