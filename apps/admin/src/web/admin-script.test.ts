@@ -392,3 +392,46 @@ describe("the first passkey (setup)", () => {
     expect(page.pending[0]?.body).toEqual({ setupToken: "U".repeat(43) });
   });
 });
+
+describe("the invoice dialog", () => {
+  function invoiceForm() {
+    const amount = el("input", { name: "amount" });
+    const creditPrice = el("input", { name: "creditPrice", value: "0,50" });
+    const credits = el("input", { name: "credits" });
+    const form = el(
+      "form",
+      { "data-credits-from-amount": "yes" },
+      amount,
+      creditPrice,
+      credits,
+    );
+    return { page: openFakePage([form]), amount, creditPrice, credits };
+  }
+
+  it("fills the credits with the amount before tax ÷ the credit price, as typed", () => {
+    const { page, amount, creditPrice, credits } = invoiceForm();
+    amount.value = "50";
+    page.fire("input", amount);
+    expect(credits.value).toBe("100,00");
+    creditPrice.value = "0,3";
+    page.fire("input", creditPrice);
+    expect(credits.value).toBe("166,67");
+    amount.value = "pas un montant";
+    page.fire("input", amount);
+    expect(credits.value).toBe("");
+  });
+
+  it("leaves credits the operator typed alone", () => {
+    const { page, amount, credits } = invoiceForm();
+    credits.value = "95";
+    page.fire("input", credits);
+    amount.value = "50";
+    page.fire("input", amount);
+    expect(credits.value).toBe("95");
+    // Emptied, they follow the amount again.
+    credits.value = "";
+    page.fire("input", credits);
+    page.fire("input", amount);
+    expect(credits.value).toBe("100,00");
+  });
+});

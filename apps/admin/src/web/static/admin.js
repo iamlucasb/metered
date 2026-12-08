@@ -521,6 +521,52 @@ document.addEventListener("change", (event) => {
   }
 });
 
+// The invoice dialog: its credits follow the amount before tax ÷ the credit
+// price, half up to the hundredth, until the operator types his own; the
+// server computes them the same way when they are left empty.
+
+/** A decimal as typed (`50`, `0,5`), in units of 10^-decimals, or null. */
+function decimalUnits(text, decimals) {
+  const match = new RegExp(`^(\\d{1,9})(?:[.,](\\d{0,${decimals}}))?$`).exec(
+    text.replace(/[\s\u00a0\u202f]/g, ""),
+  );
+  if (!match) return null;
+  const fraction = (match[2] || "").padEnd(decimals, "0");
+  return Number(match[1]) * 10 ** decimals + Number(fraction);
+}
+
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  const form =
+    field instanceof Element
+      ? field.closest('form[data-credits-from-amount="yes"]')
+      : null;
+  if (!form) return;
+  const credits = form.querySelector('[name="credits"]');
+  if (!credits) return;
+  if (field === credits) {
+    credits.dataset.typed = credits.value.trim() === "" ? "no" : "yes";
+    return;
+  }
+  if (credits.dataset.typed === "yes") return;
+  const amountCents = decimalUnits(
+    form.querySelector('[name="amount"]')?.value ?? "",
+    2,
+  );
+  const priceMicroEur = decimalUnits(
+    form.querySelector('[name="creditPrice"]')?.value ?? "",
+    6,
+  );
+  if (amountCents === null || !priceMicroEur) {
+    credits.value = "";
+    return;
+  }
+  const hundredths = Math.floor(
+    (2 * amountCents * 1_000_000 + priceMicroEur) / (2 * priceMicroEur),
+  );
+  credits.value = `${Math.floor(hundredths / 100)},${String(hundredths % 100).padStart(2, "0")}`;
+});
+
 // On a phone, the sidebar folds into a menu that this button opens.
 
 document.addEventListener("click", (event) => {

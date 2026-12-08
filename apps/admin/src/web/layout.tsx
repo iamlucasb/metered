@@ -543,6 +543,8 @@ export function ActionForm(props: {
   /** Asks for a passkey check first when the last one is not recent. */
   needsRecentCheck?: boolean;
   confirm?: string;
+  /** `admin.js` fills its `credits` from `amount` ÷ `creditPrice`. */
+  creditsFromAmount?: boolean;
   class?: string;
   children?: Child;
 }) {
@@ -553,6 +555,7 @@ export function ActionForm(props: {
       class={props.class}
       data-needs-recent={props.needsRecentCheck ? "yes" : undefined}
       data-confirm={props.confirm}
+      data-credits-from-amount={props.creditsFromAmount ? "yes" : undefined}
     >
       <input type="hidden" name="csrf" value={props.csrfToken} />
       {props.children}

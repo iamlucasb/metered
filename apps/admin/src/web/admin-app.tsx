@@ -728,7 +728,7 @@ export function createAdminApp(
           }
           keys={keys}
           signingKeys={signingKeys}
-          newKey={keyFlash.take(signedInSession(c).id, NO_CLIENT)}
+          newKeys={keyFlash.take(signedInSession(c).id, NO_CLIENT)}
           notice={notice}
         />,
       ),
@@ -791,7 +791,7 @@ export function createAdminApp(
       app: created.app,
     });
     // Post, redirect, get: shown once on the next page, never created twice.
-    keyFlash.put(session.id, NO_CLIENT, created);
+    keyFlash.put(session.id, NO_CLIENT, [created]);
     return c.redirect("/keys?created=1", 303);
   });
 

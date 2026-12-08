@@ -48,6 +48,7 @@ import {
   formatRate,
   formatUsd,
   monthLabel,
+  monthName,
   shortMonthLabel,
 } from "./format";
 import {
@@ -85,7 +86,12 @@ const REMINDER_LABELS: Record<ReminderKind, string> = {
 };
 
 /** The tabs of a client's page. */
-export type ClientTab = "overview" | "apps" | "settings" | "billing";
+export type ClientTab =
+  | "overview"
+  | "apps"
+  | "settings"
+  | "billing"
+  | "statement";
 
 /** Where each tab of a client's page is. */
 export function clientTabPath(clientId: number, tab: ClientTab): string {
@@ -98,6 +104,7 @@ const TAB_LABELS: Record<ClientTab, string> = {
   apps: "Apps",
   settings: "Paramètres",
   billing: "Facturation",
+  statement: "Relevés",
 };
 
 function ClientTabs(props: { clientId: number; current: ClientTab | null }) {
@@ -579,9 +586,9 @@ export function LedgerView(props: {
   const oldest = props.movements.at(-1);
   return (
     <ClientPage
-      title="Registre"
+      title="Historique des crédits"
       client={client}
-      tab={null}
+      tab="statement"
       session={session}
       notice={props.notice}
     >
@@ -707,7 +714,7 @@ export function StatementView(props: {
     <ClientPage
       title={`Relevé de ${monthLabel(props.month)}`}
       client={client}
-      tab={null}
+      tab="statement"
       session={session}
     >
       <section class="kpis kpis-4" aria-label="Chiffres du relevé">
@@ -754,6 +761,7 @@ export function StatementView(props: {
             >
               Exporter (CSV)
             </a>
+            <a href={`/clients/${client.id}/ledger`}>Historique des crédits</a>
           </>
         }
       >
@@ -889,9 +897,7 @@ export function ClientOverviewView(props: {
           </p>
           <p class="hint">{projectionText(props.projection)}</p>
           <dl>
-            <dt title={monthLabel(props.month)}>
-              Consommé ({shortMonthLabel(props.month)})
-            </dt>
+            <dt>Consommé en {monthName(props.month)}</dt>
             <dd class="num">
               {formatCredits(props.monthTotal?.debitedHundredths ?? 0)} cr.
             </dd>
@@ -923,7 +929,7 @@ export function ClientOverviewView(props: {
             meta={
               <>
                 <a href={`${base}/statement`}>Relevé mensuel</a>
-                <a href={`${base}/ledger`}>Registre</a>
+                <a href={`${base}/ledger`}>Historique des crédits</a>
               </>
             }
           >
@@ -1110,6 +1116,10 @@ function ClientAppPanel(props: {
           </DialogButton>
         </p>
         <Dialog id={signingDialog} title={`Clé de signature de ${app}`}>
+          <p class="hint">
+            L'app crée sa paire de clés, garde la clé privée et vous envoie la
+            clé publique. <SigningKeyOrigin id={`signing-key-origin-${app}`} />
+          </p>
           <ActionForm
             action={`${base}/${app}/signing-keys`}
             csrfToken={props.csrfToken}
@@ -1135,16 +1145,21 @@ function ClientAppPanel(props: {
   );
 }
 
+/** The environments an app is added for, each its own app: `<name>-prod`. */
+export const APP_ENVIRONMENTS = ["prod", "preprod"] as const;
+
+export type AppEnvironment = (typeof APP_ENVIRONMENTS)[number];
+
 /** The client's apps and their keys, in one place. */
 export function ClientAppsView(props: {
   session: PageSession;
   client: ClientRecord;
   /** Each app of the client with its keys; null when the gateway could not be read. */
   apps: readonly ClientAppKeys[] | null;
-  /** Apps with a key and no client, offered when adding one. */
+  /** Base names of the apps with a key and no client, offered when adding one. */
   freeApps: readonly string[];
-  /** A key just created, shown once. */
-  newKey?: NewAppKey | null;
+  /** Keys just created, shown once. */
+  newKeys: readonly NewAppKey[];
   notice?: Notice | null;
 }) {
   const { client, session } = props;
@@ -1155,13 +1170,13 @@ export function ClientAppsView(props: {
       tab="apps"
       notice={props.notice}
     >
-      {props.newKey != null && (
+      {props.newKeys.map((created) => (
         <NewKeyOnce
-          created={props.newKey}
-          limits={`/clients/${client.id}/app-keys/${props.newKey.id}/limits`}
-          signingKeys={`#app-${props.newKey.app}`}
+          created={created}
+          limits={`/clients/${client.id}/app-keys/${created.id}/limits`}
+          signingKeys={`#app-${created.app}`}
         />
-      )}
+      ))}
       <div class="toolbar">
         <DialogButton dialog="new-app">Ajouter une app</DialogButton>
       </div>
@@ -1191,10 +1206,10 @@ export function ClientAppsView(props: {
           <label>
             Nom de l'app
             <input
-              name="app"
+              name="name"
               required
-              pattern="[a-z0-9][a-z0-9\-]{0,62}"
-              placeholder="sample-app-prod"
+              pattern="[a-z0-9][a-z0-9\-]{0,54}"
+              placeholder="sample-app"
               list="free-apps"
               spellcheck={false}
               autocomplete="off"
@@ -1206,13 +1221,53 @@ export function ClientAppsView(props: {
               <option value={app} />
             ))}
           </datalist>
+          <fieldset>
+            <legend>Environnements</legend>
+            {APP_ENVIRONMENTS.map((environment) => (
+              <label class="checkbox">
+                <input
+                  type="checkbox"
+                  name="environments"
+                  value={environment}
+                  checked
+                />
+                {environment}
+              </label>
+            ))}
+          </fieldset>
+          {APP_ENVIRONMENTS.map((environment) => (
+            <label>
+              Clé de signature {environment} (facultative)
+              <textarea
+                name={`signingKey.${environment}`}
+                maxlength={120}
+                rows={2}
+                spellcheck={false}
+                autocomplete="off"
+              />
+            </label>
+          ))}
           <p class="hint">
-            Une par environnement : <code>-prod</code>, <code>-preprod</code>.
+            Chaque environnement devient une app, <code>-prod</code> ou{" "}
+            <code>-preprod</code>, rattachée au client, avec sa clé d'app
+            (limites par défaut) affichée une fois.{" "}
+            <SigningKeyOrigin id="new-app-signing-key" />
           </p>
-          <button type="submit">Ajouter l'app</button>
+          <button type="submit">Ajouter</button>
         </ActionForm>
       </Dialog>
     </ClientPage>
+  );
+}
+
+/** Where an app's signing key comes from, behind a « ? ». */
+function SigningKeyOrigin(props: { id: string }) {
+  return (
+    <Help id={props.id}>
+      Une paire Ed25519 par app, faite avec generateRequestSigningKeys du paquet
+      protocole de metered (guide des apps) ; la clé publique en base64url. Elle
+      peut venir plus tard.
+    </Help>
   );
 }
 
@@ -1445,6 +1500,10 @@ export function ClientBillingView(props: {
   /** The latest adjustments, newest first. */
   adjustments: readonly Movement[];
   reminders: readonly ReminderListing[];
+  /** Whether unpaid invoices are reminded: said in the invoice dialog. */
+  invoiceReminders: boolean;
+  /** The client's credit price in force, the invoice dialog's default. */
+  creditPrice: number | null;
   /** The idempotency key of the adjustment form. */
   adjustmentKey: string;
   today: string;
@@ -1491,6 +1550,7 @@ export function ClientBillingView(props: {
             Enregistrer un avoir
           </DialogButton>
         </div>
+        <a href={`/clients/${client.id}/ledger`}>Historique des crédits</a>
       </div>
       <Panel
         title="Factures"
@@ -1642,7 +1702,7 @@ export function ClientBillingView(props: {
                     {reminder.withdrawn ? (
                       <span
                         class="badge badge-muted"
-                        title="Facture payée ou annulée avant l'envoi"
+                        title="Non envoyée : facture payée ou annulée, ou relances désactivées"
                       >
                         retirée
                       </span>
@@ -1671,6 +1731,7 @@ export function ClientBillingView(props: {
           csrfToken={session.csrfToken}
           needsRecentCheck
           class="stack"
+          creditsFromAmount
         >
           <label>
             N° de facture
@@ -1686,7 +1747,7 @@ export function ClientBillingView(props: {
             <input name="issuedOn" type="date" required value={props.today} />
           </label>
           <label>
-            Montant (€)
+            Montant HT (€)
             <input
               name="amount"
               required
@@ -1695,14 +1756,31 @@ export function ClientBillingView(props: {
             />
           </label>
           <label>
+            Prix d'un crédit HT (€)
+            <input
+              name="creditPrice"
+              inputmode="decimal"
+              value={
+                props.creditPrice === null ? "" : formatRate(props.creditPrice)
+              }
+            />
+          </label>
+          <label>
             Crédits accordés
             <input
               name="credits"
-              required
               inputmode="decimal"
-              placeholder="200"
+              placeholder="montant ÷ prix d'un crédit"
             />
           </label>
+          <p class="hint">
+            {props.invoiceReminders ? (
+              <>Relances au client à 30, 45 et 60 jours sans paiement.</>
+            ) : (
+              <>Relances désactivées.</>
+            )}{" "}
+            <a href="/settings">Réglages</a>
+          </p>
           <button type="submit">Enregistrer la facture</button>
         </ActionForm>
       </Dialog>
@@ -1747,7 +1825,7 @@ export function ClientBillingView(props: {
           Émettez d'abord l'avoir dans votre plateforme de facturation.{" "}
           <Help id="credit-note">
             Ses crédits sortent du solde ; une facture annulée n'est plus due ni
-            relancée. Une copie se rembourse depuis le registre.
+            relancée. Une copie se rembourse depuis l'historique des crédits.
           </Help>
         </p>
         <ActionForm

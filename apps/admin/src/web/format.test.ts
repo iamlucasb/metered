@@ -18,6 +18,7 @@ import {
   formatUsdExact,
   formatUsdShort,
   monthLabel,
+  monthName,
   monthOf,
   monthsUpTo,
   parseDecimal,
@@ -108,6 +109,10 @@ describe("dates and months", () => {
 
   it("names a month in French", () => {
     expect(monthLabel("2030-01")).toBe("janvier 2030");
+  });
+
+  it("names a month without its year, as « Consommé en décembre » does", () => {
+    expect(monthName("2030-12")).toBe("décembre");
   });
 
   it("names a month in short, as tabs and chart axes do", () => {

@@ -790,6 +790,10 @@ td .badge:first-child {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.kpis-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .kpi {
   padding: 10px 14px;
   border-right: 1px solid var(--line);
@@ -1676,11 +1680,15 @@ details.card[open] {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
+  .kpis.kpis-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .kpi:nth-child(4) {
     border-right: none;
   }
 
-  .kpis:not(.kpis-4) .kpi:nth-child(-n + 4) {
+  .kpis:not(.kpis-4, .kpis-3) .kpi:nth-child(-n + 4) {
     border-bottom: 1px solid var(--line);
   }
 

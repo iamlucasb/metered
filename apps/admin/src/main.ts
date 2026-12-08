@@ -103,6 +103,7 @@ const reminders = createReminders({
   mailer,
   log,
   signature: () => operatorSettings.operatorName(),
+  invoiceRemindersOn: () => operatorSettings.invoiceRemindersOn(),
 });
 const ledger = createLedger({
   db,

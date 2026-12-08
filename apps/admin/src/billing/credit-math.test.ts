@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clientRateOf,
+  creditsOfAmount,
   debitOf,
   eurosOfCredits,
   eurosOfUsd,
@@ -119,5 +120,21 @@ describe("clientRateOf", () => {
         creditPriceMicroEur: 1_000_000_000_000,
       }),
     ).toBe(1);
+  });
+});
+
+describe("creditsOfAmount", () => {
+  it("grants an invoice's amount before tax ÷ the credit price, in hundredths", () => {
+    // 50,00 € HT at 0,50 € a credit: 100 credits.
+    expect(creditsOfAmount(5_000, 500_000)).toBe(10_000);
+  });
+
+  it("rounds to the nearest hundredth of a credit, half up", () => {
+    // 10,00 € at 0,30 € a credit: 33,333… credits.
+    expect(creditsOfAmount(1_000, 300_000)).toBe(3_333);
+    // 1,00 € at 0,80 € a credit: 1,25 credits exactly.
+    expect(creditsOfAmount(100, 800_000)).toBe(125);
+    // 0,01 € at 0,08 € a credit: 0,125 credit, half up to 0,13.
+    expect(creditsOfAmount(1, 80_000)).toBe(13);
   });
 });

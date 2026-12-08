@@ -20,6 +20,7 @@ import {
   OWN_TIER_FIELDS,
   type OwnPriceForm,
   OwnPriceView,
+  PricesAdvancedView,
   PricesView,
 } from "./price-views";
 
@@ -28,6 +29,9 @@ export type PriceRouteTools = Pick<
   BillingRouteTools,
   "render" | "pageSession" | "recentCheckRedirect" | "now"
 >;
+
+/** « Avancé »: drafts, own prices and the check's details. */
+const ADVANCED = "/prices/advanced";
 
 /** The messages a redirect names in its query, `?ok=` or `?error=`. */
 const NOTICES: Record<string, Notice> = {
@@ -117,7 +121,10 @@ function typedPrices(form: OwnPriceForm): [string, string][] {
   return [...base, ...tier];
 }
 
-/** The price list screen: the active version, drafts, own prices, checks. */
+/**
+ * The price list screen: the active version and its update from models.dev;
+ * under « Avancé », drafts, own prices and checks.
+ */
 export function addPriceRoutes(
   app: Hono<AdminEnv>,
   dependencies: {
@@ -129,16 +136,36 @@ export function addPriceRoutes(
   const { prices, gateway } = dependencies;
   const today = () => dayIn(tools.now());
 
-  app.get("/prices", async (c) => {
-    const priceList = await gateway.priceList();
-    const open = prices
+  /** The open drafts against the active list. */
+  function openDrafts(activeVersion: string) {
+    return prices
       .drafts()
       .filter(
         (draft) =>
-          draft.status === "draft" && draft.baseVersion === priceList.version,
+          draft.status === "draft" && draft.baseVersion === activeVersion,
       );
+  }
+
+  app.get("/prices", async (c) => {
+    const priceList = await gateway.priceList();
+    return tools.render(
+      c,
+      <PricesView
+        session={tools.pageSession(c)}
+        priceList={priceList}
+        ownPrices={prices.ownPrices()}
+        openDrafts={openDrafts(priceList.version)}
+        notice={noticeOf(c)}
+      />,
+    );
+  });
+
+  app.get("/prices/advanced", async (c) => {
+    const priceList = await gateway.priceList();
     const lacking = new Set(
-      open.filter((draft) => prices.lacksOwnPrices(draft)).map((d) => d.id),
+      openDrafts(priceList.version)
+        .filter((draft) => prices.lacksOwnPrices(draft))
+        .map((d) => d.id),
     );
     let notice = noticeOf(c);
     if (c.req.query("ok") === "own-price" && lacking.size > 0) {
@@ -149,7 +176,7 @@ export function addPriceRoutes(
     }
     return tools.render(
       c,
-      <PricesView
+      <PricesAdvancedView
         session={tools.pageSession(c)}
         priceList={priceList}
         ownPrices={prices.ownPrices()}
@@ -162,11 +189,18 @@ export function addPriceRoutes(
   });
 
   app.post("/prices/import", async (c) => {
-    const { commit: commitField, added: addedField } = await c.req.parseBody();
+    const {
+      commit: commitField,
+      added: addedField,
+      from,
+    } = await c.req.parseBody();
+    // « Mettre à jour depuis models.dev » posts from the price list; the
+    // import with a commit and added models, from « Avancé ».
+    const back = from === "advanced" ? ADVANCED : "/prices";
     const commitText =
       typeof commitField === "string" ? commitField.trim() : "";
     if (commitText !== "" && !commitSchema.safeParse(commitText).success) {
-      return c.redirect("/prices?error=commit", 303);
+      return c.redirect(`${back}?error=commit`, 303);
     }
     const lines = (typeof addedField === "string" ? addedField : "")
       .split(/\r?\n/)
@@ -175,7 +209,7 @@ export function addPriceRoutes(
     const added: AddedModel[] = [];
     for (const line of lines.slice(0, 50)) {
       const model = parseAddedModel(line);
-      if (model === null) return c.redirect("/prices?error=added", 303);
+      if (model === null) return c.redirect(`${back}?error=added`, 303);
       added.push(model);
     }
     try {
@@ -185,7 +219,7 @@ export function addPriceRoutes(
       return c.redirect(`/prices/drafts/${draft.id}`, 303);
     } catch (error) {
       if (error instanceof CatalogUnavailableError) {
-        return c.redirect("/prices?error=catalog", 303);
+        return c.redirect(`${back}?error=catalog`, 303);
       }
       throw error;
     }
@@ -230,7 +264,7 @@ export function addPriceRoutes(
 
   app.post("/prices/drafts/:id/discard", (c) => {
     prices.discard(Number(c.req.param("id")));
-    return c.redirect("/prices?ok=discarded", 303);
+    return c.redirect(`${ADVANCED}?ok=discarded`, 303);
   });
 
   app.get("/prices/own", (c) => {
@@ -294,13 +328,13 @@ export function addPriceRoutes(
       );
     }
     for (const price of valid) prices.setOwnPrice(price);
-    return c.redirect("/prices?ok=own-price", 303);
+    return c.redirect(`${ADVANCED}?ok=own-price`, 303);
   });
 
   app.post("/prices/drafts/:id/reimport", async (c) => {
     const draft = prices.draft(Number(c.req.param("id")));
     if (draft === null || draft.status !== "draft") {
-      return c.redirect("/prices?error=not-open", 303);
+      return c.redirect(`${ADVANCED}?error=not-open`, 303);
     }
     const active = await gateway.priceList();
     // The models the draft added to the active list, with their region.
@@ -322,7 +356,7 @@ export function addPriceRoutes(
       return c.redirect(`/prices/drafts/${fresh.id}`, 303);
     } catch (error) {
       if (error instanceof CatalogUnavailableError) {
-        return c.redirect("/prices?error=catalog", 303);
+        return c.redirect(`${ADVANCED}?error=catalog`, 303);
       }
       throw error;
     }
@@ -330,11 +364,11 @@ export function addPriceRoutes(
 
   app.post("/prices/own/:id/remove", (c) => {
     prices.removeOwnPrice(Number(c.req.param("id")));
-    return c.redirect("/prices?ok=own-price-removed", 303);
+    return c.redirect(`${ADVANCED}?ok=own-price-removed`, 303);
   });
 
   app.post("/prices/check", async (c) => {
     await prices.checkDrift();
-    return c.redirect("/prices?ok=checked", 303);
+    return c.redirect(`${ADVANCED}?ok=checked`, 303);
   });
 }

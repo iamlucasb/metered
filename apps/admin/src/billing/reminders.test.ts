@@ -29,6 +29,8 @@ let ledger: Ledger;
 let reminders: Reminders;
 let logs: ReminderLogLine[];
 let now: number;
+/** The operator's switch of invoice reminders. */
+let invoiceRemindersOn: boolean;
 
 function setUp(mailer: "smtp" | "none" = "smtp") {
   reminders = createReminders({
@@ -49,6 +51,7 @@ function setUp(mailer: "smtp" | "none" = "smtp") {
           }),
     log: (line) => logs.push(line),
     signature: () => "Exemple Conseil",
+    invoiceRemindersOn: () => invoiceRemindersOn,
     now: () => now,
   });
   ledger = createLedger({
@@ -64,6 +67,7 @@ beforeEach(() => {
   smtp = startFakeSmtp();
   logs = [];
   now = ISSUED;
+  invoiceRemindersOn = true;
   auditLog = createAuditLog(db, () => now);
   clients = createClients({ db, auditLog, now: () => now });
   clients.create({
@@ -115,7 +119,8 @@ describe("invoice reminders", () => {
     expect(text.trimEnd()).toMatch(/Cordialement,\r?\nExemple Conseil$/);
     expect(text).toContain("INV-2030-0001");
     expect(text).toContain("10/01/2030");
-    expect(text).toContain("12,00\u00a0€");
+    // Amounts are before tax, as recorded.
+    expect(text).toContain("d'un montant de 12,00\u00a0€\u00a0HT");
     expect(auditLog.entries()[0]).toMatchObject({
       actor: "system",
       action: "reminder.sent",
@@ -173,8 +178,39 @@ describe("invoice reminders", () => {
     cancel(200);
     await at(30);
     const text = textOf(smtp.received[0]?.data ?? "");
-    expect(text).toContain("12,00\u00a0€");
-    expect(text).toContain("reste à régler 10,00\u00a0€");
+    expect(text).toContain("12,00\u00a0€\u00a0HT");
+    expect(text).toContain("reste à régler 10,00\u00a0€\u00a0HT");
+  });
+
+  it("sends none while the operator turned them off, withdraws those queued, and sends the latest due once on again", async () => {
+    setUp("none");
+    await at(30);
+    invoiceRemindersOn = false;
+    setUp();
+    expect(await at(31)).toEqual({ sent: 0, failed: 0 });
+    expect(await at(46)).toEqual({ sent: 0, failed: 0 });
+    expect(smtp.received).toEqual([]);
+    expect(reminders.list(1)).toMatchObject([
+      { kind: "invoice_30", sentAt: null, withdrawn: true },
+    ]);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "system",
+      action: "reminder.withdrawn",
+      details: { clientId: 1, kind: "invoice_30", invoiceId: 1 },
+    });
+    invoiceRemindersOn = true;
+    expect(await at(50)).toEqual({ sent: 1, failed: 0 });
+    expect(reminders.list(1).map((r) => r.kind)).toEqual([
+      "invoice_45",
+      "invoice_30",
+    ]);
+  });
+
+  it("keeps the balance alerts while invoice reminders are off", async () => {
+    invoiceRemindersOn = false;
+    reminders.checkBalances(held(2_000));
+    expect(reminders.checkBalances(held(500))).toBe(1);
+    expect(await reminders.deliver()).toEqual({ sent: 1, failed: 0 });
   });
 });
 

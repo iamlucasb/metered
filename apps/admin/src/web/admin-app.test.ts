@@ -714,7 +714,7 @@ describe("admin: signing in", () => {
 });
 
 describe("admin: overview and usage", () => {
-  it("shows this month's calls, cost per provider, calls without price, with unknown usage and failed calls", async () => {
+  it("shows this month's cost per provider, with calls without price, of unknown usage and failed", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain("Vue d&#39;ensemble");
@@ -722,18 +722,68 @@ describe("admin: overview and usage", () => {
     expect(page).toContain("OpenAI");
     expect(page).toContain("12,3457");
     expect(page).toContain("Gemini (Vertex AI)");
-    expect(page).toMatch(/Sans prix<\/p><p class="kpi-value num warn">3</);
-    expect(page).toMatch(/Usage inconnu<\/p><p class="kpi-value num warn">2</);
-    expect(page).toMatch(/En échec<\/p><p class="kpi-value num warn">3</);
   });
 
-  it("charts six months of credits billed, provider cost and margin, with their table", async () => {
+  it("puts « À traiter » first, then three figures: provider cost, debited, margin", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page.indexOf("<h2>À traiter</h2>")).toBeGreaterThan(0);
+    expect(page.indexOf("<h2>À traiter</h2>")).toBeLessThan(
+      page.indexOf('class="kpis'),
+    );
+    const labels = [...page.matchAll(/<p class="kpi-label">([^<]*)<\/p>/g)].map(
+      (match) => match[1],
+    );
+    expect(labels).toEqual(["Coût fournisseurs", "Débité (€)", "Marge"]);
+    expect(page).not.toContain("Facturé");
+  });
+
+  it("lists failed calls, calls without price and of unknown usage in « À traiter », only when there are some", async () => {
+    const browser = await signedInBrowser();
+    const page = await browser.page("/?month=2030-01");
+    expect(page).toContain("3 appels en échec");
+    expect(page).toContain("3 appels sans prix");
+    expect(page).toContain("2 appels à usage inconnu");
+    gateway.monthUsageRows = gateway.monthUsageRows.map((row) => ({
+      ...row,
+      failedCalls: 0,
+      callsWithoutPrice: 0,
+      callsWithUnknownUsage: 0,
+    }));
+    const quiet = await browser.page("/?month=2030-01");
+    expect(quiet).not.toContain("en échec</a>");
+    expect(quiet).not.toContain("sans prix</a>");
+    expect(quiet).not.toContain("usage inconnu</a>");
+  });
+
+  it("lets the operator mark failed calls as seen, until more fail", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/?month=2030-01");
+    await browser.form("/attention/acknowledge", {
+      topic: "failed:2030-01",
+      calls: "3",
+    });
+    expect(await browser.page("/?month=2030-01")).not.toContain(
+      "3 appels en échec",
+    );
+    const [first, ...others] = gateway.monthUsageRows;
+    if (first === undefined) throw new Error("no usage row");
+    gateway.monthUsageRows = [
+      { ...first, calls: first.calls + 1, failedCalls: first.failedCalls + 1 },
+      ...others,
+    ];
+    expect(await browser.page("/?month=2030-01")).toContain(
+      "4 appels en échec",
+    );
+  });
+
+  it("charts six months of credits debited, provider cost and margin, with their table", async () => {
     clients.setExchangeRate(800_000);
     const browser = await signedInBrowser();
     const page = await browser.page("/?month=2030-01");
     expect(page).toContain('role="img" aria-labelledby="margin-trend-title');
     expect(page).toContain(
-      '<title id="margin-trend-title">Facturé, coût fournisseurs et marge, par mois</title>',
+      '<title id="margin-trend-title">Débité, coût fournisseurs et marge, par mois</title>',
     );
     for (const month of ["août 2029", "décembre 2029", "janvier 2030"]) {
       expect(page).toContain(`<td>${month}</td>`);
@@ -881,21 +931,20 @@ describe("admin: overview and usage", () => {
     expect(page).toContain(FAKE_COPY_REF);
   });
 
-  it("charts the month's cost and calls to watch per day, every day of the month", async () => {
+  it("charts the month's cost per day, every day of the month, and counts the calls to watch", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/usage?month=2030-01");
     expect(page).toContain(
       'aria-labelledby="cost-per-day-title cost-per-day-desc"',
     );
-    expect(page).toContain(
-      'aria-labelledby="calls-to-watch-title calls-to-watch-desc"',
-    );
-    // The day of 2030-01-03 in the table: 8.595678 USD, 1 failed call, 2 of unknown usage.
+    // The day of 2030-01-03 in the table: 8.595678 USD.
     expect(page).toContain('<td>03/01/2030</td><td class="num">8,5957</td>');
-    expect(page).toContain(
-      '<td>03/01/2030</td><td class="num">1</td><td class="num">0</td><td class="num">2</td>',
-    );
     expect(page).toContain("<td>31/01/2030</td>");
+    // Counters, not a chart: failed, without price, of unknown usage.
+    expect(page).not.toContain("calls-to-watch");
+    expect(page).toMatch(/En échec<\/p><p class="kpi-value num warn">3</);
+    expect(page).toMatch(/Sans prix<\/p><p class="kpi-value num warn">3</);
+    expect(page).toMatch(/Usage inconnu<\/p><p class="kpi-value num warn">2</);
   });
 
   it("finds a copy by part of its ref", async () => {
@@ -1254,7 +1303,7 @@ describe("admin: price list from models.dev", () => {
     gateway.priceLists.push(LIST_OF_RECORDED_MODELS);
   });
 
-  it("shows the version active on the gateway, its prices to confirm highlighted, and how to change it", async () => {
+  it("shows the version active on the gateway, its prices to confirm highlighted, and how to update it", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/prices");
     expect(page).toContain("operator-7");
@@ -1263,7 +1312,38 @@ describe("admin: price list from models.dev", () => {
       /<tr class="to-confirm">\s*<td[^>]*>[\s\S]*?mistral-ocr-4-1/,
     );
     expect(page).toContain("Fixer ce prix moi-même");
-    expect(page).toContain("Importer un brouillon");
+    expect(page).toMatch(
+      /<form method="post" action="\/prices\/import"[^>]*>[\s\S]*?Mettre à jour depuis models\.dev<\/button>/,
+    );
+    expect(page).toContain('<a href="/prices/advanced">Avancé</a>');
+  });
+
+  it("keeps drafts, own prices and the check under « Avancé », the list in force alone on the price list", async () => {
+    const browser = await signedInBrowser();
+    const content = (page: string) =>
+      page.split('<main class="content">')[1] ?? "";
+    const simple = content(await browser.page("/prices"));
+    for (const title of ["Brouillons", "Vos prix", "Contrôle models.dev"]) {
+      expect(simple, title).not.toContain(`<h2>${title}</h2>`);
+    }
+    expect(simple).toContain("<h2>Grille en service</h2>");
+    const advanced = content(await browser.page("/prices/advanced"));
+    for (const title of ["Brouillons", "Vos prix", "Contrôle models.dev"]) {
+      expect(advanced, title).toContain(`<h2>${title}</h2>`);
+    }
+    expect(advanced).toContain("Importer un brouillon");
+    expect(advanced).not.toContain("<h2>Grille en service</h2>");
+  });
+
+  it("updates from models.dev's latest commit in one click: a draft to approve", async () => {
+    const browser = await signedInBrowser();
+    await browser.page("/prices");
+    const response = await browser.form("/prices/import");
+    expect(response.headers.get("location")).toBe("/prices/drafts/1");
+    expect(prices.draft(1)?.commit).toBe(RECORDED_COMMIT);
+    expect(await browser.page("/prices")).toContain(
+      '<a href="/prices/drafts/1">brouillon n° 1</a> à approuver',
+    );
   });
 
   it("imports a draft from the latest commit, and shows its differences field by field", async () => {
@@ -1292,8 +1372,11 @@ describe("admin: price list from models.dev", () => {
     const response = await browser.form("/prices/import", {
       commit: "fabb3f5",
       added: "",
+      from: "advanced",
     });
-    expect(response.headers.get("location")).toBe("/prices?error=commit");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?error=commit",
+    );
     expect(prices.drafts()).toEqual([]);
   });
 
@@ -1371,11 +1454,13 @@ describe("admin: price list from models.dev", () => {
     );
     expect(form).toContain('value="mistral-ocr-4-1"');
     const response = await browser.form("/prices/own", OWN_PRICE);
-    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=own-price",
+    );
     expect(prices.ownPrices()).toMatchObject([
       { model: "mistral-ocr-4-1", field: "page", microUsd: 5_000 },
     ]);
-    const page = await browser.page("/prices");
+    const page = await browser.page("/prices/advanced");
     expect(page).toContain("Read on the official page.");
     await browser.form("/prices/import", {
       commit: RECORDED_COMMIT,
@@ -1412,7 +1497,9 @@ describe("admin: price list from models.dev", () => {
       "price.cachedInput": "",
       "price.output": "10",
     });
-    expect(response.headers.get("location")).toBe("/prices?ok=own-price");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=own-price",
+    );
     expect(
       prices.ownPrices().map(({ field, microUsd }) => [field, microUsd]),
     ).toEqual([
@@ -1430,7 +1517,7 @@ describe("admin: price list from models.dev", () => {
     });
     await browser.page("/prices/own");
     await browser.form("/prices/own", OWN_PRICE);
-    const notice = await browser.page("/prices?ok=own-price");
+    const notice = await browser.page("/prices/advanced?ok=own-price");
     expect(notice).toContain("Absent du brouillon n° 1 : réimportez-le.");
     expect(notice).toContain('action="/prices/drafts/1/reimport"');
     expect(await browser.page("/prices/drafts/1")).toContain(
@@ -1479,12 +1566,18 @@ describe("admin: price list from models.dev", () => {
     const browser = await signedInBrowser();
     await browser.page("/prices");
     const response = await browser.form("/prices/check");
-    expect(response.headers.get("location")).toBe("/prices?ok=checked");
-    const page = await browser.page("/prices");
+    expect(response.headers.get("location")).toBe(
+      "/prices/advanced?ok=checked",
+    );
+    const page = await browser.page("/prices/advanced");
     expect(page).toContain("Contrôle models.dev");
     expect(page).toContain("gemini-3.8-flash");
+    // The daily check surfaces in « À traiter » alone.
+    expect(await browser.page("/prices")).not.toContain("Écarts le");
     const overview = await browser.page("/");
-    expect(overview).toMatch(/\d+ prix diffèrent de models\.dev/);
+    expect(overview).toMatch(
+      /<a href="\/prices\/advanced#check">\d+ prix diffèrent de models\.dev/,
+    );
   });
 
   it("lists a check it could not make among what to look at, and changes nothing", async () => {
@@ -1740,6 +1833,106 @@ describe("admin: clients", () => {
     expect(page).toContain("Facture enregistrée, crédits accordés.");
     await browser.form(`${base}/invoices/1/paid`, { paidOn: "2030-01-12" });
     expect(ledger.invoices(1)[0]?.paidOn).toBe("2030-01-12");
+  });
+
+  it("records an invoice from its amount before tax: its credits at the client's credit price, editable", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 500_000,
+    });
+    const page = await browser.page(`${base}/billing`);
+    const dialog = page.slice(
+      page.indexOf('id="new-invoice"'),
+      page.indexOf("</form>", page.indexOf('id="new-invoice"')),
+    );
+    expect(dialog).toContain("Montant HT (€)");
+    expect(dialog).toContain("data-credits-from-amount");
+    expect(dialog).toMatch(/name="creditPrice"[^>]*value="0,50"/);
+    expect(dialog).toContain(
+      "Relances au client à 30, 45 et 60 jours sans paiement.",
+    );
+    // Credits left empty: the amount ÷ the credit price.
+    const recorded = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "0,50",
+      credits: "",
+    });
+    expect(recorded.headers.get("location")).toBe(
+      `${base}/billing?ok=invoice-recorded`,
+    );
+    expect(ledger.invoices(1)[0]).toMatchObject({
+      amountCents: 5_000,
+      creditsHundredths: 10_000,
+    });
+    // Credits typed win.
+    await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0002",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "0,50",
+      credits: "95",
+    });
+    expect(ledger.invoices(1).map((i) => i.creditsHundredths)).toContain(9_500);
+    // Neither credits nor a credit price: refused.
+    const refused = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0003",
+      issuedOn: "2030-01-10",
+      amount: "50,00",
+      creditPrice: "",
+      credits: "",
+    });
+    expect(refused.headers.get("location")).toBe(
+      `${base}/billing?error=invalid-invoice`,
+    );
+  });
+
+  it("lets the operator turn invoice reminders off, said before the first one goes, balance alerts kept", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const settings = await browser.page("/settings");
+    expect(settings).toContain("Relances des factures impayées");
+    expect(settings).toContain('action="/settings/invoice-reminders"');
+    now += 16 * MINUTE;
+    await browser.page("/settings");
+    expect(
+      (
+        await browser.form("/settings/invoice-reminders", {
+          invoiceReminders: "off",
+        })
+      ).headers.get("location"),
+    ).toBe("/reauth?next=%2Fsettings");
+    expect(operatorSettings.invoiceRemindersOn()).toBe(true);
+    now -= 16 * MINUTE;
+    await browser.page("/settings");
+    const off = await browser.form("/settings/invoice-reminders", {
+      invoiceReminders: "off",
+    });
+    expect(off.headers.get("location")).toBe(
+      "/settings?ok=invoice-reminders-set",
+    );
+    expect(operatorSettings.invoiceRemindersOn()).toBe(false);
+    expect(auditLog.entries({ limit: 1 })[0]).toMatchObject({
+      actor: "operator",
+      action: "settings.invoice_reminders_set",
+      details: { invoiceReminders: false },
+    });
+    expect(await browser.page("/audit")).toContain(
+      "relances des factures : <strong>désactivées</strong>",
+    );
+    const billing = await browser.page(`${base}/billing`);
+    expect(billing).toContain("Relances désactivées");
+    expect(billing).toContain('<a href="/settings">Réglages</a>');
+    expect(await browser.page("/settings")).toContain(
+      "Les alertes de solde partent toujours.",
+    );
+    await browser.form("/settings/invoice-reminders", {
+      invoiceReminders: "on",
+    });
+    expect(operatorSettings.invoiceRemindersOn()).toBe(true);
   });
 
   it("cancels an invoice by a credit note: no longer due nor listed to collect, its credits taken back", async () => {
@@ -2041,6 +2234,9 @@ describe("admin: clients", () => {
     // 5 credits in 30 days; 95 credits last 570 days from 2030-01-15.
     expect(page).toContain("Seuil de blocage vers le 08/08/2031");
     expect(page).toContain("<td>15/01/2030</td>");
+    expect(page).toMatch(
+      /<dt>Consommé en janvier<\/dt><dd class="num">5,00 cr\.<\/dd>/,
+    );
   });
 
   it("shows each copy's calls debited over syncs on one line, and each sync's internal calls as « Appels hors copie »", async () => {
@@ -2081,6 +2277,32 @@ describe("admin: clients", () => {
     expect(statement).toContain("3,00");
     const ledgerPage = await browser.page(`${base}/ledger`);
     expect(ledgerPage).toContain("Appels hors copie");
+  });
+
+  it("reaches the monthly statement from a « Relevés » tab, and the history of credits from it and from « Facturation »", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const overview = await browser.page(base);
+    expect(overview).toContain(`<a href="${base}/statement">Relevés</a>`);
+    const statement = await browser.page(`${base}/statement`);
+    expect(statement).toContain(
+      `<a href="${base}/statement" aria-current="page">Relevés</a>`,
+    );
+    expect(statement).toContain(
+      `<a href="${base}/ledger">Historique des crédits</a>`,
+    );
+    const billing = await browser.page(`${base}/billing`);
+    expect(billing).toContain(
+      `<a href="${base}/ledger">Historique des crédits</a>`,
+    );
+    const history = await browser.page(`${base}/ledger`);
+    expect(history).toContain("<h1>Historique des crédits</h1>");
+    expect(history).toContain(
+      `<a href="${base}/statement" aria-current="page">Relevés</a>`,
+    );
+    for (const page of [overview, statement, billing, history]) {
+      expect(page).not.toContain("Registre");
+    }
   });
 
   it("shows the ledger and gives a copy's debit back from it", async () => {
@@ -2465,36 +2687,45 @@ describe("admin: a client's apps, keys and readiness", () => {
     return "/clients/1";
   }
 
-  it("sets a new client up from its page alone, its app's name typed once", async () => {
+  it("sets a new client up from its page alone, its apps added, keyed and signed in one step", async () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
     clients.setExchangeRate(800_000);
     // Priced from « Paramètres ».
     await browser.page(`${base}/settings`);
     await browser.form(`${base}/settings`, settingsForm);
-    // « Ajouter une app »: created and attached in one step.
+    // « Ajouter une app »: a base name, prod and preprod ticked, the prod
+    // signing key pasted now, the preprod's left for later.
     const apps = await browser.page(`${base}/apps`);
     expect(apps).toContain('popovertarget="new-app"');
+    const dialog = apps.slice(apps.indexOf('id="new-app"'));
+    expect(dialog).toContain('name="environments" value="prod"');
+    expect(dialog).toContain('name="environments" value="preprod"');
+    expect(dialog).toContain('name="signingKey.prod"');
+    const publicKey = generateRequestSigningKeys().publicKey;
     const added = await browser.form(`${base}/apps`, {
-      app: "sample-app-prod",
+      name: "sample-app",
+      environments: ["prod", "preprod"],
+      "signingKey.prod": publicKey,
+      "signingKey.preprod": "",
     });
-    expect(added.headers.get("location")).toBe(`${base}/apps?ok=app-attached`);
-    expect(clients.get(1)?.apps).toEqual(["sample-app-prod"]);
-    // « Générer une clé d'app »: the app comes from the path, the key is shown once.
-    const page = await browser.page(`${base}/apps`);
-    expect(page).toContain(`action="${base}/apps/sample-app-prod/app-keys"`);
-    expect(page).toContain(
-      `action="${base}/apps/sample-app-prod/signing-keys"`,
-    );
-    const created = await browser.form(`${base}/apps/sample-app-prod/app-keys`);
-    // Post, redirect, get: the key never in the URL.
-    expect(created.status).toBe(303);
-    expect(created.headers.get("location")).toBe(
-      `${base}/apps?ok=app-key-created`,
-    );
-    const key = gateway.keys.at(-1);
-    expect(key).toMatchObject({ id: 2, app: "sample-app-prod" });
-    const once = await browser.request(`${base}/apps?ok=app-key-created`);
+    // Post, redirect, get: the keys never in the URL.
+    expect(added.status).toBe(303);
+    expect(added.headers.get("location")).toBe(`${base}/apps?ok=apps-added`);
+    expect(clients.get(1)?.apps).toEqual([
+      "sample-app-preprod",
+      "sample-app-prod",
+    ]);
+    // An app key for the app that had none; the preprod's existing key kept.
+    expect(gateway.keys.map((key) => [key.id, key.app])).toEqual([
+      [1, "sample-app-preprod"],
+      [2, "sample-app-prod"],
+    ]);
+    expect(gateway.keys[1]?.limits).toEqual(DEFAULT_APP_KEY_LIMITS);
+    expect(gateway.signingKeys).toMatchObject([
+      { id: 1, app: "sample-app-prod", publicKey, revokedAt: null },
+    ]);
+    const once = await browser.request(`${base}/apps?ok=apps-added`);
     expect(once.headers.get("cache-control")).toBe("no-store");
     const shown = await once.text();
     expect(shown).toContain(`mtr_${"k".repeat(42)}2`);
@@ -2502,22 +2733,37 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(shown).toContain(
       `<a href="${base}/apps" aria-current="page">Apps</a>`,
     );
+    // « Limites » and the other key actions stay at hand.
+    expect(shown).toContain(`href="${base}/app-keys/2/limits"`);
+    expect(shown).toContain(`action="${base}/apps/sample-app-prod/app-keys"`);
+    expect(shown).toContain(
+      `action="${base}/apps/sample-app-preprod/signing-keys"`,
+    );
     // Reloaded: neither shown again nor created again.
-    const reloaded = await browser.page(`${base}/apps?ok=app-key-created`);
+    const reloaded = await browser.page(`${base}/apps?ok=apps-added`);
     expect(reloaded).not.toContain(`mtr_${"k".repeat(42)}2`);
     expect(gateway.keys).toHaveLength(2);
-    // « Ajouter une clé de signature »: the public key only.
-    const publicKey = generateRequestSigningKeys().publicKey;
+    // A new key of an app from its panel is shown once too.
+    const created = await browser.form(
+      `${base}/apps/sample-app-preprod/app-keys`,
+    );
+    expect(created.headers.get("location")).toBe(
+      `${base}/apps?ok=app-key-created`,
+    );
+    expect(await browser.page(`${base}/apps?ok=app-key-created`)).toContain(
+      `mtr_${"k".repeat(42)}3`,
+    );
+    // The preprod's signing key, later; the dialog says where it comes from.
+    expect(shown).toContain(
+      "L&#39;app crée sa paire de clés, garde la clé privée et vous envoie la clé publique.",
+    );
     const signed = await browser.form(
-      `${base}/apps/sample-app-prod/signing-keys`,
-      { publicKey },
+      `${base}/apps/sample-app-preprod/signing-keys`,
+      { publicKey: generateRequestSigningKeys().publicKey },
     );
     expect(signed.headers.get("location")).toBe(
       `${base}/apps?ok=signing-key-added`,
     );
-    expect(gateway.signingKeys).toMatchObject([
-      { id: 1, app: "sample-app-prod", publicKey, revokedAt: null },
-    ]);
     // Credited from « Facturation ».
     await browser.page(`${base}/billing`);
     await browser.form(`${base}/invoices`, {
@@ -2650,19 +2896,47 @@ describe("admin: a client's apps, keys and readiness", () => {
     });
     clients.attachApp(2, "sample-app-prod");
     await browser.page(`${base}/apps`);
+    const add = (fields: Record<string, string | readonly string[]>) =>
+      browser
+        .form(`${base}/apps`, { environments: ["prod", "preprod"], ...fields })
+        .then((response) => response.headers.get("location"));
+    // Nothing attached nor keyed when one of the apps is another client's.
+    expect(await add({ name: "sample-app" })).toBe(
+      `${base}/apps?error=app-taken`,
+    );
+    expect(clients.get(1)?.apps).toEqual([]);
+    expect(gateway.keys).toHaveLength(1);
+    expect(await add({ name: "Some App!" })).toBe(
+      `${base}/apps?error=invalid-app`,
+    );
+    expect(await add({ name: "sample-app", environments: [] })).toBe(
+      `${base}/apps?error=invalid-app`,
+    );
+    // A signing key for an environment not ticked.
     expect(
-      (
-        await browser.form(`${base}/apps`, { app: "sample-app-prod" })
-      ).headers.get("location"),
-    ).toBe(`${base}/apps?error=app-taken`);
+      await add({
+        name: "other-app",
+        environments: ["prod"],
+        "signingKey.preprod": generateRequestSigningKeys().publicKey,
+      }),
+    ).toBe(`${base}/apps?error=signing-key-unticked`);
+    expect(clients.get(1)?.apps).toEqual([]);
+    // A signing key the gateway refuses: the apps and their keys are made,
+    // the key is shown once, the signing key is to add again.
     expect(
-      (await browser.form(`${base}/apps`, { app: "Some App!" })).headers.get(
-        "location",
-      ),
-    ).toBe(`${base}/apps?error=invalid-app`);
-    await browser.form(`${base}/apps`, { app: "sample-app-preprod" });
+      await add({
+        name: "other-app",
+        environments: ["prod"],
+        "signingKey.prod": "not-a-key",
+      }),
+    ).toBe(`${base}/apps?error=invalid-signing-key`);
+    expect(clients.get(1)?.apps).toEqual(["other-app-prod"]);
+    expect(gateway.signingKeys).toEqual([]);
+    expect(
+      await browser.page(`${base}/apps?error=invalid-signing-key`),
+    ).toContain(`mtr_${"k".repeat(42)}2`);
     const refused = await browser.form(
-      `${base}/apps/sample-app-preprod/signing-keys`,
+      `${base}/apps/other-app-prod/signing-keys`,
       { publicKey: "not-a-key" },
     );
     expect(refused.headers.get("location")).toBe(
@@ -2675,7 +2949,8 @@ describe("admin: a client's apps, keys and readiness", () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
     const page = await browser.page(`${base}/apps`);
-    expect(page).toContain('<option value="sample-app-preprod">');
+    // By their base name: the environment is ticked.
+    expect(page).toContain('<option value="sample-app">');
   });
 
   it("sets a key's limits within the client's page, and sends back to its apps", async () => {

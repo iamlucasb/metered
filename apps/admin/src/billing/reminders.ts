@@ -57,8 +57,8 @@ export type ReminderLogLine = {
 /**
  * The mails the admin sends clients (ADR 0021), each copied to the
  * operator: a reminder of an invoice still unpaid 30, 45 and 60 days after
- * its date, and an alert when a balance crosses the client's thresholds
- * (ADR 0033). Reminders are queued in the admin's file and sent afterwards,
+ * its date, unless the operator turned them off (ADR 0041), and an alert
+ * when a balance crosses the client's thresholds (ADR 0033). Reminders are queued in the admin's file and sent afterwards,
  * so a mail server that is down delays them and loses none. Mails hold the
  * client's name, the invoice's number, date and amount, balances and
  * thresholds: never a copy ref, an app or anything of a copy.
@@ -71,7 +71,7 @@ export type Reminders = {
    * recorded without one. Returns how many were queued.
    */
   checkBalances(held: readonly HeldBalance[]): number;
-  /** Queues the invoice reminders due now; returns how many. */
+  /** Queues the invoice reminders due now, none while turned off; returns how many. */
   schedule(): number;
   /** Sends the queued reminders; one refused stays queued for next time. */
   deliver(): Promise<{ readonly sent: number; readonly failed: number }>;
@@ -264,9 +264,10 @@ function mailOf(
   const issued = row.issued_on ?? "";
   const days = Math.floor((nowMs - Date.parse(`${issued}T00:00:00Z`)) / DAY_MS);
   const amount = row.amount_cents ?? 0;
+  // Invoice amounts are recorded before tax.
   const left =
     row.cancelled_cents > 0
-      ? ` (reste à régler ${formatCents(amount - row.cancelled_cents)} après avoir)`
+      ? ` (reste à régler ${formatCents(amount - row.cancelled_cents)}\u00a0HT après avoir)`
       : "";
   return {
     to,
@@ -274,7 +275,7 @@ function mailOf(
     text: [
       "Bonjour,",
       "",
-      `Sauf erreur de notre part, la facture n° ${row.invoice_number ?? ""} du ${formatDay(issued)}, d'un montant de ${formatCents(amount)}${left}, n'est pas encore réglée, ${days} jours après sa date.`,
+      `Sauf erreur de notre part, la facture n° ${row.invoice_number ?? ""} du ${formatDay(issued)}, d'un montant de ${formatCents(amount)}\u00a0HT${left}, n'est pas encore réglée, ${days} jours après sa date.`,
       "",
       "Si le paiement est en cours, merci de ne pas tenir compte de ce message.",
       "",
@@ -292,6 +293,12 @@ export function createReminders(dependencies: {
   readonly log: (line: ReminderLogLine) => void;
   /** The operator's name that signs the mails; none when it returns null. */
   readonly signature?: () => string | null;
+  /**
+   * The operator's switch of invoice reminders, on unless it returns false:
+   * off, none is queued and those queued are withdrawn; balance alerts go
+   * either way.
+   */
+  readonly invoiceRemindersOn?: () => boolean;
   readonly now?: () => number;
 }): Reminders {
   const { db, auditLog, mailer, log } = dependencies;
@@ -313,18 +320,23 @@ export function createReminders(dependencies: {
      LEFT JOIN invoices i ON i.id = r.invoice_id
      WHERE r.sent_at IS NULL AND r.withdrawn_at IS NULL ORDER BY r.id`,
   );
-  /** Queued reminders of invoices paid or cancelled since: never sent. */
+  const invoiceRemindersOn = dependencies.invoiceRemindersOn ?? (() => true);
+  /**
+   * Queued reminders of invoices paid or cancelled since, or every queued
+   * invoice reminder while they are turned off: never sent.
+   */
   const notDue = db.query<
     { id: number; client_id: number; kind: ReminderKind; invoice_id: number },
-    []
+    [number]
   >(
     `SELECT r.id, r.client_id, r.kind, r.invoice_id FROM reminders r
      JOIN invoices i ON i.id = r.invoice_id
      WHERE r.sent_at IS NULL AND r.withdrawn_at IS NULL
-       AND (i.paid_on IS NOT NULL OR i.amount_cents <= ${CANCELLED_CENTS})`,
+       AND (?1 = 0 OR i.paid_on IS NOT NULL
+         OR i.amount_cents <= ${CANCELLED_CENTS})`,
   );
   const withdraw = db.transaction(() => {
-    for (const row of notDue.all()) {
+    for (const row of notDue.all(invoiceRemindersOn() ? 1 : 0)) {
       db.query("UPDATE reminders SET withdrawn_at = ? WHERE id = ?").run(
         isoNow(),
         row.id,
@@ -340,6 +352,7 @@ export function createReminders(dependencies: {
 
   const schedule = db.transaction(() => {
     let count = 0;
+    if (!invoiceRemindersOn()) return count;
     const unpaid = db
       .query<{ id: number; client_id: number; issued_on: string }, []>(
         `SELECT i.id, i.client_id, i.issued_on FROM invoices i

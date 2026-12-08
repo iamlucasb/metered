@@ -14,6 +14,7 @@ import type {
   Clients,
 } from "../billing/clients";
 import {
+  creditsOfAmount,
   type DebitPricing,
   debitOf,
   eurosOfCredits,
@@ -207,6 +208,14 @@ const NOTICES: Record<string, Notice> = {
     text: "Taux positif, six décimales au plus.",
   },
   "mail-sent": { kind: "success", text: "Mail de test envoyé." },
+  "invoice-reminders-set": {
+    kind: "success",
+    text: "Relances des factures enregistrées.",
+  },
+  "invalid-invoice-reminders": {
+    kind: "error",
+    text: "Choisissez activées ou désactivées.",
+  },
   "operator-set": {
     kind: "success",
     text: "Nom enregistré.",
@@ -369,6 +378,40 @@ const documentFormSchema = z.object({
   amount: decimal(2).pipe(z.number().nonnegative()),
   credits: decimal(2).pipe(z.number().positive()),
 });
+
+/**
+ * An invoice: its amount before tax, and its credits, or the credit price
+ * they are computed at when left empty.
+ */
+const invoiceFormSchema = z
+  .object({
+    number: text(64).pipe(z.string().regex(DOCUMENT_NUMBER)),
+    issuedOn: text(10).pipe(z.string().regex(DAY)),
+    amount: decimal(2).pipe(z.number().nonnegative()),
+    credits: text(40),
+    creditPrice: text(40),
+  })
+  .transform((form, ctx) => {
+    const credits =
+      form.credits === ""
+        ? creditsAt(form.amount, parseDecimal(form.creditPrice, 6))
+        : parseDecimal(form.credits, 2);
+    if (credits === null || credits <= 0) {
+      ctx.addIssue({ code: "custom", message: "no credits" });
+      return z.NEVER;
+    }
+    return { ...form, credits };
+  });
+
+/** The credits of an amount at a credit price; null without a price. */
+function creditsAt(
+  amountCents: number,
+  creditPriceMicroEur: number | null,
+): number | null {
+  return creditPriceMicroEur === null || creditPriceMicroEur <= 0
+    ? null
+    : creditsOfAmount(amountCents, creditPriceMicroEur);
+}
 
 const noteSchema = text(500).pipe(z.string().min(1));
 
@@ -770,6 +813,8 @@ export function addBillingRoutes(
           .filter((movement) => movement.kind === "adjustment")
           .slice(0, 20)}
         reminders={reminders.list(client.id)}
+        invoiceReminders={operatorSettings.invoiceRemindersOn()}
+        creditPrice={clients.prices(client.id)[0]?.creditPriceMicroEur ?? null}
         adjustmentKey={randomBytes(16).toString("base64url")}
         today={dayIn(tools.now())}
         confirmation={confirmation}
@@ -785,7 +830,7 @@ export function addBillingRoutes(
   });
 
   clientChange("/clients/:id/invoices", "billing", (c, clientId, fields) => {
-    const parsed = documentFormSchema.safeParse(fields);
+    const parsed = invoiceFormSchema.safeParse(fields);
     if (!parsed.success) return "error=invalid-invoice";
     const tariff = clients.prices(clientId)[0]?.creditPriceMicroEur;
     const { confirmTariff } = fields;
@@ -1064,6 +1109,7 @@ export function addBillingRoutes(
         mailer={mailer?.description ?? null}
         operatorEmail={mailer?.operatorEmail ?? null}
         operatorName={operatorSettings.operatorName()}
+        invoiceReminders={operatorSettings.invoiceRemindersOn()}
         notice={noticeOf(c)}
       />,
     );
@@ -1124,6 +1170,19 @@ export function addBillingRoutes(
     }
     operatorSettings.setOperatorName(parsed.data.operatorName);
     return c.redirect("/settings?ok=operator-set", 303);
+  });
+
+  routes.post("/settings/invoice-reminders", async (c) => {
+    const redirect = tools.recentCheckRedirect(c, "/settings");
+    if (redirect !== null) return redirect;
+    const parsed = z
+      .object({ invoiceReminders: z.enum(["on", "off"]) })
+      .safeParse(await form(c));
+    if (!parsed.success) {
+      return c.redirect("/settings?error=invalid-invoice-reminders", 303);
+    }
+    operatorSettings.setInvoiceReminders(parsed.data.invoiceReminders === "on");
+    return c.redirect("/settings?ok=invoice-reminders-set", 303);
   });
 
   routes.post("/settings/test-mail", async (c) => {

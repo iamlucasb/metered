@@ -79,6 +79,34 @@ usage, calls without a price, calls interrupted, refusals in bulk (#31,
   30 seconds; without `SMTP_HOST`, none is queued. Upgrading: the admin's
   store gains three tables, once; no new setting. An admin of this
   version logs `gateway alerts not read` on an older gateway.
+- Simpler screens (#30). « Vue d'ensemble » opens on « À traiter », then
+  three figures: provider cost, « Débité (€) » (was « Facturé ») and
+  margin; failed calls, calls without price and of unknown usage show
+  inside « À traiter » only when there are some. « Consommation » counts
+  the calls to watch instead of charting them.
+- « Ajouter une app » does it all: a base name, prod and/or preprod
+  ticked; each app attached, an app key with the default limits for each
+  that has none, shown once in the tab, and its signing key pasted now or
+  later. The signing-key dialogs say where the key comes from.
+- The invoice dialog takes the amount before tax (« Montant HT ») and
+  fills the credits at the client's credit price, before tax too, editable;
+  left empty, the server computes them. Reminder mails say the amount is
+  « HT ». The dialog says whether unpaid invoices are reminded.
+- Invoice reminders can be turned off in « Réglages », journaled: none is
+  queued, those queued are withdrawn; balance alerts still go
+  ([ADR 0041](docs/adr/0041-invoice-reminders-the-operator-can-turn-off.md)).
+- A client's page gets a « Relevés » tab, the monthly statement;
+  « Registre » is now « Historique des crédits », linked from it and from
+  « Facturation ». « Consommé en janvier » on its overview.
+- « Grille de prix » shows the list in force, « Mettre à jour depuis
+  models.dev » and the drafts to approve; drafts, the import with a commit,
+  own prices and the check's details move to « Avancé »
+  (`/prices/advanced`).
+- The development seed gives each example app a signing key: the example
+  clients can be « actifs ».
+- Upgrading: invoice amounts are read as before tax, and reminder mails
+  say « HT » after them: check the unpaid invoices recorded before. Invoice
+  reminders stay on until turned off.
 
 ### Docs
 
@@ -94,6 +122,9 @@ usage, calls without a price, calls interrupted, refusals in bulk (#31,
   0020 and 0032.
 - The runbook's client settings: how to set a tariff so one credit is worth
   a reference copy.
+- ADR 0041 amends ADR 0021: invoice reminders the operator can turn off.
+  GLOSSARY: amounts and credit prices before tax; « Reminder ». The
+  runbook's clients and price list follow the new screens.
 
 ### Deploy
 

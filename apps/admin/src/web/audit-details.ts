@@ -76,6 +76,10 @@ const FIELDS: Readonly<Record<string, [string, Formatter]>> = {
     (value) => (value ? "acceptés" : "refusés"),
   ],
   active: ["actif", (value) => (value ? "oui" : "non")],
+  invoiceReminders: [
+    "relances des factures",
+    (value) => (value ? "activées" : "désactivées"),
+  ],
   keyId: ["clé", id],
   signingKeyId: ["clé de signature", id],
   passkeyId: ["passkey", id],
