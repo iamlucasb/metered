@@ -86,7 +86,12 @@ const REMINDER_LABELS: Record<ReminderKind, string> = {
 };
 
 /** The tabs of a client's page. */
-export type ClientTab = "overview" | "apps" | "settings" | "billing";
+export type ClientTab =
+  | "overview"
+  | "apps"
+  | "settings"
+  | "billing"
+  | "statement";
 
 /** Where each tab of a client's page is. */
 export function clientTabPath(clientId: number, tab: ClientTab): string {
@@ -99,6 +104,7 @@ const TAB_LABELS: Record<ClientTab, string> = {
   apps: "Apps",
   settings: "Paramètres",
   billing: "Facturation",
+  statement: "Relevés",
 };
 
 function ClientTabs(props: { clientId: number; current: ClientTab | null }) {
@@ -580,9 +586,9 @@ export function LedgerView(props: {
   const oldest = props.movements.at(-1);
   return (
     <ClientPage
-      title="Registre"
+      title="Historique des crédits"
       client={client}
-      tab={null}
+      tab="statement"
       session={session}
       notice={props.notice}
     >
@@ -708,7 +714,7 @@ export function StatementView(props: {
     <ClientPage
       title={`Relevé de ${monthLabel(props.month)}`}
       client={client}
-      tab={null}
+      tab="statement"
       session={session}
     >
       <section class="kpis kpis-4" aria-label="Chiffres du relevé">
@@ -755,6 +761,7 @@ export function StatementView(props: {
             >
               Exporter (CSV)
             </a>
+            <a href={`/clients/${client.id}/ledger`}>Historique des crédits</a>
           </>
         }
       >
@@ -922,7 +929,7 @@ export function ClientOverviewView(props: {
             meta={
               <>
                 <a href={`${base}/statement`}>Relevé mensuel</a>
-                <a href={`${base}/ledger`}>Registre</a>
+                <a href={`${base}/ledger`}>Historique des crédits</a>
               </>
             }
           >
@@ -1539,6 +1546,7 @@ export function ClientBillingView(props: {
             Enregistrer un avoir
           </DialogButton>
         </div>
+        <a href={`/clients/${client.id}/ledger`}>Historique des crédits</a>
       </div>
       <Panel
         title="Factures"
@@ -1795,7 +1803,7 @@ export function ClientBillingView(props: {
           Émettez d'abord l'avoir dans votre plateforme de facturation.{" "}
           <Help id="credit-note">
             Ses crédits sortent du solde ; une facture annulée n'est plus due ni
-            relancée. Une copie se rembourse depuis le registre.
+            relancée. Une copie se rembourse depuis l'historique des crédits.
           </Help>
         </p>
         <ActionForm

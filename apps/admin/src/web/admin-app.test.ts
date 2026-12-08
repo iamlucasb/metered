@@ -2135,6 +2135,32 @@ describe("admin: clients", () => {
     expect(ledgerPage).toContain("Appels hors copie");
   });
 
+  it("reaches the monthly statement from a « Relevés » tab, and the history of credits from it and from « Facturation »", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    const overview = await browser.page(base);
+    expect(overview).toContain(`<a href="${base}/statement">Relevés</a>`);
+    const statement = await browser.page(`${base}/statement`);
+    expect(statement).toContain(
+      `<a href="${base}/statement" aria-current="page">Relevés</a>`,
+    );
+    expect(statement).toContain(
+      `<a href="${base}/ledger">Historique des crédits</a>`,
+    );
+    const billing = await browser.page(`${base}/billing`);
+    expect(billing).toContain(
+      `<a href="${base}/ledger">Historique des crédits</a>`,
+    );
+    const history = await browser.page(`${base}/ledger`);
+    expect(history).toContain("<h1>Historique des crédits</h1>");
+    expect(history).toContain(
+      `<a href="${base}/statement" aria-current="page">Relevés</a>`,
+    );
+    for (const page of [overview, statement, billing, history]) {
+      expect(page).not.toContain("Registre");
+    }
+  });
+
   it("shows the ledger and gives a copy's debit back from it", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
