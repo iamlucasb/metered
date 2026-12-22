@@ -36,6 +36,8 @@ contracts: read the upgrade notes of each version
   do. Going back to 0.4.0, which has no such check, debits every copy
   reported since 0.5.0 a second time unless the admin's backup is restored
   first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
+- A reminder or a balance alert goes out once when a change in the admin
+  asks for a sync while mails are being sent.
 - « Détacher » warns that the app's AI calls are refused at once, and looks
   as dangerous as « Révoquer ».
 - The runbook's way back when every passkey and recovery code is lost keeps
