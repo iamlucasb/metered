@@ -17,6 +17,9 @@ contracts: read the upgrade notes of each version
   has a `cacheWrite` price for each OpenAI model that bills these writes;
   without one they stay at the input price. One price holds for every
   cache duration: enter the one the app uses.
+- A null cached token count from OpenAI, or a null cached, output, thought
+  or tool token count from Gemini, reads as none; it made the usage, and so
+  the cost, of the whole call unknown. Upgrading: nothing to do.
 - `UPSTREAM_TIMEOUT_MS` alone ends a call the provider leaves silent. Above
   6 minutes, Bun's own limit cut it first, as a provider never reached: cost
   0 and no alert, though the provider may have billed it. Upgrading:

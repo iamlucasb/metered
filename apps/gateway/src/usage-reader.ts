@@ -27,25 +27,28 @@ export type UsageReader = {
 };
 
 const count = z.number().int().nonnegative();
+/** A counter a provider may leave out or send as null: none of its tokens. */
+const optionalCount = count.nullish();
 
 const openAiResponsesUsage = z.object({
   input_tokens: count,
   // Both counters are part of `input_tokens`.
   input_tokens_details: z
     .object({
-      cached_tokens: count.optional(),
-      cache_write_tokens: count.nullish(),
+      cached_tokens: optionalCount,
+      cache_write_tokens: optionalCount,
     })
     .nullish(),
   output_tokens: count,
 });
 const embeddingsUsage = z.object({ prompt_tokens: count });
 const geminiUsage = z.object({
+  // Never null: a call has a prompt, so its usage would be unknown, not 0.
   promptTokenCount: count.optional(),
-  cachedContentTokenCount: count.optional(),
-  candidatesTokenCount: count.optional(),
-  thoughtsTokenCount: count.optional(),
-  toolUsePromptTokenCount: count.optional(),
+  cachedContentTokenCount: optionalCount,
+  candidatesTokenCount: optionalCount,
+  thoughtsTokenCount: optionalCount,
+  toolUsePromptTokenCount: optionalCount,
 });
 const mistralOcrUsage = z.object({ pages_processed: count });
 const modelSchema = z.string().max(256);

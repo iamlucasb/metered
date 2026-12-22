@@ -242,20 +242,28 @@ describe("OpenAI's prompt cache writes", () => {
     });
   });
 
-  it("reads the usage when the counter is null", async () => {
+  it("reads the usage when both cache counters are null", async () => {
     gateway.provider.respond = () =>
       Response.json({
         model: "example-openai-text-model",
         usage: {
           input_tokens: 1000,
-          input_tokens_details: { cached_tokens: 0, cache_write_tokens: null },
+          input_tokens_details: {
+            cached_tokens: null,
+            cache_write_tokens: null,
+          },
           output_tokens: 100,
         },
       });
     await gateway.post("/openai/responses", { headers: REFS });
     const [record] = await recordsOnceWritten();
     expect(record).toMatchObject({
-      usage: { inputTokens: 1000, cacheWriteTokens: 0, outputTokens: 100 },
+      usage: {
+        inputTokens: 1000,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100,
+      },
       costMicroUsd: 1800,
     });
   });
@@ -405,6 +413,37 @@ describe("Gemini on Vertex AI", () => {
       usage: { inputTokens: 1497, outputTokens: 499 },
       costMicroUsd: 2246,
     });
+  });
+
+  it("reads a null counter as none, but a null prompt count as an unknown usage", async () => {
+    const others = {
+      candidatesTokenCount: 100,
+      cachedContentTokenCount: null,
+      thoughtsTokenCount: null,
+      toolUsePromptTokenCount: null,
+    };
+    const counters = [
+      { ...others, promptTokenCount: 1000 },
+      { ...others, promptTokenCount: 1000, candidatesTokenCount: null },
+      { ...others, promptTokenCount: null },
+    ];
+    for (const usageMetadata of counters) {
+      gateway.provider.respond = () => Response.json({ usageMetadata });
+      await (await gateway.post(path, { auth: "goog", headers: REFS })).text();
+    }
+    // 1000 × $0.50/M + 100 × $3/M = 500 + 300 µ$
+    expect(
+      (await recordsOnceWritten(3)).map((r) => [
+        r.usageUnknown,
+        r.usage.inputTokens,
+        r.usage.outputTokens,
+        r.costMicroUsd,
+      ]),
+    ).toEqual([
+      [false, 1000, 100, 800],
+      [false, 1000, 0, 500],
+      [true, 0, 0, null],
+    ]);
   });
 
   it("asks Google for a token once, and reuses it", async () => {
