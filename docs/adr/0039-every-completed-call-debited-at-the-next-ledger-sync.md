@@ -129,7 +129,10 @@ once.
   debited 0.
 - The internal API grows: the read of the ended calls, and the state's
   last debited record. A gateway with this decision works with an admin
-  without it; an admin with it needs that gateway.
+  without it; an admin with it needs that gateway. An admin without it must
+  never open a file an admin with it has used: it debits by report the
+  copies already debited by their calls (runbook, "Going back to the
+  previous version").
 - The gateway takes the admin's debits of a report as they change: it no
   longer refuses another amount, nor a debit after a refund.
 

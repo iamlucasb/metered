@@ -17,6 +17,14 @@ export type OperatorSettings = {
   setInvoiceReminders(on: boolean): void;
 };
 
+export const OPERATOR_SETTINGS_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE operator_settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  set_at TEXT NOT NULL
+) STRICT`,
+];
+
 export function createOperatorSettings(dependencies: {
   readonly db: Database;
   readonly auditLog: AuditLog;
@@ -24,13 +32,7 @@ export function createOperatorSettings(dependencies: {
 }): OperatorSettings {
   const { db, auditLog } = dependencies;
   const now = dependencies.now ?? Date.now;
-  migrate(db, "operator-settings", [
-    `CREATE TABLE operator_settings (
-  name TEXT PRIMARY KEY,
-  value TEXT NOT NULL,
-  set_at TEXT NOT NULL
-) STRICT`,
-  ]);
+  migrate(db, "operator-settings", OPERATOR_SETTINGS_MIGRATIONS);
   const read = db.query<{ value: string }, [string]>(
     "SELECT value FROM operator_settings WHERE name = ?",
   );

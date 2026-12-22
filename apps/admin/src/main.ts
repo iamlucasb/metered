@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readRequestSigner } from "@iamlucasb/metered-protocol";
 import { createAcknowledgements } from "./acknowledgements";
-import { openAdminDatabase } from "./admin-database";
+import { openKnownAdminDatabase } from "./admin-migrations";
 import { createAuditLog } from "./audit-log";
 import { createAuth } from "./auth";
 import { createClientStates } from "./billing/client-states";
@@ -40,10 +40,10 @@ const log = (line: LogLine) => console.log(JSON.stringify(line));
 function setUp() {
   try {
     const config = loadConfig(process.env);
-    const db = openAdminDatabase(join(config.dataDir, "admin.sqlite"));
+    const db = openKnownAdminDatabase(join(config.dataDir, "admin.sqlite"));
     return { config, db };
   } catch (error) {
-    // Setup errors name variables, never a value.
+    // Setup errors name variables or schema steps, never a value.
     log({
       level: "error",
       msg: "admin not started",

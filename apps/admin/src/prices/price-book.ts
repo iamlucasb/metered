@@ -185,7 +185,7 @@ export type PriceBook = {
   lastCheck(): DriftCheck | null;
 };
 
-const STEPS = [
+export const PRICES_MIGRATIONS: readonly string[] = [
   `CREATE TABLE own_prices (
     id INTEGER PRIMARY KEY,
     provider TEXT NOT NULL,
@@ -362,7 +362,7 @@ export function createPriceBook(dependencies: {
 }): PriceBook {
   const { db, auditLog, gateway, catalog } = dependencies;
   const now = dependencies.now ?? Date.now;
-  migrate(db, "prices", STEPS);
+  migrate(db, "prices", PRICES_MIGRATIONS);
 
   const today = () => new Date(now()).toISOString().slice(0, 10);
   const nowIso = () => new Date(now()).toISOString();

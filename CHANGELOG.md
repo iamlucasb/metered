@@ -31,6 +31,11 @@ contracts: read the upgrade notes of each version
   Upgrading: with copies « au coût incomplet » waiting, their client's live
   balance goes down by their known cost at the first sync, and may pass
   under its blocking threshold.
+- The admin, `admin:setup` and `prices:import` refuse a file a later version
+  changed, instead of reading it by their own rules. Upgrading: nothing to
+  do. Going back to 0.4.0, which has no such check, debits every copy
+  reported since 0.5.0 a second time unless the admin's backup is restored
+  first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
 
 ## [0.5.0] - 2026-12-08
 

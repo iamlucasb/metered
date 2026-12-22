@@ -886,8 +886,45 @@ current ones again at its next sync, unless its versions are now more than
 5. Check `gateway started`, `admin started`, the health status, and a few
    `call` lines.
 
-To go back, redeploy the previous digest. If the new version changed the
-store's schema, restore the backup of step 3 as well.
+### Going back to the previous version
+
+The admin refuses to start on a file a later version changed (`admin not
+started`, `unknown schema steps`): this version would read the tables by its
+own rules, and could debit twice what the later one debited. Nothing is
+written then: deploy the later version again, or go back with the admin's
+backup. The commands that open the file (`admin:setup`, `prices:import`)
+refuse it too.
+
+When the release notes of the version you leave say the **admin's** store
+changed, restore the admin's store, and only that one, **before** the
+previous admin starts:
+
+1. Write down the invoices, credit notes, refunds and adjustments recorded
+   since the backup of step 3: they are only in the file you put aside.
+2. Stop the admin, then the gateway.
+3. Put the admin's backup of step 3 in place of `admin.sqlite`
+   ([Restoring a backup](#restoring-a-backup)), the current file kept aside.
+   **Keep the gateway's store as it is**: it holds the calls and the reports
+   made since, which the restored admin debits.
+4. Redeploy the previous digests: the gateway starts first, then the admin.
+5. « Reprendre au-dessus de la passerelle »
+   ([Resynchronising the client states](#resynchronising-the-client-states)):
+   the gateway holds versions the restored admin never gave. Record again
+   what you wrote down at step 1 before you click.
+
+When only the gateway's store changed, or none did, redeploy the previous
+digests alone, unless the release notes say otherwise.
+
+**From 0.5.0 or later to 0.4.0, the restore is mandatory, and nothing
+enforces it**: 0.4.0 came out before the check above and starts on any file.
+It debits by report, 0.5.0 by call: on a file 0.5.0 used, 0.4.0 takes every
+copy reported since the upgrade for unpaid, and debits it again, without an
+error. If that happened, do not deploy 0.5.0 again, which would debit twice
+the copies made under 0.4.0: stop the admin and follow the steps above. Under
+0.4.0, the calls tied to no copy and the copies never reported since the
+backup are not debited.
+
+### Notes per version
 
 From 0.2.0: the compose mounts the admin's own secrets directory, and
 needs `ADMIN_SECRETS_DIR`. Before upgrading, create it as in

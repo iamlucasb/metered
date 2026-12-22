@@ -272,6 +272,12 @@ function sessionOf(row: SessionRow): Session {
   };
 }
 
+export const AUTH_MIGRATIONS: readonly string[] = [
+  // A session opened with a recovery code says so: no passkey was checked.
+  `ALTER TABLE sessions ADD COLUMN verified_with TEXT NOT NULL DEFAULT 'passkey'
+       CHECK (verified_with IN ('passkey', 'recovery_code'))`,
+];
+
 export function createAuth(dependencies: AuthDependencies): Auth {
   const { db, origin, auditLog } = dependencies;
   const now = dependencies.now ?? Date.now;
@@ -279,11 +285,7 @@ export function createAuth(dependencies: AuthDependencies): Auth {
     dependencies.securityMails?.queueSecurityMail(event);
   const rpID = new URL(origin).hostname;
   db.run(SCHEMA);
-  migrate(db, "auth", [
-    // A session opened with a recovery code says so: no passkey was checked.
-    `ALTER TABLE sessions ADD COLUMN verified_with TEXT NOT NULL DEFAULT 'passkey'
-       CHECK (verified_with IN ('passkey', 'recovery_code'))`,
-  ]);
+  migrate(db, "auth", AUTH_MIGRATIONS);
 
   const ceremonies = new Map<string, PendingCeremony>();
 
