@@ -2517,6 +2517,31 @@ describe("admin: clients", () => {
     expect(page).toContain("+2,50");
   });
 
+  it("never rounds a credit price: the tariff's history, the audit log, an invoice to confirm", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 104_000,
+    });
+    expect(await browser.page(`${base}/settings/history`)).toContain(
+      '<td class="num">0,104\u00a0€</td>',
+    );
+    expect(await browser.page("/audit")).toContain(
+      "prix du crédit : <strong>0,104\u00a0€</strong>",
+    );
+    await browser.page(`${base}/billing`);
+    const asked = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "9,20",
+      credits: "100",
+    });
+    expect(await asked.text()).toContain(
+      "0,092\u00a0€ le crédit, tarif 0,104\u00a0€",
+    );
+  });
+
   it("keeps the settings typed when it refuses them", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);

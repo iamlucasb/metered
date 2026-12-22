@@ -39,6 +39,7 @@ import {
   dayIn,
   formatCents,
   formatCountOf,
+  formatCreditPrice,
   formatCredits,
   formatCreditsOf,
   formatDateTime,
@@ -1473,7 +1474,9 @@ export function ClientPriceHistoryView(props: {
               {props.prices.map((price, index) => (
                 <tr class={index === 0 ? undefined : "muted"}>
                   <td class="mono">{formatDateTime(price.fromAt)}</td>
-                  <td class="num">{formatEuros(price.creditPriceMicroEur)}</td>
+                  <td class="num">
+                    {formatCreditPrice(price.creditPriceMicroEur)}
+                  </td>
                   <td class="num">
                     {formatMultiple(price.costMultipleThousandths)}
                   </td>

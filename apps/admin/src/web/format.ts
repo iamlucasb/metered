@@ -222,6 +222,11 @@ export function formatRate(microEurPerUsd: number): string {
   return scaled(microEurPerUsd, 6).replace(/(,\d\d\d*?)0+$/, "$1");
 }
 
+/** A credit price in micro-euros with every decimal it has, at least two: `0,104 €`. */
+export function formatCreditPrice(microEur: number): string {
+  return `${formatRate(microEur)}${NO_BREAK_SPACE}€`;
+}
+
 /**
  * A decimal typed by the operator (`1 234,56`, `12.5`, `-3`) as an integer
  * of `decimals`-scaled units; null when it is not one or has more decimals.

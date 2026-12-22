@@ -5,6 +5,7 @@ import {
   formatCents,
   formatCount,
   formatCountOf,
+  formatCreditPrice,
   formatCredits,
   formatCreditsOf,
   formatDateTime,
@@ -162,6 +163,17 @@ describe("money and credits", () => {
   ])("shows %i micro-euros as %s, half up", (microEur, text) => {
     expect(formatEuros(microEur)).toBe(text);
   });
+
+  it.each([
+    [104_000, "0,104\u00a0€"],
+    [500_000, "0,50\u00a0€"],
+    [1_000_001, "1,000001\u00a0€"],
+  ])(
+    "shows a credit price of %i micro-euros as %s, never rounded",
+    (microEur, text) => {
+      expect(formatCreditPrice(microEur)).toBe(text);
+    },
+  );
 
   it("shows cents, a day, a multiple and a rate the French way", () => {
     expect(formatCents(123_456)).toBe(`1${NNBSP}234,56\u00a0€`);
