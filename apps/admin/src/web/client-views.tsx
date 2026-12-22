@@ -1012,10 +1012,10 @@ function ClientAppPanel(props: {
             action={`${base}/detach`}
             csrfToken={props.csrfToken}
             needsRecentCheck
-            confirm={`Détacher ${app} ? Ses prochaines copies attendront un client.`}
+            confirm={`Détacher ${app} ? Ses appels d'IA seront refusés aussitôt, jusqu'à ce qu'elle soit rattachée à un client.`}
           >
             <input type="hidden" name="app" value={app} />
-            <button type="submit" class="link small">
+            <button type="submit" class="danger small">
               Détacher
             </button>
           </ActionForm>

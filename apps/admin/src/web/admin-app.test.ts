@@ -2945,6 +2945,19 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(gateway.signingKeys).toEqual([]);
   });
 
+  it("warns that detaching an app refuses its AI calls at once", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    const page = await browser.page(`${base}/apps`);
+    const start = page.indexOf(`action="${base}/apps/detach"`);
+    const form = page.slice(start, page.indexOf("</form>", start));
+    expect(form).toContain(
+      'data-confirm="Détacher sample-app-preprod ? Ses appels d&#39;IA seront refusés aussitôt, jusqu&#39;à ce qu&#39;elle soit rattachée à un client."',
+    );
+    expect(form).toContain('<button type="submit" class="danger small">');
+  });
+
   it("offers the apps with a key and no client when adding one", async () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);
