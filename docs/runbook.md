@@ -1039,10 +1039,47 @@ only: plain http is refused outside localhost.
 
 `admin:setup` refuses once a passkey is enrolled. A lost passkey: sign in
 with a recovery code (every other session ends), enrol a new passkey,
-remove the lost one, and generate new codes if few are left. Both lost:
-there is no console recovery yet; stop the admin, move `admin.sqlite`
-aside (keep it: it holds the audit log) and start over with
-`admin:setup`.
+remove the lost one, and generate new codes if few are left. Both lost: see
+below.
+
+### Every passkey and recovery code lost
+
+Do not start over with a new file: `admin.sqlite` also holds the clients,
+their invoices, the credit ledger and the audit log. Empty its sign-in
+tables only, then enrol a passkey as at the first start. Meanwhile the
+gateway goes on with the client states it holds, and the admin debits the
+calls it missed once it is back.
+
+On the host, as root, with `sqlite3` (installed for the
+[backups](#backups)):
+
+1. Stop the admin (Dokploy: Stop), and wait until its container is gone.
+2. In the admin's data volume, keep a copy, then empty the five tables,
+   all or none:
+
+   ```sh
+   cd <admin mountpoint>
+   install -d -m 700 /srv/metered/admin-before-recovery
+   cp -p admin.sqlite* /srv/metered/admin-before-recovery/
+   sqlite3 -bail admin.sqlite "BEGIN IMMEDIATE;
+     DELETE FROM sessions;
+     DELETE FROM setup_tokens;
+     DELETE FROM recovery_codes;
+     DELETE FROM passkeys;
+     DELETE FROM operator;
+     COMMIT;"
+   chown 65532:65532 admin.sqlite*
+   ```
+
+3. Start the admin, and follow [First sign-in](#first-sign-in) from its
+   step 1: a setup token, a passkey, new recovery codes, a second passkey.
+4. In « Journal », the chain must hold. It does not show the emptied tables:
+   write the date and the reason down off the server. Check « Clients », the
+   balances and « À jour sur la passerelle ».
+5. Once all is well, delete `/srv/metered/admin-before-recovery`.
+
+Whoever is root on the host can do the same: keep that access as closely as
+the passkeys.
 
 ### Day to day
 

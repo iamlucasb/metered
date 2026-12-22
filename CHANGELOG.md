@@ -36,6 +36,10 @@ contracts: read the upgrade notes of each version
   do. Going back to 0.4.0, which has no such check, debits every copy
   reported since 0.5.0 a second time unless the admin's backup is restored
   first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
+- The runbook's way back when every passkey and recovery code is lost keeps
+  the clients, the invoices and the ledger; it had the operator start over
+  with an empty file
+  ([runbook](docs/runbook.md#every-passkey-and-recovery-code-lost)).
 
 ## [0.5.0] - 2026-12-08
 

@@ -72,6 +72,8 @@ audit log. A hardware security key enrols like any passkey.
   to the operation it allows (the operation's digest in the challenge, ASVS
   7.5.3 at level 3).
 - **Recovery from the console** (`admin:recover`) when both the passkeys
-  and the recovery codes are lost; today that means a new admin file.
+  and the recovery codes are lost; today that means emptying the sign-in
+  tables by hand on the host (runbook, "Every passkey and recovery code
+  lost").
 - **The private network's identity header** (Tailscale's
   `Tailscale-User-Login`) as an extra check.
