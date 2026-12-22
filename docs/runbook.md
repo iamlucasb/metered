@@ -587,6 +587,7 @@ refusals: watch at least:
 | `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state.                         |
 | `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
 | `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
+| `request failed`                                               | admin   | A page failed; every 30 seconds, the admin cannot read its file, and its container is `unhealthy` too.      |
 | `mail not sent`                                                | admin   | The SMTP server refused or was out of reach: a reminder or an operator mail waits.                          |
 | `gateway alerts not read`                                      | admin   | The admin could not read the gateway's alerts (an older gateway, or out of reach): no alert mail meanwhile. |
 | `exchange rate refused`, `exchange rate check failed`          | admin   | The ECB's rate moved too far, or its file could not be read: the last rate stays (ADR 0036).                |
@@ -625,7 +626,7 @@ if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
 for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
   "debits refused by the gateway" "gateway reports in conflict" \
   "client states refused by the gateway" "exchange rate refused" \
-  "gateway alerts not read" "admin not started"; do
+  "gateway alerts not read" "request failed" "admin not started"; do
   n=$(count "$ADMIN" "$msg")
   if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
 done

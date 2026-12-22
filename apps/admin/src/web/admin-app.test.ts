@@ -530,6 +530,16 @@ describe("admin: pages over a slow network", () => {
     }
   });
 
+  it("fails its health check when its database cannot be read, and logs it", async () => {
+    const browser = new Browser();
+    expect((await browser.request("/healthz")).status).toBe(200);
+    db.close();
+    expect((await browser.request("/healthz")).status).toBe(500);
+    expect(logs).toEqual([
+      { level: "error", msg: "request failed", reason: expect.any(String) },
+    ]);
+  });
+
   it("compresses assets and pages with brotli or gzip, as the browser accepts, never a tiny answer", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/");

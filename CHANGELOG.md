@@ -45,6 +45,9 @@ contracts: read the upgrade notes of each version
   anyone having seen them.
 - A credit price shows every decimal it has in the tariff's history, the
   audit log and an invoice to confirm; it was rounded to the cent.
+- `/healthz` reads the admin's database: its container turns unhealthy when
+  the file cannot be read. Upgrading: a watcher copied from the runbook may
+  add the line `request failed`.
 - « Détacher » warns that the app's AI calls are refused at once, and looks
   as dangerous as « Révoquer ».
 - The runbook's way back when every passkey and recovery code is lost keeps
