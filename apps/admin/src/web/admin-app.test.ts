@@ -2985,6 +2985,45 @@ describe("admin: a client's apps, keys and readiness", () => {
     expect(form).toContain('<button type="submit" class="danger small">');
   });
 
+  it("shows every key made before a page could show it: a form sent twice, a gateway lost between two apps", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    await browser.page(`${base}/apps`);
+    const generate = `${base}/apps/sample-app-preprod/app-keys`;
+    await browser.form(generate);
+    await browser.form(generate);
+    const both = await browser.page(`${base}/apps?ok=app-key-created`);
+    expect(both).toContain(`mtr_${"k".repeat(42)}2`);
+    expect(both).toContain(`mtr_${"k".repeat(42)}3`);
+
+    // The gateway makes the prod key, then stops answering.
+    const push = gateway.keys.push.bind(gateway.keys);
+    gateway.keys.push = (...added) => {
+      gateway.failWith = 503;
+      return push(...added);
+    };
+    const cut = await browser.form(`${base}/apps`, {
+      name: "other-app",
+      environments: ["prod", "preprod"],
+    });
+    expect(cut.status).toBe(503);
+    gateway.keys.push = push;
+    gateway.failWith = null;
+    const again = await browser.form(`${base}/apps`, {
+      name: "other-app",
+      environments: ["prod", "preprod"],
+    });
+    expect(again.headers.get("location")).toBe(`${base}/apps?ok=apps-added`);
+    const shown = await browser.page(`${base}/apps?ok=apps-added`);
+    expect(gateway.keys.slice(3).map((key) => key.app)).toEqual([
+      "other-app-prod",
+      "other-app-preprod",
+    ]);
+    expect(shown).toContain(`mtr_${"k".repeat(42)}4`);
+    expect(shown).toContain(`mtr_${"k".repeat(42)}5`);
+  });
+
   it("offers the apps with a key and no client when adding one", async () => {
     const browser = await signedInBrowser();
     const base = await newClient(browser);

@@ -40,6 +40,9 @@ contracts: read the upgrade notes of each version
   asks for a sync while mails are being sent.
 - « Facturation » lists the client's last adjustments however many debits
   came since; they left the page after 200 movements.
+- Every new app key is shown once, those made by a form sent twice, or
+  before the gateway stopped answering, included: some stayed active without
+  anyone having seen them.
 - « Détacher » warns that the app's AI calls are refused at once, and looks
   as dangerous as « Révoquer ».
 - The runbook's way back when every passkey and recovery code is lost keeps

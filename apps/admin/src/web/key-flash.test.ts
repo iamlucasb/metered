@@ -12,17 +12,33 @@ describe("createKeyFlash", () => {
   it("gives new keys back once, to the session and the client they were made for", () => {
     const now = 0;
     const flash = createKeyFlash({ now: () => now });
-    flash.put(1, 3, [created, preprod]);
+    flash.put(1, 3, created);
+    flash.put(1, 3, preprod);
     expect(flash.take(2, 3)).toEqual([]);
     expect(flash.take(1, 4)).toEqual([]);
     expect(flash.take(1, 3)).toEqual([created, preprod]);
     expect(flash.take(1, 3)).toEqual([]);
   });
 
+  it("keeps the keys not shown yet when others come, each for its own five minutes", () => {
+    let now = 0;
+    const flash = createKeyFlash({ now: () => now });
+    flash.put(1, 3, created);
+    now += 4 * 60_000;
+    flash.put(1, 3, preprod);
+    now += 60_000;
+    expect(flash.take(1, 3)).toEqual([created, preprod]);
+    flash.put(1, 3, created);
+    now += 4 * 60_000;
+    flash.put(1, 3, preprod);
+    now += 60_001;
+    expect(flash.take(1, 3)).toEqual([preprod]);
+  });
+
   it("forgets keys not shown within five minutes", () => {
     let now = 0;
     const flash = createKeyFlash({ now: () => now });
-    flash.put(1, 3, [created]);
+    flash.put(1, 3, created);
     now += 5 * 60_000 + 1;
     expect(flash.take(1, 3)).toEqual([]);
   });
