@@ -808,10 +808,10 @@ export function addBillingRoutes(
         client={client}
         invoices={ledger.invoices(client.id)}
         creditNotes={ledger.creditNotes(client.id)}
-        adjustments={ledger
-          .movements(client.id)
-          .filter((movement) => movement.kind === "adjustment")
-          .slice(0, 20)}
+        adjustments={ledger.movements(client.id, {
+          kind: "adjustment",
+          limit: 20,
+        })}
         reminders={reminders.list(client.id)}
         invoiceReminders={operatorSettings.invoiceRemindersOn()}
         creditPrice={clients.prices(client.id)[0]?.creditPriceMicroEur ?? null}

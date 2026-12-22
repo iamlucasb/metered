@@ -191,7 +191,12 @@ export type Ledger = {
   /** Newest first; `before`: only movements with a smaller id. */
   movements(
     clientId: number,
-    page?: { readonly before?: number; readonly limit?: number },
+    page?: {
+      readonly before?: number;
+      readonly limit?: number;
+      /** Only the movements of this kind. */
+      readonly kind?: MovementKind;
+    },
   ): Movement[];
   invoices(clientId: number): Invoice[];
   /** Records the invoice and grants its credits, once per number. */
@@ -1082,14 +1087,18 @@ export function createLedger(dependencies: {
 
   return {
     balance,
-    movements(clientId, { before, limit = 200 } = {}) {
+    movements(clientId, { before, limit = 200, kind } = {}) {
       return db
-        .query<MovementRow, [number, number | null, number]>(
+        .query<
+          MovementRow,
+          [number, number | null, number, MovementKind | null]
+        >(
           `${MOVEMENT_SELECT}
            WHERE m.client_id = ?1 AND (?2 IS NULL OR m.id < ?2)
+             AND (?4 IS NULL OR m.kind = ?4)
            ORDER BY m.id DESC LIMIT ?3`,
         )
-        .all(clientId, before ?? null, limit)
+        .all(clientId, before ?? null, limit, kind ?? null)
         .map(movementOf);
     },
     invoices(clientId) {

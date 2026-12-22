@@ -2477,6 +2477,33 @@ describe("admin: clients", () => {
     expect(page).not.toMatch(/>\d+,\d*\.\d+</);
   });
 
+  it("still lists an adjustment after hundreds of debits", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    readyClient(1);
+    ledger.adjust(1, {
+      hundredths: 500,
+      note: "Welcome credits",
+      idempotencyKey: "form-0001",
+    });
+    ledger.startDebitingCalls(1);
+    ledger.recordEndedCalls({
+      after: 1,
+      throughUsageId: 500,
+      copies: Array.from({ length: 201 }, (_, copy) => ({
+        app: "sample-app-preprod",
+        copyRef: `copy-ref-000000000000${String(copy).padStart(4, "0")}`,
+        completedCalls: 1,
+        costMicroUsd: 2_500,
+        completedCallsWithUnknownCost: 0,
+        failedCalls: 0,
+        lastEndedAt: new Date(now).toISOString(),
+      })),
+    });
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 201 });
+    expect(await browser.page(`${base}/billing`)).toContain("Welcome credits");
+  });
+
   it("lists the adjustments with the credit notes", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
