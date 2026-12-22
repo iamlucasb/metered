@@ -682,6 +682,32 @@ describe("debits of the calls (ADR 0039)", () => {
     ]);
   });
 
+  it("tells the known cost of a client's waiting calls, rounded as their debit will be, and nothing once they are debited", () => {
+    grant(100);
+    expect(ledger.waitingHundredths(1)).toBe(0);
+    ledger.startDebitingCalls(100);
+    // 0.0251 USD: 0.1004 credit → 0.10, twice; nothing without a client or
+    // a price at their time, which no debit can price.
+    pull(200, [
+      copyCalls({ costMicroUsd: 25_100, completedCallsWithUnknownCost: 1 }),
+      copyCalls({
+        copyRef: COPY_B,
+        costMicroUsd: 25_100,
+        completedCallsWithUnknownCost: 2,
+      }),
+      copyCalls({ app: "other-app", completedCallsWithUnknownCost: 1 }),
+      copyCalls({ copyRef: "internal", lastEndedAt: iso(START - DAY) }),
+    ]);
+    ledger.debitPendingCalls();
+    expect(ledger.waitingHundredths(1)).toBe(20);
+    expect(ledger.balance(1)).toBe(10_000);
+    ledger.acceptKnownCost(1);
+    expect(ledger.waitingHundredths(1)).toBe(20);
+    ledger.debitPendingCalls();
+    expect(ledger.waitingHundredths(1)).toBe(0);
+    expect(ledger.balance(1)).toBe(10_000 - 20);
+  });
+
   it("names, for each client, the last usage record its balance has debited: the cutover's, then the last read with calls of its apps", () => {
     expect(ledger.debitedThroughUsageId(1)).toBeNull();
     ledger.startDebitingCalls(100);

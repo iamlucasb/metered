@@ -96,8 +96,11 @@ calls, whichever attempt, and each app's `internal` calls as one, at the
 client's price in force when the last of them ended; calls that failed are
 never debited. It sends each reported copy's debits so far and every app's
 balance back to the gateway, which serves them to the apps, and each
-client's state, naming the last call its balance debited
+client's state, naming the last call its balance covers
 ([ADR 0039](../../docs/adr/0039-every-completed-call-debited-at-the-next-ledger-sync.md)).
+A copy with a call of unknown cost waits for the operator; the known cost of
+its calls is left out of the balance sent
+([ADR 0042](../../docs/adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)).
 The debit is real cost × USD → EUR rate × the client's multiple ÷ its credit
 price, rounded once per copy and sync to the hundredth of a credit, half up
 ([ADR 0018](../../docs/adr/0018-credits-priced-from-real-cost.md)). In the

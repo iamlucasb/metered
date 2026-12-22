@@ -148,8 +148,9 @@ that balance is **strictly under the client's blocking threshold**.
 The live balance counts **every** call as soon as it ends, `internal` ones
 included, as its debit will (ADR 0039): the next state, which holds that
 debit, leaves the balance where it was. It goes back up only by the calls
-that failed, counted until that state and never debited, and by a grant,
-an adjustment or a refund.
+that failed, counted until that state and never debited, by the calls whose
+cost is not known, counted until then at a reserved cost (ADR 0042), and by
+a grant, an adjustment or a refund.
 
 ### On every AI call
 

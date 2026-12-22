@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0042
 
 # Every completed call is debited, at the ledger sync that follows it
 

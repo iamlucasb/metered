@@ -9,6 +9,16 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Admin
+
+- The live balance no longer goes back up by the known cost of calls that
+  wait: the balance sent to the gateway leaves it out, and the ledger still
+  holds no partial debit
+  ([ADR 0042](docs/adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)).
+  Upgrading: with copies « au coût incomplet » waiting, their client's live
+  balance goes down by their known cost at the first sync, and may pass
+  under its blocking threshold.
+
 ## [0.5.0] - 2026-12-08
 
 Upgrading from 0.4.0: deploy the gateway first, then the admin in a quiet

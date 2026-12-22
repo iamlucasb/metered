@@ -1211,7 +1211,12 @@ states and the sums start again from them.
 Copies « au coût incomplet » on a client's page: some of their calls used
 a model missing from the price list. Add the model to the price list (the
 next copies are priced), then either « Débiter au coût connu » (the unknown
-part stays your cost) or leave them waiting.
+part stays your cost) or leave them waiting. Their known cost is already
+deducted from the live balance the gateway checks calls against, not from
+the ledger
+([ADR 0042](adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)):
+left waiting for good, they keep the two apart. If the client should not pay
+them, debit the known cost, then refund that debit.
 
 `ledger sync failed` in the admin's logs: the admin could not read or
 write the gateway's internal API; debits wait and the apps keep the last

@@ -42,9 +42,9 @@ export type ClientStateSyncOutcome = {
 
 /**
  * The full state of each client the gateway refuses calls with (ADR 0031):
- * its balance, blocking threshold, client rate and apps, and the last
- * usage record its balance debited (ADR 0039), under a version that goes
- * up by one at each change. The admin sends every state the
+ * its balance less the known cost of its waiting calls (ADR 0042),
+ * blocking threshold, client rate and apps, and the last usage record read
+ * for it (ADR 0039), under a version that goes up by one at each change. The admin sends every state the
  * gateway does not hold yet, at each sync, until it does; a change is
  * pending until then.
  */
@@ -83,7 +83,10 @@ type VersionedContent = Omit<ClientState, "clientId" | "version">;
 export function createClientStates(dependencies: {
   readonly db: Database;
   readonly clients: Pick<Clients, "list" | "get" | "pricingAt">;
-  readonly ledger: Pick<Ledger, "balance" | "debitedThroughUsageId">;
+  readonly ledger: Pick<
+    Ledger,
+    "balance" | "waitingHundredths" | "debitedThroughUsageId"
+  >;
   readonly gateway: Pick<GatewayClient, "clientStates" | "sendClientState">;
   readonly auditLog: AuditLog;
   readonly now?: () => number;
@@ -100,11 +103,14 @@ export function createClientStates(dependencies: {
     if (client === null || pricing === null) return null;
     const debitedThroughUsageId = ledger.debitedThroughUsageId(clientId);
     const content: VersionedContent = {
-      balanceHundredths: ledger.balance(clientId),
+      // Less the known cost of the calls read and still waiting: the
+      // gateway stops counting them with this state (ADR 0042).
+      balanceHundredths:
+        ledger.balance(clientId) - ledger.waitingHundredths(clientId),
       blockingThresholdHundredths: client.blockingThresholdHundredths,
       rateHundredthsPerMillionUsd: clientRateOf(pricing),
       apps: [...client.apps].sort(),
-      // The calls the balance has debited: the gateway counts those after.
+      // The calls the balance covers: the gateway counts those after.
       ...(debitedThroughUsageId !== null && { debitedThroughUsageId }),
     };
     return JSON.stringify(content);

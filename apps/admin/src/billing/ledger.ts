@@ -308,6 +308,14 @@ export type Ledger = {
   acceptKnownCost(clientId: number): number;
   waitingDebits(): WaitingDebits[];
   /**
+   * The known cost of the client's calls read and not debited yet, in
+   * hundredths, each copy's rounded as its debit will be (ADR 0042): what
+   * the balance sent to the gateway leaves out, since the gateway no longer
+   * counts calls read. Calls without a price in force when they ended are
+   * worth no credits.
+   */
+  waitingHundredths(clientId: number): number;
+  /**
    * What the gateway has not got of each reported copy's debits so far:
    * those of a copy reported before ADR 0039 once it is debited, those of
    * a later one once none of its calls waits.
@@ -1001,6 +1009,14 @@ export function createLedger(dependencies: {
      WHERE g.pending = 1 AND NOT ${CALLS_OF_UNKNOWN_COST}
      ORDER BY g.id`,
   );
+  const waitingCopyCalls = db.query<
+    { cost_micro_usd: number; last_ended_at: string },
+    [number]
+  >(
+    `SELECT g.cost_micro_usd, g.last_ended_at FROM copy_calls g
+     JOIN client_apps a ON a.app = g.app
+     WHERE g.pending = 1 AND a.client_id = ?`,
+  );
   const settleCopyCalls = db.query(
     "UPDATE copy_calls SET pending = 0 WHERE id = ?",
   );
@@ -1279,6 +1295,14 @@ export function createLedger(dependencies: {
         });
       }
       return [...waiting.values()];
+    },
+    waitingHundredths(clientId) {
+      return waitingCopyCalls.all(clientId).reduce((sum, copy) => {
+        const pricing = clients.pricingAt(clientId, copy.last_ended_at);
+        return pricing === null
+          ? sum
+          : sum + debitOf(copy.cost_micro_usd, pricing);
+      }, 0);
     },
     unpushedDebits() {
       const byReport = lastReportByReport();

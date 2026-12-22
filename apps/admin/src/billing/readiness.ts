@@ -42,6 +42,8 @@ export type GatewayKeys = {
 export type ClientReadinessInput = {
   readonly client: ClientRecord;
   readonly balanceHundredths: number;
+  /** The known cost of its waiting calls, which the gateway counts too (ADR 0042). */
+  readonly waitingHundredths: number;
   readonly exchangeRateSet: boolean;
   readonly tariffSet: boolean;
   readonly stateStatus: ClientStateStatus;
@@ -72,6 +74,10 @@ export function appReady(app: string, keys: NonNullable<GatewayKeys>): boolean {
   );
 }
 
+/** The balance the gateway checks the client's calls against. */
+const balanceOnGateway = (input: ClientReadinessInput) =>
+  input.balanceHundredths - input.waitingHundredths;
+
 /** Each thing a client needs, and where it stands. */
 export function clientReadiness(input: ClientReadinessInput): ReadinessItem[] {
   const { client, keys, stateStatus } = input;
@@ -99,7 +105,7 @@ export function clientReadiness(input: ClientReadinessInput): ReadinessItem[] {
     {
       key: "balance",
       // The gateway refuses calls under the threshold, not at it.
-      status: ok(input.balanceHundredths >= client.blockingThresholdHundredths),
+      status: ok(balanceOnGateway(input) >= client.blockingThresholdHundredths),
     },
   ];
 }
@@ -117,7 +123,7 @@ export function clientStanding(input: ClientReadinessInput): ClientStanding {
   const missing = items.filter((item) => item.status === "missing");
   if (missing.some((item) => item.key !== "balance")) return "not_ready";
   if (missing.length > 0) return "blocked";
-  if (input.balanceHundredths < input.client.lowBalanceThresholdHundredths) {
+  if (balanceOnGateway(input) < input.client.lowBalanceThresholdHundredths) {
     return "low";
   }
   return items.some((item) => item.status === "pending") ? "pending" : "active";
@@ -126,7 +132,7 @@ export function clientStanding(input: ClientReadinessInput): ClientStanding {
 /** Where the admin reads a client's readiness from. */
 export type ReadinessSources = {
   readonly clients: Pick<Clients, "exchangeRateAt" | "prices">;
-  readonly ledger: Pick<Ledger, "balance">;
+  readonly ledger: Pick<Ledger, "balance" | "waitingHundredths">;
   readonly clientStates: Pick<ClientStates, "status">;
 };
 
@@ -140,6 +146,7 @@ export function readinessInputOf(
   return {
     client,
     balanceHundredths: sources.ledger.balance(client.id),
+    waitingHundredths: sources.ledger.waitingHundredths(client.id),
     exchangeRateSet: sources.clients.exchangeRateAt(at) !== null,
     tariffSet: sources.clients
       .prices(client.id)

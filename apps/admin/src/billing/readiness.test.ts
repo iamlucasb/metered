@@ -59,6 +59,7 @@ function signingKey(
 const ready: ClientReadinessInput = {
   client,
   balanceHundredths: 5_000,
+  waitingHundredths: 0,
   exchangeRateSet: true,
   tariffSet: true,
   stateStatus: { kind: "confirmed", version: 3 },
@@ -89,6 +90,7 @@ describe("clientReadiness", () => {
     const fresh: ClientReadinessInput = {
       client: { ...client, apps: [] },
       balanceHundredths: 0,
+      waitingHundredths: 0,
       exchangeRateSet: false,
       tariffSet: false,
       stateStatus: { kind: "unpriced" },
@@ -174,6 +176,14 @@ describe("clientReadiness", () => {
         stateStatus: { kind: "pending", version: 4 },
       }),
     ).toBe("low");
+  });
+
+  it("counts the known cost of waiting calls, as the gateway does", () => {
+    const waiting = { ...ready, balanceHundredths: 1_000 };
+    expect(clientStanding({ ...waiting, waitingHundredths: 1 })).toBe("low");
+    expect(clientStanding({ ...waiting, waitingHundredths: 1_001 })).toBe(
+      "blocked",
+    );
   });
 
   it("calls an inactive client inactive, whatever it lacks", () => {
