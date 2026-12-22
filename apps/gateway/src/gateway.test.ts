@@ -222,6 +222,45 @@ describe("OpenAI Responses", () => {
   });
 });
 
+describe("OpenAI's prompt cache writes", () => {
+  it("meters the tokens written to the cache at their own price", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("openai-responses-cache-write.json");
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [record] = await recordsOnceWritten();
+    // Of 12000 input tokens: 1000 uncached × $1/M + 4000 cached × $0.10/M
+    // + 7000 written × $1.25/M, then 950 output × $8/M
+    // = 1000 + 400 + 8750 + 7600 µ$
+    expect(record).toMatchObject({
+      usage: {
+        inputTokens: 12_000,
+        cachedInputTokens: 4000,
+        cacheWriteTokens: 7000,
+        outputTokens: 950,
+      },
+      costMicroUsd: 17_750,
+    });
+  });
+
+  it("reads the usage when the counter is null", async () => {
+    gateway.provider.respond = () =>
+      Response.json({
+        model: "example-openai-text-model",
+        usage: {
+          input_tokens: 1000,
+          input_tokens_details: { cached_tokens: 0, cache_write_tokens: null },
+          output_tokens: 100,
+        },
+      });
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      usage: { inputTokens: 1000, cacheWriteTokens: 0, outputTokens: 100 },
+      costMicroUsd: 1800,
+    });
+  });
+});
+
 describe("OpenAI Responses, streamed", () => {
   const sse = { "content-type": "text/event-stream; charset=utf-8" };
 

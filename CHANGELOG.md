@@ -9,6 +9,15 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Gateway
+
+- The tokens OpenAI writes to its prompt cache (`cache_write_tokens`) are
+  metered and priced at `cacheWrite`; they counted as plain input. Calls
+  already recorded keep their cost. Upgrading: check that the price list
+  has a `cacheWrite` price for each OpenAI model that bills these writes;
+  without one they stay at the input price. One price holds for every
+  cache duration: enter the one the app uses.
+
 ### Admin
 
 - The live balance no longer goes back up by the known cost of calls that

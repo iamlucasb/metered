@@ -30,7 +30,13 @@ const count = z.number().int().nonnegative();
 
 const openAiResponsesUsage = z.object({
   input_tokens: count,
-  input_tokens_details: z.object({ cached_tokens: count.optional() }).nullish(),
+  // Both counters are part of `input_tokens`.
+  input_tokens_details: z
+    .object({
+      cached_tokens: count.optional(),
+      cache_write_tokens: count.nullish(),
+    })
+    .nullish(),
   output_tokens: count,
 });
 const embeddingsUsage = z.object({ prompt_tokens: count });
@@ -82,6 +88,8 @@ function usageIn(call: UpstreamCall, value: unknown): Found {
             inputTokens: usage.data.input_tokens,
             cachedInputTokens:
               usage.data.input_tokens_details?.cached_tokens ?? 0,
+            cacheWriteTokens:
+              usage.data.input_tokens_details?.cache_write_tokens ?? 0,
             outputTokens: usage.data.output_tokens,
           },
         }),
