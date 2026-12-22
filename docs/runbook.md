@@ -916,11 +916,15 @@ previous admin starts:
 When only the gateway's store changed, or none did, redeploy the previous
 digests alone, unless the release notes say otherwise.
 
+**0.5.0 and before came out without the check above**: they start on any
+file, so nothing stops them on a store a later version changed. Read the
+release notes of every version between the two, and restore first when one
+of them changed the admin's store.
+
 **From 0.5.0 or later to 0.4.0, the restore is mandatory, and nothing
-enforces it**: 0.4.0 came out before the check above and starts on any file.
-It debits by report, 0.5.0 by call: on a file 0.5.0 used, 0.4.0 takes every
-copy reported since the upgrade for unpaid, and debits it again, without an
-error. If that happened, do not deploy 0.5.0 again, which would debit twice
+enforces it**: 0.4.0 debits by report, 0.5.0 by call. On a file 0.5.0 used,
+0.4.0 takes every copy reported since the upgrade for unpaid, and debits it
+again, without an error. If that happened, do not deploy 0.5.0 again, which would debit twice
 the copies made under 0.4.0: stop the admin and follow the steps above. Under
 0.4.0, the calls tied to no copy and the copies never reported since the
 backup are not debited.
