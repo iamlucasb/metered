@@ -612,6 +612,9 @@ export function createGateway(dependencies: GatewayDependencies): Hono {
         headers: forwardedRequestHeaders(call.provider, request.headers, token),
         body,
         signal: abort.signal,
+        // Only the timer above ends a silent call: Bun's own limit would
+        // show as a provider never reached, so a call that cost nothing.
+        timeout: false,
         redirect: "manual",
       });
     } catch (error) {
