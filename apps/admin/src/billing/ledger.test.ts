@@ -708,6 +708,39 @@ describe("debits of the calls (ADR 0039)", () => {
     expect(ledger.balance(1)).toBe(10_000 - 20);
   });
 
+  it("tells the known cost of the copies reported before the start and still waiting, never of a later report, whose calls are debited", () => {
+    grant(100);
+    // Two copies at 0.0251 USD: 0.1004 credit → 0.10 each; one known in
+    // full; one without a client, one without a price when reported.
+    ledger.recordReports([
+      report({ costMicroUsd: 25_100, callsWithUnknownCost: 1 }),
+      report({ costMicroUsd: 25_100, callsWithUnknownCost: 1 }),
+      report(),
+      report({ app: "other-app", callsWithUnknownCost: 1 }),
+      report({ reportedAt: iso(START - DAY), callsWithUnknownCost: 1 }),
+    ]);
+    ledger.startDebitingCalls(100);
+    ledger.recordReports([report({ callsWithUnknownCost: 1 })]);
+    ledger.debitPendingReports();
+    expect(ledger.balance(1)).toBe(10_000 - 500);
+    expect(ledger.waitingHundredths(1)).toBe(20);
+    // A new price leaves what waits at the price of its report's time.
+    now = START + DAY;
+    clients.setPrice(1, {
+      costMultipleThousandths: 5_000,
+      creditPriceMicroEur: 500_000,
+    });
+    expect(ledger.waitingHundredths(1)).toBe(20);
+    ledger.acceptKnownCost(1);
+    expect(ledger.waitingHundredths(1)).toBe(20);
+    ledger.debitPendingReports();
+    expect(ledger.waitingHundredths(1)).toBe(0);
+    expect(ledger.balance(1)).toBe(10_000 - 500 - 20);
+    // Given back, a debit does not wait again.
+    ledger.refund(1, ledger.movements(1)[0]?.id ?? 0, "Not the client's");
+    expect(ledger.waitingHundredths(1)).toBe(0);
+  });
+
   it("names, for each client, the last usage record its balance has debited: the cutover's, then the last read with calls of its apps", () => {
     expect(ledger.debitedThroughUsageId(1)).toBeNull();
     ledger.startDebitingCalls(100);

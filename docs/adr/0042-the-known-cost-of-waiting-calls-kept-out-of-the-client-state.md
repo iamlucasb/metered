@@ -18,7 +18,9 @@ through again.
 
 - **The balance of the client state is the ledger's, less the known cost of
   the calls read and not debited yet**, each copy's priced and rounded as
-  its debit will be (ADR 0018, ADR 0039). A sync that leaves calls waiting
+  its debit will be (ADR 0018, ADR 0039). The copies reported before calls
+  were debited, and still waiting to be debited by report, count too: their
+  calls are older than the state's usage record. A sync that leaves calls waiting
   no longer brings the live balance up by their known cost.
 - **The ledger is unchanged.** Nothing is debited before the operator
   accepts it: his balance, the movements and the statements show the waiting

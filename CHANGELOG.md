@@ -31,14 +31,14 @@ contracts: read the upgrade notes of each version
   wait: the balance sent to the gateway leaves it out, and the ledger still
   holds no partial debit
   ([ADR 0042](docs/adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)).
-  Upgrading: with copies « au coût incomplet » waiting, their client's live
-  balance goes down by their known cost at the first sync, and may pass
-  under its blocking threshold.
+  Upgrading: with copies « au coût incomplet » waiting, those reported
+  before 0.5.0 included, their client's live balance goes down by their
+  known cost at the first sync, and may pass under its blocking threshold.
 - The admin, `admin:setup` and `prices:import` refuse a file a later version
   changed, instead of reading it by their own rules. Upgrading: nothing to
-  do. Going back to 0.4.0, which has no such check, debits every copy
-  reported since 0.5.0 a second time unless the admin's backup is restored
-  first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
+  do. 0.5.0 and before have no such check: going back to 0.4.0 debits every
+  copy reported since 0.5.0 a second time unless the admin's backup is
+  restored first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
 - A reminder or a balance alert goes out once when a change in the admin
   asks for a sync while mails are being sent.
 - « Facturation » lists the client's last adjustments however many debits

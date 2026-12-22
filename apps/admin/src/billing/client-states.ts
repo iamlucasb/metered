@@ -44,9 +44,9 @@ export type ClientStateSyncOutcome = {
  * The full state of each client the gateway refuses calls with (ADR 0031):
  * its balance less the known cost of its waiting calls (ADR 0042),
  * blocking threshold, client rate and apps, and the last usage record read
- * for it (ADR 0039), under a version that goes up by one at each change. The admin sends every state the
- * gateway does not hold yet, at each sync, until it does; a change is
- * pending until then.
+ * for it (ADR 0039), under a version that goes up by one at each change.
+ * The admin sends every state the gateway does not hold yet, at each sync,
+ * until it does; a change is pending until then.
  */
 export type ClientStates = {
   /**

@@ -313,11 +313,11 @@ export type Ledger = {
   acceptKnownCost(clientId: number): number;
   waitingDebits(): WaitingDebits[];
   /**
-   * The known cost of the client's calls read and not debited yet, in
-   * hundredths, each copy's rounded as its debit will be (ADR 0042): what
-   * the balance sent to the gateway leaves out, since the gateway no longer
-   * counts calls read. Calls without a price in force when they ended are
-   * worth no credits.
+   * The known cost of the client's copies not debited yet, by call or by
+   * report (ADR 0039), in hundredths, each priced and rounded as its debit
+   * will be (ADR 0042): what the balance sent to the gateway leaves out,
+   * since the gateway no longer counts their calls. Without a price in
+   * force at its time, a copy is worth no credits.
    */
   waitingHundredths(clientId: number): number;
   /**
@@ -1014,13 +1014,19 @@ export function createLedger(dependencies: {
      WHERE g.pending = 1 AND NOT ${CALLS_OF_UNKNOWN_COST}
      ORDER BY g.id`,
   );
-  const waitingCopyCalls = db.query<
-    { cost_micro_usd: number; last_ended_at: string },
-    [number]
+  /** A client's copies not debited yet, each at the time it is priced at. */
+  const waitingCosts = db.query<
+    { cost_micro_usd: number; at: string },
+    [number, number]
   >(
-    `SELECT g.cost_micro_usd, g.last_ended_at FROM copy_calls g
+    `SELECT g.cost_micro_usd, g.last_ended_at AS at FROM copy_calls g
      JOIN client_apps a ON a.app = g.app
-     WHERE g.pending = 1 AND a.client_id = ?`,
+     WHERE g.pending = 1 AND a.client_id = ?1
+     UNION ALL
+     SELECT r.cost_micro_usd, r.reported_at FROM consumption_reports r
+     JOIN client_apps a ON a.app = r.app
+     WHERE r.id <= ?2 AND a.client_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)`,
   );
   const settleCopyCalls = db.query(
     "UPDATE copy_calls SET pending = 0 WHERE id = ?",
@@ -1306,12 +1312,14 @@ export function createLedger(dependencies: {
       return [...waiting.values()];
     },
     waitingHundredths(clientId) {
-      return waitingCopyCalls.all(clientId).reduce((sum, copy) => {
-        const pricing = clients.pricingAt(clientId, copy.last_ended_at);
-        return pricing === null
-          ? sum
-          : sum + debitOf(copy.cost_micro_usd, pricing);
-      }, 0);
+      return waitingCosts
+        .all(clientId, lastReportByReport())
+        .reduce((sum, copy) => {
+          const pricing = clients.pricingAt(clientId, copy.at);
+          return pricing === null
+            ? sum
+            : sum + debitOf(copy.cost_micro_usd, pricing);
+        }, 0);
     },
     unpushedDebits() {
       const byReport = lastReportByReport();

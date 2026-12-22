@@ -403,6 +403,25 @@ describe("ledger sync", () => {
       expect(ledger.balance(1)).toBe(10_000 - 400);
     });
 
+    it("keeps out the known cost of a copy reported before calls were debited, and leaves the state as it was once accepted", async () => {
+      gateway.reports.push({ ...report(1), callsWithUnknownCost: 1 });
+      expect(await sync.run()).toMatchObject({ debited: 0 });
+      expect(gateway.clientStates).toEqual([
+        expect.objectContaining({
+          version: 1,
+          balanceHundredths: 10_000 - 500,
+        }),
+      ]);
+      expect(ledger.balance(1)).toBe(10_000);
+
+      ledger.acceptKnownCost(1);
+      expect(await sync.run()).toMatchObject({
+        debited: 1,
+        clientStates: { sent: 0 },
+      });
+      expect(ledger.balance(1)).toBe(10_000 - 500);
+    });
+
     it("lets the known cost of waiting calls cross the threshold", async () => {
       await sync.run();
       endCall({ costMicroUsd: 26_000_000 });
