@@ -188,7 +188,9 @@ prices and model ids are fictitious:
 2. Enter, by hand, the price from the provider's official pricing page, in
    USD, at most six decimals: per million tokens (`input`, `output`, and
    `cachedInput` or `cacheWrite` when they differ from `input`), or per page
-   for OCR (`perUnit`). Output prices cover reasoning tokens. A higher
+   for OCR (`perUnit`). Without `cacheWrite`, the tokens written to the
+   prompt cache count at the `input` price. Output prices cover reasoning
+   tokens. A higher
    price for a whole call above a prompt size goes in `tiers`
    (`aboveInputTokens` and its own `perMillionTokens`); the region the
    prices hold for in `region` (`global`, `eu`…); batch prices, for

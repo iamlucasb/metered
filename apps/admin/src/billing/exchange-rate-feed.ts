@@ -86,7 +86,7 @@ export type ExchangeRateFeed = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const STEPS = [
+export const EXCHANGE_RATE_FEED_MIGRATIONS: readonly string[] = [
   `CREATE TABLE exchange_rate_mode (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     mode TEXT NOT NULL CHECK (mode IN ('auto', 'manual')),
@@ -137,7 +137,7 @@ export function createExchangeRateFeed(dependencies: {
   const log = dependencies.log ?? (() => {});
   const nowIso = () => new Date(now()).toISOString();
   migrateBilling(db);
-  migrate(db, "exchange-rate-feed", STEPS);
+  migrate(db, "exchange-rate-feed", EXCHANGE_RATE_FEED_MIGRATIONS);
   // The first start with the feed: an instance that already has a rate
   // keeps it, in the manual mode; a new one starts automatic.
   db.query(

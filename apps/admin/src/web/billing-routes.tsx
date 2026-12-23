@@ -55,9 +55,9 @@ import {
 } from "./client-views";
 import {
   dayIn,
+  formatCreditPrice,
   formatCreditsOf,
   formatDateTime,
-  formatEuros,
   formatShare,
   monthOf,
   parseDecimal,
@@ -808,10 +808,10 @@ export function addBillingRoutes(
         client={client}
         invoices={ledger.invoices(client.id)}
         creditNotes={ledger.creditNotes(client.id)}
-        adjustments={ledger
-          .movements(client.id)
-          .filter((movement) => movement.kind === "adjustment")
-          .slice(0, 20)}
+        adjustments={ledger.movements(client.id, {
+          kind: "adjustment",
+          limit: 20,
+        })}
         reminders={reminders.list(client.id)}
         invoiceReminders={operatorSettings.invoiceRemindersOn()}
         creditPrice={clients.prices(client.id)[0]?.creditPriceMicroEur ?? null}
@@ -841,7 +841,7 @@ export function addBillingRoutes(
       const gap = invoiced - BigInt(tariff);
       if ((gap < 0n ? -gap : gap) * 10n > BigInt(tariff)) {
         return {
-          text: `${formatEuros(Number(invoiced))} le crédit, tarif ${formatEuros(tariff)} (écart ${formatShare(Number(gap), tariff)}) : vérifiez le montant et les crédits.`,
+          text: `${formatCreditPrice(Number(invoiced))} le crédit, tarif ${formatCreditPrice(tariff)} (écart ${formatShare(Number(gap), tariff)}) : vérifiez le montant et les crédits.`,
           action: new URL(c.req.url).pathname,
           fields: textFields(fields),
           confirmField: "confirmTariff",

@@ -108,7 +108,7 @@ type Entry = { readonly labels: Labels; readonly count: number };
 /** What a queued mail holds until it is sent. */
 type Facts = { readonly entries: readonly Entry[]; readonly others: number };
 
-const STEPS = [
+export const OPERATOR_MAILS_MIGRATIONS: readonly string[] = [
   `CREATE TABLE operator_mails (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN (${[...SECURITY_KINDS, ...ALERT_KINDS]
@@ -342,7 +342,7 @@ export function createOperatorMails(dependencies: {
 }): OperatorMails {
   const { db, mailer, log } = dependencies;
   const now = dependencies.now ?? Date.now;
-  migrate(db, "operator_mails", STEPS);
+  migrate(db, "operator_mails", OPERATOR_MAILS_MIGRATIONS);
   const isoAt = (ms: number) => new Date(ms).toISOString();
 
   const queuedOf = db.query<MailRow, [string]>(

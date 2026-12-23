@@ -259,6 +259,12 @@ app's `internal` calls: their cost at the client's price, rounded once. A
 copy is debited at as many syncs as its calls span.
 _Avoid_: Charge, consumption
 
+**Waiting calls**:
+A copy's completed calls the admin has read and not debited yet: their app
+has no client, no price was in force when they ended, or some of them have
+no cost and the operator has not accepted the known part.
+_Avoid_: Pending debits, blocked calls
+
 **Ledger sync**:
 The admin's run, every 30 seconds and after each change, that pulls the
 gateway's new consumption reports and the calls ended since the previous
@@ -303,15 +309,16 @@ rate times its cost multiple, divided by its credit price.
 _Avoid_: Conversion rate, FX rate (that is the exchange rate)
 
 **Client state**:
-What the admin tells the gateway about a client: its balance, blocking
-threshold, client rate and apps, and the last usage record its balance
-debited, under a version that goes up at each change.
+What the admin tells the gateway about a client: its balance less the known
+cost of its waiting calls, blocking threshold, client rate and apps, and the
+last usage record that balance covers, under a version that goes up at each
+change.
 _Avoid_: Snapshot, balance update, delta
 
 **Live balance**:
 A client's balance as the gateway counts it before each call: its last
 client state less the cost of its apps' calls ended after the last one
-that state debited, in credits at its client rate.
+that state covers, in credits at its client rate.
 _Avoid_: Real-time balance, current balance, estimated balance
 
 **Balance headers**:

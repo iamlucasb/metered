@@ -73,7 +73,10 @@ export type Reminders = {
   checkBalances(held: readonly HeldBalance[]): number;
   /** Queues the invoice reminders due now, none while turned off; returns how many. */
   schedule(): number;
-  /** Sends the queued reminders; one refused stays queued for next time. */
+  /**
+   * Sends the queued reminders, after a delivery under way; one refused
+   * stays queued for next time.
+   */
   deliver(): Promise<{ readonly sent: number; readonly failed: number }>;
   /** A client's reminders, newest first. */
   list(clientId: number): ReminderListing[];
@@ -421,48 +424,58 @@ export function createReminders(dependencies: {
     return count;
   });
 
+  async function deliverQueued() {
+    withdraw.immediate();
+    if (mailer === null) return { sent: 0, failed: 0 };
+    let sent = 0;
+    let failed = 0;
+    for (const row of queued.all()) {
+      try {
+        await mailer.send({
+          ...mailOf(row, now(), dependencies.signature?.() ?? null),
+          cc: mailer.operatorEmail,
+        });
+      } catch (error) {
+        failed += 1;
+        db.query(
+          "UPDATE reminders SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+        ).run(error instanceof MailError ? error.reason : "unknown", row.id);
+        log({
+          level: "error",
+          msg: "mail not sent",
+          reminderId: row.id,
+          kind: row.kind,
+          reason: error instanceof MailError ? error.reason : "unknown",
+        });
+        continue;
+      }
+      sent += 1;
+      db.transaction(() => {
+        db.query(
+          "UPDATE reminders SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?",
+        ).run(isoNow(), row.id);
+        auditLog.append("system", "reminder.sent", {
+          clientId: row.client_id,
+          reminderId: row.id,
+          kind: row.kind,
+          invoiceId: row.invoice_id,
+        });
+      }).immediate();
+    }
+    return { sent, failed };
+  }
+
+  // One delivery at a time: a second one, reading the queue while the first
+  // is sending, would send the same reminder again.
+  let delivering: Promise<unknown> = Promise.resolve();
+
   return {
     checkBalances: (held) => checkBalances.immediate(held),
     schedule: () => schedule.immediate(),
-    async deliver() {
-      withdraw.immediate();
-      if (mailer === null) return { sent: 0, failed: 0 };
-      let sent = 0;
-      let failed = 0;
-      for (const row of queued.all()) {
-        try {
-          await mailer.send({
-            ...mailOf(row, now(), dependencies.signature?.() ?? null),
-            cc: mailer.operatorEmail,
-          });
-        } catch (error) {
-          failed += 1;
-          db.query(
-            "UPDATE reminders SET attempts = attempts + 1, last_error = ? WHERE id = ?",
-          ).run(error instanceof MailError ? error.reason : "unknown", row.id);
-          log({
-            level: "error",
-            msg: "mail not sent",
-            reminderId: row.id,
-            kind: row.kind,
-            reason: error instanceof MailError ? error.reason : "unknown",
-          });
-          continue;
-        }
-        sent += 1;
-        db.transaction(() => {
-          db.query(
-            "UPDATE reminders SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?",
-          ).run(isoNow(), row.id);
-          auditLog.append("system", "reminder.sent", {
-            clientId: row.client_id,
-            reminderId: row.id,
-            kind: row.kind,
-            invoiceId: row.invoice_id,
-          });
-        }).immediate();
-      }
-      return { sent, failed };
+    deliver() {
+      const run = delivering.then(deliverQueued, deliverQueued);
+      delivering = run.catch(() => {});
+      return run;
     },
     list(clientId) {
       return db

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { readRequestSigner } from "@iamlucasb/metered-protocol";
-import { openAdminDatabase } from "./admin-database";
+import { openKnownAdminDatabase } from "./admin-migrations";
 import { createAuditLog } from "./audit-log";
 import { loadConfig } from "./config";
 import { createGatewayClient, GatewayUnavailableError } from "./gateway-client";
@@ -14,13 +14,14 @@ import { runPricesImport } from "./prices/prices-command";
 // the operator approves in the admin.
 
 let config: ReturnType<typeof loadConfig>;
+let db: ReturnType<typeof openKnownAdminDatabase>;
 try {
   config = loadConfig(process.env);
+  db = openKnownAdminDatabase(join(config.dataDir, "admin.sqlite"));
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Invalid settings.");
   process.exit(1);
 }
-const db = openAdminDatabase(join(config.dataDir, "admin.sqlite"));
 const book = createPriceBook({
   db,
   auditLog: createAuditLog(db),

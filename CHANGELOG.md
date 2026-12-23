@@ -13,6 +13,55 @@ contracts: read the upgrade notes of each version
 
 - `hono` 4.13.27, which fixes a low-severity vulnerability of 4.13.23.
 
+### Gateway
+
+- The tokens OpenAI writes to its prompt cache (`cache_write_tokens`) are
+  metered and priced at `cacheWrite`; they counted as plain input. Calls
+  already recorded keep their cost. Upgrading: check that the price list
+  has a `cacheWrite` price for each OpenAI model that bills these writes;
+  without one they stay at the input price. One price holds for every
+  cache duration: enter the one the app uses.
+- A null cached token count from OpenAI, or a null cached, output, thought
+  or tool token count from Gemini, reads as none; it made the usage, and so
+  the cost, of the whole call unknown. Upgrading: nothing to do.
+- `UPSTREAM_TIMEOUT_MS` alone ends a call the provider leaves silent. Above
+  6 minutes, Bun's own limit cut it first, as a provider never reached: cost
+  0 and no alert, though the provider may have billed it. Upgrading:
+  nothing to do.
+
+### Admin
+
+- The live balance no longer goes back up by the known cost of calls that
+  wait: the balance sent to the gateway leaves it out, and the ledger still
+  holds no partial debit
+  ([ADR 0042](docs/adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)).
+  Upgrading: with copies « au coût incomplet » waiting, those reported
+  before 0.5.0 included, their client's live balance goes down by their
+  known cost at the first sync, and may pass under its blocking threshold.
+- The admin, `admin:setup` and `prices:import` refuse a file a later version
+  changed, instead of reading it by their own rules. Upgrading: nothing to
+  do. 0.5.0 and before have no such check: going back to 0.4.0 debits every
+  copy reported since 0.5.0 a second time unless the admin's backup is
+  restored first ([runbook](docs/runbook.md#going-back-to-the-previous-version)).
+- A reminder or a balance alert goes out once when a change in the admin
+  asks for a sync while mails are being sent.
+- « Facturation » lists the client's last adjustments however many debits
+  came since; they left the page after 200 movements.
+- Every new app key is shown once, those made by a form sent twice, or
+  before the gateway stopped answering, included: some stayed active without
+  anyone having seen them.
+- A credit price shows every decimal it has in the tariff's history, the
+  audit log and an invoice to confirm; it was rounded to the cent.
+- `/healthz` reads the admin's database: its container turns unhealthy when
+  the file cannot be read. Upgrading: a watcher copied from the runbook may
+  add the line `request failed`.
+- « Détacher » warns that the app's AI calls are refused at once, and looks
+  as dangerous as « Révoquer ».
+- The runbook's way back when every passkey and recovery code is lost keeps
+  the clients, the invoices and the ledger; it had the operator start over
+  with an empty file
+  ([runbook](docs/runbook.md#every-passkey-and-recovery-code-lost)).
+
 ## [0.5.0] - 2026-12-08
 
 Upgrading from 0.4.0: deploy the gateway first, then the admin in a quiet

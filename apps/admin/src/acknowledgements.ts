@@ -20,6 +20,14 @@ export type Acknowledgements = {
 export const ACKNOWLEDGEMENT_TOPIC =
   /^(?:failed|unknown-usage|no-price:(?:openai|gemini|mistral)\/[A-Za-z0-9._:-]{1,128}):\d{4}-(?:0[1-9]|1[0-2])$/;
 
+export const ACKNOWLEDGEMENTS_MIGRATIONS: readonly string[] = [
+  `CREATE TABLE acknowledgements (
+  topic TEXT PRIMARY KEY,
+  calls INTEGER NOT NULL CHECK (calls >= 0),
+  acknowledged_at TEXT NOT NULL
+) STRICT`,
+];
+
 export function createAcknowledgements(dependencies: {
   readonly db: Database;
   readonly auditLog: AuditLog;
@@ -27,13 +35,7 @@ export function createAcknowledgements(dependencies: {
 }): Acknowledgements {
   const { db, auditLog } = dependencies;
   const now = dependencies.now ?? Date.now;
-  migrate(db, "acknowledgements", [
-    `CREATE TABLE acknowledgements (
-  topic TEXT PRIMARY KEY,
-  calls INTEGER NOT NULL CHECK (calls >= 0),
-  acknowledged_at TEXT NOT NULL
-) STRICT`,
-  ]);
+  migrate(db, "acknowledgements", ACKNOWLEDGEMENTS_MIGRATIONS);
   const upsert = db.query(
     `INSERT INTO acknowledgements (topic, calls, acknowledged_at)
      VALUES (?, ?, ?)

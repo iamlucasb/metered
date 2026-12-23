@@ -1,5 +1,5 @@
 /** @jsxImportSource hono/jsx */
-import { appNameSchema, type NewAppKey } from "@iamlucasb/metered-protocol";
+import { appNameSchema } from "@iamlucasb/metered-protocol";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { AuditLog } from "../audit-log";
@@ -257,7 +257,6 @@ export function addClientAppRoutes(
         .filter((key) => key.revokedAt === null)
         .map((key) => key.app),
     );
-    const created: NewAppKey[] = [];
     for (const { app } of apps) {
       if (keyed.has(app)) continue;
       const key = await gateway.createAppKey(app);
@@ -265,10 +264,10 @@ export function addClientAppRoutes(
         keyId: key.id,
         app: key.app,
       });
-      created.push(key);
+      // Post, redirect, get: the tab shows it once; a reload creates nothing.
+      // At once: the gateway may not answer for the next one.
+      keyFlash.put(sessionIdOf(c), client.id, key);
     }
-    // Post, redirect, get: the tab shows them once; a reload creates nothing.
-    keyFlash.put(sessionIdOf(c), client.id, created);
     let refused = false;
     for (const { app, signingKey } of apps) {
       if (signingKey === "") continue;
@@ -301,7 +300,7 @@ export function addClientAppRoutes(
       app: created.app,
     });
     // Post, redirect, get: the tab shows it once; a reload creates nothing.
-    keyFlash.put(sessionIdOf(c), client.id, [created]);
+    keyFlash.put(sessionIdOf(c), client.id, created);
     return "ok=app-key-created";
   });
 

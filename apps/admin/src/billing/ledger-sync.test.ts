@@ -372,6 +372,67 @@ describe("ledger sync", () => {
     });
   });
 
+  describe("a call of unknown cost", () => {
+    it("keeps the known cost of its copy's other calls out of the balance sent, without a debit, until the operator accepts it", async () => {
+      await sync.run();
+      // 1 and 2 credits known; a model missing from the price list; another
+      // copy of the same sync, known in full: 1 credit.
+      endCall({ costMicroUsd: 250_000 });
+      endCall({ costMicroUsd: 500_000 });
+      endCall({ costMicroUsd: null });
+      const last = endCall({ copyRef: COPY_B, costMicroUsd: 250_000 });
+      expect(await sync.run()).toMatchObject({ debited: 1 });
+      // The gateway deducted 4 credits before this state: it still does.
+      expect(gateway.clientStates).toEqual([
+        expect.objectContaining({
+          version: 2,
+          balanceHundredths: 10_000 - 400,
+          debitedThroughUsageId: last.id,
+        }),
+      ]);
+      // The ledger holds no partial debit (ADR 0039).
+      expect(debits()).toEqual([[COPY_B, 100]]);
+      expect(ledger.balance(1)).toBe(10_000 - 100);
+
+      ledger.acceptKnownCost(1);
+      // The debit takes over what was kept out: the same state.
+      expect(await sync.run()).toMatchObject({
+        debited: 1,
+        clientStates: { sent: 0 },
+      });
+      expect(ledger.balance(1)).toBe(10_000 - 400);
+    });
+
+    it("keeps out the known cost of a copy reported before calls were debited, and leaves the state as it was once accepted", async () => {
+      gateway.reports.push({ ...report(1), callsWithUnknownCost: 1 });
+      expect(await sync.run()).toMatchObject({ debited: 0 });
+      expect(gateway.clientStates).toEqual([
+        expect.objectContaining({
+          version: 1,
+          balanceHundredths: 10_000 - 500,
+        }),
+      ]);
+      expect(ledger.balance(1)).toBe(10_000);
+
+      ledger.acceptKnownCost(1);
+      expect(await sync.run()).toMatchObject({
+        debited: 1,
+        clientStates: { sent: 0 },
+      });
+      expect(ledger.balance(1)).toBe(10_000 - 500);
+    });
+
+    it("lets the known cost of waiting calls cross the threshold", async () => {
+      await sync.run();
+      endCall({ costMicroUsd: 26_000_000 });
+      endCall({ costMicroUsd: null });
+      expect(await sync.run()).toMatchObject({ debited: 0, balanceAlerts: 1 });
+      expect(reminders.list(1)).toMatchObject([
+        { kind: "threshold_reached", balanceHundredths: -400 },
+      ]);
+    });
+  });
+
   it("prices a reference copy at one credit and a shorter one at its share, with fictitious settings", async () => {
     // 0.80 EUR a dollar, a credit at 1.00 EUR, a multiple of 25: a 15-page
     // copy at 0.05 USD of real cost (OCR and correction) is one credit.

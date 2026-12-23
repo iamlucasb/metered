@@ -39,6 +39,7 @@ import {
   dayIn,
   formatCents,
   formatCountOf,
+  formatCreditPrice,
   formatCredits,
   formatCreditsOf,
   formatDateTime,
@@ -1012,10 +1013,10 @@ function ClientAppPanel(props: {
             action={`${base}/detach`}
             csrfToken={props.csrfToken}
             needsRecentCheck
-            confirm={`Détacher ${app} ? Ses prochaines copies attendront un client.`}
+            confirm={`Détacher ${app} ? Ses appels d'IA seront refusés aussitôt, jusqu'à ce qu'elle soit rattachée à un client.`}
           >
             <input type="hidden" name="app" value={app} />
-            <button type="submit" class="link small">
+            <button type="submit" class="danger small">
               Détacher
             </button>
           </ActionForm>
@@ -1473,7 +1474,9 @@ export function ClientPriceHistoryView(props: {
               {props.prices.map((price, index) => (
                 <tr class={index === 0 ? undefined : "muted"}>
                   <td class="mono">{formatDateTime(price.fromAt)}</td>
-                  <td class="num">{formatEuros(price.creditPriceMicroEur)}</td>
+                  <td class="num">
+                    {formatCreditPrice(price.creditPriceMicroEur)}
+                  </td>
                   <td class="num">
                     {formatMultiple(price.costMultipleThousandths)}
                   </td>

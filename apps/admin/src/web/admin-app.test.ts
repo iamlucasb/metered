@@ -530,6 +530,16 @@ describe("admin: pages over a slow network", () => {
     }
   });
 
+  it("fails its health check when its database cannot be read, and logs it", async () => {
+    const browser = new Browser();
+    expect((await browser.request("/healthz")).status).toBe(200);
+    db.close();
+    expect((await browser.request("/healthz")).status).toBe(500);
+    expect(logs).toEqual([
+      { level: "error", msg: "request failed", reason: expect.any(String) },
+    ]);
+  });
+
   it("compresses assets and pages with brotli or gzip, as the browser accepts, never a tiny answer", async () => {
     const browser = await signedInBrowser();
     const page = await browser.page("/");
@@ -2477,6 +2487,33 @@ describe("admin: clients", () => {
     expect(page).not.toMatch(/>\d+,\d*\.\d+</);
   });
 
+  it("still lists an adjustment after hundreds of debits", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    readyClient(1);
+    ledger.adjust(1, {
+      hundredths: 500,
+      note: "Welcome credits",
+      idempotencyKey: "form-0001",
+    });
+    ledger.startDebitingCalls(1);
+    ledger.recordEndedCalls({
+      after: 1,
+      throughUsageId: 500,
+      copies: Array.from({ length: 201 }, (_, copy) => ({
+        app: "sample-app-preprod",
+        copyRef: `copy-ref-000000000000${String(copy).padStart(4, "0")}`,
+        completedCalls: 1,
+        costMicroUsd: 2_500,
+        completedCallsWithUnknownCost: 0,
+        failedCalls: 0,
+        lastEndedAt: new Date(now).toISOString(),
+      })),
+    });
+    expect(ledger.debitPendingCalls()).toEqual({ debited: 201 });
+    expect(await browser.page(`${base}/billing`)).toContain("Welcome credits");
+  });
+
   it("lists the adjustments with the credit notes", async () => {
     const browser = await signedInBrowser();
     const base = await withClient(browser);
@@ -2488,6 +2525,31 @@ describe("admin: clients", () => {
     const page = await browser.page(`${base}/billing`);
     expect(page).toContain("Goodwill gesture");
     expect(page).toContain("+2,50");
+  });
+
+  it("never rounds a credit price: the tariff's history, the audit log, an invoice to confirm", async () => {
+    const browser = await signedInBrowser();
+    const base = await withClient(browser);
+    clients.setPrice(1, {
+      costMultipleThousandths: 2_500,
+      creditPriceMicroEur: 104_000,
+    });
+    expect(await browser.page(`${base}/settings/history`)).toContain(
+      '<td class="num">0,104\u00a0€</td>',
+    );
+    expect(await browser.page("/audit")).toContain(
+      "prix du crédit : <strong>0,104\u00a0€</strong>",
+    );
+    await browser.page(`${base}/billing`);
+    const asked = await browser.form(`${base}/invoices`, {
+      number: "INV-2030-0001",
+      issuedOn: "2030-01-10",
+      amount: "9,20",
+      credits: "100",
+    });
+    expect(await asked.text()).toContain(
+      "0,092\u00a0€ le crédit, tarif 0,104\u00a0€",
+    );
   });
 
   it("keeps the settings typed when it refuses them", async () => {
@@ -2943,6 +3005,58 @@ describe("admin: a client's apps, keys and readiness", () => {
       `${base}/apps?error=invalid-signing-key`,
     );
     expect(gateway.signingKeys).toEqual([]);
+  });
+
+  it("warns that detaching an app refuses its AI calls at once", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    const page = await browser.page(`${base}/apps`);
+    const start = page.indexOf(`action="${base}/apps/detach"`);
+    const form = page.slice(start, page.indexOf("</form>", start));
+    expect(form).toContain(
+      'data-confirm="Détacher sample-app-preprod ? Ses appels d&#39;IA seront refusés aussitôt, jusqu&#39;à ce qu&#39;elle soit rattachée à un client."',
+    );
+    expect(form).toContain('<button type="submit" class="danger small">');
+  });
+
+  it("shows every key made before a page could show it: a form sent twice, a gateway lost between two apps", async () => {
+    const browser = await signedInBrowser();
+    const base = await newClient(browser);
+    clients.attachApp(1, "sample-app-preprod");
+    await browser.page(`${base}/apps`);
+    const generate = `${base}/apps/sample-app-preprod/app-keys`;
+    await browser.form(generate);
+    await browser.form(generate);
+    const both = await browser.page(`${base}/apps?ok=app-key-created`);
+    expect(both).toContain(`mtr_${"k".repeat(42)}2`);
+    expect(both).toContain(`mtr_${"k".repeat(42)}3`);
+
+    // The gateway makes the prod key, then stops answering.
+    const push = gateway.keys.push.bind(gateway.keys);
+    gateway.keys.push = (...added) => {
+      gateway.failWith = 503;
+      return push(...added);
+    };
+    const cut = await browser.form(`${base}/apps`, {
+      name: "other-app",
+      environments: ["prod", "preprod"],
+    });
+    expect(cut.status).toBe(503);
+    gateway.keys.push = push;
+    gateway.failWith = null;
+    const again = await browser.form(`${base}/apps`, {
+      name: "other-app",
+      environments: ["prod", "preprod"],
+    });
+    expect(again.headers.get("location")).toBe(`${base}/apps?ok=apps-added`);
+    const shown = await browser.page(`${base}/apps?ok=apps-added`);
+    expect(gateway.keys.slice(3).map((key) => key.app)).toEqual([
+      "other-app-prod",
+      "other-app-preprod",
+    ]);
+    expect(shown).toContain(`mtr_${"k".repeat(42)}4`);
+    expect(shown).toContain(`mtr_${"k".repeat(42)}5`);
   });
 
   it("offers the apps with a key and no client when adding one", async () => {

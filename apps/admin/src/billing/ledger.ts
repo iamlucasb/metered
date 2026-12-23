@@ -191,7 +191,12 @@ export type Ledger = {
   /** Newest first; `before`: only movements with a smaller id. */
   movements(
     clientId: number,
-    page?: { readonly before?: number; readonly limit?: number },
+    page?: {
+      readonly before?: number;
+      readonly limit?: number;
+      /** Only the movements of this kind. */
+      readonly kind?: MovementKind;
+    },
   ): Movement[];
   invoices(clientId: number): Invoice[];
   /** Records the invoice and grants its credits, once per number. */
@@ -307,6 +312,14 @@ export type Ledger = {
    */
   acceptKnownCost(clientId: number): number;
   waitingDebits(): WaitingDebits[];
+  /**
+   * The known cost of the client's copies not debited yet, by call or by
+   * report (ADR 0039), in hundredths, each priced and rounded as its debit
+   * will be (ADR 0042): what the balance sent to the gateway leaves out,
+   * since the gateway no longer counts their calls. Without a price in
+   * force at its time, a copy is worth no credits.
+   */
+  waitingHundredths(clientId: number): number;
   /**
    * What the gateway has not got of each reported copy's debits so far:
    * those of a copy reported before ADR 0039 once it is debited, those of
@@ -1001,6 +1014,20 @@ export function createLedger(dependencies: {
      WHERE g.pending = 1 AND NOT ${CALLS_OF_UNKNOWN_COST}
      ORDER BY g.id`,
   );
+  /** A client's copies not debited yet, each at the time it is priced at. */
+  const waitingCosts = db.query<
+    { cost_micro_usd: number; at: string },
+    [number, number]
+  >(
+    `SELECT g.cost_micro_usd, g.last_ended_at AS at FROM copy_calls g
+     JOIN client_apps a ON a.app = g.app
+     WHERE g.pending = 1 AND a.client_id = ?1
+     UNION ALL
+     SELECT r.cost_micro_usd, r.reported_at FROM consumption_reports r
+     JOIN client_apps a ON a.app = r.app
+     WHERE r.id <= ?2 AND a.client_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM ledger_movements m WHERE m.report_id = r.id)`,
+  );
   const settleCopyCalls = db.query(
     "UPDATE copy_calls SET pending = 0 WHERE id = ?",
   );
@@ -1066,14 +1093,18 @@ export function createLedger(dependencies: {
 
   return {
     balance,
-    movements(clientId, { before, limit = 200 } = {}) {
+    movements(clientId, { before, limit = 200, kind } = {}) {
       return db
-        .query<MovementRow, [number, number | null, number]>(
+        .query<
+          MovementRow,
+          [number, number | null, number, MovementKind | null]
+        >(
           `${MOVEMENT_SELECT}
            WHERE m.client_id = ?1 AND (?2 IS NULL OR m.id < ?2)
+             AND (?4 IS NULL OR m.kind = ?4)
            ORDER BY m.id DESC LIMIT ?3`,
         )
-        .all(clientId, before ?? null, limit)
+        .all(clientId, before ?? null, limit, kind ?? null)
         .map(movementOf);
     },
     invoices(clientId) {
@@ -1279,6 +1310,16 @@ export function createLedger(dependencies: {
         });
       }
       return [...waiting.values()];
+    },
+    waitingHundredths(clientId) {
+      return waitingCosts
+        .all(clientId, lastReportByReport())
+        .reduce((sum, copy) => {
+          const pricing = clients.pricingAt(clientId, copy.at);
+          return pricing === null
+            ? sum
+            : sum + debitOf(copy.cost_micro_usd, pricing);
+        }, 0);
     },
     unpushedDebits() {
       const byReport = lastReportByReport();

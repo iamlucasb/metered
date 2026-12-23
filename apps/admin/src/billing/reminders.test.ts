@@ -422,6 +422,19 @@ describe("delivery", () => {
     expect(smtp.received).toHaveLength(1);
   });
 
+  it("sends a reminder once when two deliveries overlap", async () => {
+    now = ISSUED + 30 * DAY;
+    reminders.schedule();
+    expect(
+      await Promise.all([reminders.deliver(), reminders.deliver()]),
+    ).toEqual([
+      { sent: 1, failed: 0 },
+      { sent: 0, failed: 0 },
+    ]);
+    expect(smtp.received).toHaveLength(1);
+    expect(reminders.list(1)[0]).toMatchObject({ attempts: 1 });
+  });
+
   it("keeps the reminders while no SMTP server is configured", async () => {
     setUp("none");
     expect(await at(30)).toEqual({ sent: 0, failed: 0 });

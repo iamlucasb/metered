@@ -140,7 +140,12 @@ export const TEST_PRICE_LIST = priceListSchema.parse({
       toConfirm: true,
       source: "https://provider.example/pricing",
       checkedOn: "2030-01-01",
-      perMillionTokens: { input: 1, cachedInput: 0.1, output: 8 },
+      perMillionTokens: {
+        input: 1,
+        cachedInput: 0.1,
+        cacheWrite: 1.25,
+        output: 8,
+      },
     },
     {
       provider: "openai",

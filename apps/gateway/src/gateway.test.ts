@@ -7,7 +7,7 @@ import {
   type MeteredErrorType,
   readBalanceHeaders,
 } from "@iamlucasb/metered-protocol";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chunkedResponse,
   eventually,
@@ -222,6 +222,53 @@ describe("OpenAI Responses", () => {
   });
 });
 
+describe("OpenAI's prompt cache writes", () => {
+  it("meters the tokens written to the cache at their own price", async () => {
+    gateway.provider.respond = () =>
+      jsonResponse("openai-responses-cache-write.json");
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [record] = await recordsOnceWritten();
+    // Of 12000 input tokens: 1000 uncached × $1/M + 4000 cached × $0.10/M
+    // + 7000 written × $1.25/M, then 950 output × $8/M
+    // = 1000 + 400 + 8750 + 7600 µ$
+    expect(record).toMatchObject({
+      usage: {
+        inputTokens: 12_000,
+        cachedInputTokens: 4000,
+        cacheWriteTokens: 7000,
+        outputTokens: 950,
+      },
+      costMicroUsd: 17_750,
+    });
+  });
+
+  it("reads the usage when both cache counters are null", async () => {
+    gateway.provider.respond = () =>
+      Response.json({
+        model: "example-openai-text-model",
+        usage: {
+          input_tokens: 1000,
+          input_tokens_details: {
+            cached_tokens: null,
+            cache_write_tokens: null,
+          },
+          output_tokens: 100,
+        },
+      });
+    await gateway.post("/openai/responses", { headers: REFS });
+    const [record] = await recordsOnceWritten();
+    expect(record).toMatchObject({
+      usage: {
+        inputTokens: 1000,
+        cachedInputTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 100,
+      },
+      costMicroUsd: 1800,
+    });
+  });
+});
+
 describe("OpenAI Responses, streamed", () => {
   const sse = { "content-type": "text/event-stream; charset=utf-8" };
 
@@ -366,6 +413,37 @@ describe("Gemini on Vertex AI", () => {
       usage: { inputTokens: 1497, outputTokens: 499 },
       costMicroUsd: 2246,
     });
+  });
+
+  it("reads a null counter as none, but a null prompt count as an unknown usage", async () => {
+    const others = {
+      candidatesTokenCount: 100,
+      cachedContentTokenCount: null,
+      thoughtsTokenCount: null,
+      toolUsePromptTokenCount: null,
+    };
+    const counters = [
+      { ...others, promptTokenCount: 1000 },
+      { ...others, promptTokenCount: 1000, candidatesTokenCount: null },
+      { ...others, promptTokenCount: null },
+    ];
+    for (const usageMetadata of counters) {
+      gateway.provider.respond = () => Response.json({ usageMetadata });
+      await (await gateway.post(path, { auth: "goog", headers: REFS })).text();
+    }
+    // 1000 × $0.50/M + 100 × $3/M = 500 + 300 µ$
+    expect(
+      (await recordsOnceWritten(3)).map((r) => [
+        r.usageUnknown,
+        r.usage.inputTokens,
+        r.usage.outputTokens,
+        r.costMicroUsd,
+      ]),
+    ).toEqual([
+      [false, 1000, 100, 800],
+      [false, 1000, 0, 500],
+      [true, 0, 0, null],
+    ]);
   });
 
   it("asks Google for a token once, and reuses it", async () => {
@@ -731,6 +809,23 @@ describe("timeouts and aborts", () => {
     });
     const [record] = await recordsOnceWritten();
     expect(record).toMatchObject({ status: 504, outcome: "timeout" });
+  });
+
+  it("leaves the provider's silence to its own timeout, not to fetch's", async () => {
+    // Bun's fetch gives up after 360 s of silence unless told not to: too
+    // long to wait for here, so the option is what is checked.
+    const fetched = vi.spyOn(globalThis, "fetch");
+    try {
+      gateway.provider.respond = () => jsonResponse("openai-responses.json");
+      await gateway.post("/openai/responses", { headers: REFS });
+      const toProvider = fetched.mock.calls.filter(([url]) =>
+        String(url).startsWith(gateway.provider.url),
+      );
+      expect(toProvider).toHaveLength(1);
+      expect(toProvider[0]?.[1]).toMatchObject({ timeout: false });
+    } finally {
+      fetched.mockRestore();
+    }
   });
 
   it("cuts a stream that outlasts the timeout, and records it", async () => {

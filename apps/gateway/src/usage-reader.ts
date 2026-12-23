@@ -27,19 +27,28 @@ export type UsageReader = {
 };
 
 const count = z.number().int().nonnegative();
+/** A counter a provider may leave out or send as null: none of its tokens. */
+const optionalCount = count.nullish();
 
 const openAiResponsesUsage = z.object({
   input_tokens: count,
-  input_tokens_details: z.object({ cached_tokens: count.optional() }).nullish(),
+  // Both counters are part of `input_tokens`.
+  input_tokens_details: z
+    .object({
+      cached_tokens: optionalCount,
+      cache_write_tokens: optionalCount,
+    })
+    .nullish(),
   output_tokens: count,
 });
 const embeddingsUsage = z.object({ prompt_tokens: count });
 const geminiUsage = z.object({
+  // Never null: a call has a prompt, so its usage would be unknown, not 0.
   promptTokenCount: count.optional(),
-  cachedContentTokenCount: count.optional(),
-  candidatesTokenCount: count.optional(),
-  thoughtsTokenCount: count.optional(),
-  toolUsePromptTokenCount: count.optional(),
+  cachedContentTokenCount: optionalCount,
+  candidatesTokenCount: optionalCount,
+  thoughtsTokenCount: optionalCount,
+  toolUsePromptTokenCount: optionalCount,
 });
 const mistralOcrUsage = z.object({ pages_processed: count });
 const modelSchema = z.string().max(256);
@@ -82,6 +91,8 @@ function usageIn(call: UpstreamCall, value: unknown): Found {
             inputTokens: usage.data.input_tokens,
             cachedInputTokens:
               usage.data.input_tokens_details?.cached_tokens ?? 0,
+            cacheWriteTokens:
+              usage.data.input_tokens_details?.cache_write_tokens ?? 0,
             outputTokens: usage.data.output_tokens,
           },
         }),

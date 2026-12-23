@@ -1,6 +1,6 @@
 ---
 
-## status: accepted
+## status: accepted, amended by ADR 0042
 
 # The admin sends each client's full state to the gateway, versioned
 

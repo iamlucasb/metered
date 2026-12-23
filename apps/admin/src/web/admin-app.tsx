@@ -259,7 +259,12 @@ export function createAdminApp(
 
   app.use(compressAnswers);
 
-  app.get("/healthz", (c) => c.text("ok"));
+  // Reads the database: an admin that cannot is not healthy. It throws then,
+  // and the error is logged as any other.
+  app.get("/healthz", (c) => {
+    auth.hasOperator();
+    return c.text("ok");
+  });
   // Browsers ask for it on their own: the admin has no icon, and says so
   // without rendering a page.
   app.get("/favicon.ico", (c) =>
@@ -791,7 +796,7 @@ export function createAdminApp(
       app: created.app,
     });
     // Post, redirect, get: shown once on the next page, never created twice.
-    keyFlash.put(session.id, NO_CLIENT, [created]);
+    keyFlash.put(session.id, NO_CLIENT, created);
     return c.redirect("/keys?created=1", 303);
   });
 

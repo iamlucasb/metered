@@ -140,8 +140,9 @@ export function WaitingNotice(props: {
             Débiter au coût connu
           </button>
           <Help id="known-cost">
-            Elles seront débitées dès que leur coût est connu : complétez la
-            grille de prix. Débitées au coût connu, le reste est à votre charge.
+            Leur coût connu est déjà retiré du solde que la passerelle contrôle,
+            pas du registre. Débitées au coût connu, le reste est à votre
+            charge.
           </Help>
         </ActionForm>
       )}

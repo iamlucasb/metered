@@ -587,6 +587,7 @@ refusals: watch at least:
 | `internal request refused`, `client state refused`             | gateway | A request to the internal API refused: a wrong or leaked admin key, a forged state.                         |
 | `ledger sync failed`, `gateway unavailable`                    | admin   | The admin cannot reach the gateway: debits and states wait.                                                 |
 | `debits refused by the gateway`, `gateway reports in conflict` | admin   | The two stores disagree: compare them before going on.                                                      |
+| `request failed`                                               | admin   | A page failed; every 30 seconds, the admin cannot read its file, and its container is `unhealthy` too.      |
 | `mail not sent`                                                | admin   | The SMTP server refused or was out of reach: a reminder or an operator mail waits.                          |
 | `gateway alerts not read`                                      | admin   | The admin could not read the gateway's alerts (an older gateway, or out of reach): no alert mail meanwhile. |
 | `exchange rate refused`, `exchange rate check failed`          | admin   | The ECB's rate moved too far, or its file could not be read: the last rate stays (ADR 0036).                |
@@ -625,7 +626,7 @@ if [ "$n" -gt "$REFUSALS_MAX" ]; then add "gateway: call refused x$n"; fi
 for msg in "ledger sync failed" "gateway unavailable" "mail not sent" \
   "debits refused by the gateway" "gateway reports in conflict" \
   "client states refused by the gateway" "exchange rate refused" \
-  "gateway alerts not read" "admin not started"; do
+  "gateway alerts not read" "request failed" "admin not started"; do
   n=$(count "$ADMIN" "$msg")
   if [ "$n" -gt 0 ]; then add "admin: $msg x$n"; fi
 done
@@ -886,8 +887,49 @@ current ones again at its next sync, unless its versions are now more than
 5. Check `gateway started`, `admin started`, the health status, and a few
    `call` lines.
 
-To go back, redeploy the previous digest. If the new version changed the
-store's schema, restore the backup of step 3 as well.
+### Going back to the previous version
+
+The admin refuses to start on a file a later version changed (`admin not
+started`, `unknown schema steps`): this version would read the tables by its
+own rules, and could debit twice what the later one debited. Nothing is
+written then: deploy the later version again, or go back with the admin's
+backup. The commands that open the file (`admin:setup`, `prices:import`)
+refuse it too.
+
+When the release notes of the version you leave say the **admin's** store
+changed, restore the admin's store, and only that one, **before** the
+previous admin starts:
+
+1. Write down the invoices, credit notes, refunds and adjustments recorded
+   since the backup of step 3: they are only in the file you put aside.
+2. Stop the admin, then the gateway.
+3. Put the admin's backup of step 3 in place of `admin.sqlite`
+   ([Restoring a backup](#restoring-a-backup)), the current file kept aside.
+   **Keep the gateway's store as it is**: it holds the calls and the reports
+   made since, which the restored admin debits.
+4. Redeploy the previous digests: the gateway starts first, then the admin.
+5. « Reprendre au-dessus de la passerelle »
+   ([Resynchronising the client states](#resynchronising-the-client-states)):
+   the gateway holds versions the restored admin never gave. Record again
+   what you wrote down at step 1 before you click.
+
+When only the gateway's store changed, or none did, redeploy the previous
+digests alone, unless the release notes say otherwise.
+
+**0.5.0 and before came out without the check above**: they start on any
+file, so nothing stops them on a store a later version changed. Read the
+release notes of every version between the two, and restore first when one
+of them changed the admin's store.
+
+**From 0.5.0 or later to 0.4.0, the restore is mandatory, and nothing
+enforces it**: 0.4.0 debits by report, 0.5.0 by call. On a file 0.5.0 used,
+0.4.0 takes every copy reported since the upgrade for unpaid, and debits it
+again, without an error. If that happened, do not deploy 0.5.0 again, which would debit twice
+the copies made under 0.4.0: stop the admin and follow the steps above. Under
+0.4.0, the calls tied to no copy and the copies never reported since the
+backup are not debited.
+
+### Notes per version
 
 From 0.2.0: the compose mounts the admin's own secrets directory, and
 needs `ADMIN_SECRETS_DIR`. Before upgrading, create it as in
@@ -1002,10 +1044,47 @@ only: plain http is refused outside localhost.
 
 `admin:setup` refuses once a passkey is enrolled. A lost passkey: sign in
 with a recovery code (every other session ends), enrol a new passkey,
-remove the lost one, and generate new codes if few are left. Both lost:
-there is no console recovery yet; stop the admin, move `admin.sqlite`
-aside (keep it: it holds the audit log) and start over with
-`admin:setup`.
+remove the lost one, and generate new codes if few are left. Both lost: see
+below.
+
+### Every passkey and recovery code lost
+
+Do not start over with a new file: `admin.sqlite` also holds the clients,
+their invoices, the credit ledger and the audit log. Empty its sign-in
+tables only, then enrol a passkey as at the first start. Meanwhile the
+gateway goes on with the client states it holds, and the admin debits the
+calls it missed once it is back.
+
+On the host, as root, with `sqlite3` (installed for the
+[backups](#backups)):
+
+1. Stop the admin (Dokploy: Stop), and wait until its container is gone.
+2. In the admin's data volume, keep a copy, then empty the five tables,
+   all or none:
+
+   ```sh
+   cd <admin mountpoint>
+   install -d -m 700 /srv/metered/admin-before-recovery
+   cp -p admin.sqlite* /srv/metered/admin-before-recovery/
+   sqlite3 -bail admin.sqlite "BEGIN IMMEDIATE;
+     DELETE FROM sessions;
+     DELETE FROM setup_tokens;
+     DELETE FROM recovery_codes;
+     DELETE FROM passkeys;
+     DELETE FROM operator;
+     COMMIT;"
+   chown 65532:65532 admin.sqlite*
+   ```
+
+3. Start the admin, and follow [First sign-in](#first-sign-in) from its
+   step 1: a setup token, a passkey, new recovery codes, a second passkey.
+4. In « Journal », the chain must hold. It does not show the emptied tables:
+   write the date and the reason down off the server. Check « Clients », the
+   balances and « À jour sur la passerelle ».
+5. Once all is well, delete `/srv/metered/admin-before-recovery`.
+
+Whoever is root on the host can do the same: keep that access as closely as
+the passkeys.
 
 ### Day to day
 
@@ -1211,7 +1290,12 @@ states and the sums start again from them.
 Copies « au coût incomplet » on a client's page: some of their calls used
 a model missing from the price list. Add the model to the price list (the
 next copies are priced), then either « Débiter au coût connu » (the unknown
-part stays your cost) or leave them waiting.
+part stays your cost) or leave them waiting. Their known cost is already
+deducted from the live balance the gateway checks calls against, not from
+the ledger
+([ADR 0042](adr/0042-the-known-cost-of-waiting-calls-kept-out-of-the-client-state.md)):
+left waiting for good, they keep the two apart. If the client should not pay
+them, debit the known cost, then refund that debit.
 
 `ledger sync failed` in the admin's logs: the admin could not read or
 write the gateway's internal API; debits wait and the apps keep the last

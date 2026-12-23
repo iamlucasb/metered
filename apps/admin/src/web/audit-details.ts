@@ -3,9 +3,9 @@ import { priceFieldLabel } from "../prices/price-fields";
 import {
   formatCents,
   formatCount,
+  formatCreditPrice,
   formatCredits,
   formatDay,
-  formatEuros,
   formatMultiple,
   formatRate,
   formatUsdShort,
@@ -53,7 +53,7 @@ const FIELDS: Readonly<Record<string, [string, Formatter]>> = {
   clients: ["clients", number(formatCount)],
   amountCents: ["montant", number(formatCents)],
   costMultipleThousandths: ["multiple", number(formatMultiple)],
-  creditPriceMicroEur: ["prix du crédit", number(formatEuros)],
+  creditPriceMicroEur: ["prix du crédit", number(formatCreditPrice)],
   microEurPerUsd: ["1 USD en €", number(formatRate)],
   rateDate: ["taux BCE du", (value) => formatDay(String(value))],
   mode: [
