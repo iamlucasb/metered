@@ -9,6 +9,10 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Security
+
+- `hono` 4.13.27, which fixes a low-severity vulnerability of 4.13.23.
+
 ### Gateway
 
 - The tokens OpenAI writes to its prompt cache (`cache_write_tokens`) are
