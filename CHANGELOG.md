@@ -9,6 +9,10 @@ contracts: read the upgrade notes of each version
 
 ## [Unreleased]
 
+### Security
+
+- `hono` 4.13.27, which fixes a low-severity vulnerability of 4.13.23.
+
 ## [0.5.0] - 2026-12-08
 
 Upgrading from 0.4.0: deploy the gateway first, then the admin in a quiet
